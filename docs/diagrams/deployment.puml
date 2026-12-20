@@ -7,12 +7,18 @@ skinparam ArrowColor #315675
 skinparam ArrowFontColor #315675
 skinparam defaultTextAlignment center
 skinparam backgroundColor #FFFFFF
-title Northflank · Europe West
-rectangle "Браузер\nReact + TypeScript" as Browser #DBEAFE
-rectangle " " as Project #F4F8FC {
-  rectangle "Приложение Go\nСтатические файлы + REST API" as App #D1FAE5
-  database "PostgreSQL 17\nПриватная сеть" as DB #FEF3C7
-  App --> DB : pgx / TLS
-}
-Browser --> App : HTTPS
+title Два независимых стенда
+rectangle "Браузер\nВыбор ссылки вручную" as Browser #F1F5F9
+rectangle "Yandex Cloud · Россия\nВМ с Docker Compose\nCaddy / HTTPS" as YC #DBEAFE
+rectangle "Northflank · Лондон\nEurope West\nHTTPS сервиса" as NF #FEF3C7
+rectangle "Go + React\nОсновной экземпляр" as Main #DBEAFE
+rectangle "Go + React\nРезервный экземпляр" as Backup #FEF3C7
+database "PostgreSQL 17\nТом на ВМ" as PG1 #DBEAFE
+database "PostgreSQL 17\nПриватная БД с TLS" as PG2 #FEF3C7
+Browser --> YC : Основной URL
+Browser ..> NF : Резервный URL
+YC --> Main
+NF --> Backup
+Main --> PG1
+Backup --> PG2
 @enduml
