@@ -1,0 +1,29 @@
+@startuml
+skinparam shadowing false
+skinparam defaultFontName SansSerif
+skinparam defaultFontSize 14
+skinparam sequenceMessageAlign center
+skinparam sequenceArrowColor #315675
+skinparam participantBackgroundColor #E0F2FE
+skinparam participantBorderColor #315675
+skinparam backgroundColor #FFFFFF
+hide footbox
+title От задачи к проверке на стенде
+actor "Автор" as Author
+participant "GitHub" as GH
+actor "Проверяющий" as Reviewer
+participant "Стенд" as Demo
+Author -> GH : Ветка и Pull Request
+GH -> GH : Автоматические проверки
+Reviewer -> GH : Проверка изменений
+alt Есть замечания
+  Reviewer --> Author : Шаги воспроизведения
+  Author -> GH : Исправление и повторная проверка
+else Проверки пройдены
+  Reviewer -> GH : Одобрение
+  Author -> GH : Слияние в main
+  Author -> Demo : Развёртывание проверенной версии
+  Reviewer -> Demo : Проверка сценария по HTTPS
+  Reviewer --> Author : Результат проверки
+end
+@enduml

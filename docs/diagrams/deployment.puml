@@ -1,0 +1,18 @@
+@startuml
+!pragma layout smetana
+skinparam shadowing false
+skinparam defaultFontName SansSerif
+skinparam defaultFontSize 15
+skinparam ArrowColor #315675
+skinparam ArrowFontColor #315675
+skinparam defaultTextAlignment center
+skinparam backgroundColor #FFFFFF
+title Northflank · Europe West
+rectangle "Браузер\nReact + TypeScript" as Browser #DBEAFE
+rectangle " " as Project #F4F8FC {
+  rectangle "Приложение Go\nСтатические файлы + REST API" as App #D1FAE5
+  database "PostgreSQL 17\nПриватная сеть" as DB #FEF3C7
+  App --> DB : pgx / TLS
+}
+Browser --> App : HTTPS
+@enduml
