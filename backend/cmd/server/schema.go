@@ -34,9 +34,9 @@ SELECT
         AND table_name='account_sessions' AND column_name='trip_id' AND column_type='char(32)' AND is_nullable='YES')
     AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE()
         AND table_name='manager_audit' AND column_name='action' AND column_type LIKE '%''list''%')
-    AND (SELECT COUNT(*) = 20 FROM information_schema.tables
+    AND (SELECT COUNT(*) = 22 FROM information_schema.tables
         WHERE table_schema = DATABASE() AND engine = 'InnoDB' AND table_name IN (
-            'checkout_versions', 'checkout_holds', 'orders', 'quotes', 'passengers', 'services', 'order_slots', 'service_slots', 'tickets',
+            'order_notifications', 'notification_deliveries', 'checkout_versions', 'checkout_holds', 'orders', 'quotes', 'passengers', 'services', 'order_slots', 'service_slots', 'tickets',
             'segments', 'flight_segments', 'rail_segments', 'ticket_segments', 'hotel_stays',
             'room_nights', 'fare_lines', 'fees', 'discounts', 'fee_allocations', 'discount_allocations'))
     AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE()
