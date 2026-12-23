@@ -8,6 +8,7 @@ const assert = require('node:assert/strict')
 const trip = require('../docs/api/fixtures/mvp/trip.json')
 const order = require('../docs/api/fixtures/mvp/ready.json')
 const session = require('../docs/api/fixtures/mvp/session.json')
+const textOriginal = 'ДЕМО\nКвитанция <b>билет</b>\n' + 'А'.repeat(120)
 const finished = require('../docs/api/fixtures/finished.json')
 const revealed = require('../docs/api/fixtures/revealed.json')
 const hotelCancelled = require('../docs/api/fixtures/mvp/cancelled.json')
@@ -101,6 +102,10 @@ async function check(width, scenario) {
     if (path === '/api/v1/trips/trip-01') return send({ ...trip, adventure: finished })
     if (path === '/api/v1/orders/order-01') return send({ ...order, documents: issued && !cancelled ? order.documents.slice(0, 1) : [] })
     if (path === '/api/v1/orders/order-01/documents/d1/versions/1' && issued && !cancelled) {
+      if (scenario === 'text') {
+        res.setHeader('Content-Type', 'text/plain; charset=utf-8')
+        return res.end(textOriginal)
+      }
       res.setHeader('Content-Type', 'application/pdf')
       return res.end(pdf)
     }
@@ -186,6 +191,33 @@ async function check(width, scenario) {
     assert.doesNotMatch(await page.locator('main').innerText(), /Ярославль|Выполнено заданий|Разблокировать/)
     assert.equal(await page.locator('input, iframe, summary').count(), 0)
     assert.match(await page.locator('main').innerText(), /support@/)
+  }
+
+  async function savedText() {
+    issued = true
+    await launch(false)
+    await button('Сохранить поездку').click()
+    await enter(password, 'Открыть и сохранить')
+    const readText = async () => {
+      assert.equal(await page.locator('pre').textContent(), textOriginal)
+      assert.equal(await page.locator('pre b, iframe').count(), 0)
+      await layout()
+    }
+    await readText()
+    await context.close()
+    const before = calls.length
+    await launch(true)
+    await button('Разблокировать').waitFor()
+    assert.equal(await page.locator('pre').count(), 0)
+    await enter('wrong-password', 'Разблокировать')
+    await page.getByText(/Проверьте пароль/).waitFor()
+    assert.equal(await page.locator('pre').count(), 0)
+    await enter(password, 'Разблокировать')
+    await readText()
+    await button('Закрыть документ').click()
+    assert.equal(await page.locator('pre').count(), 0)
+    assert.equal(calls.length, before)
+    console.log('OK', width, 'px, TXT без сети')
   }
 
   async function baseline() {
@@ -424,6 +456,7 @@ async function check(width, scenario) {
 
   try {
     if (scenario === 'baseline') return await baseline()
+    if (scenario === 'text') return await savedText()
     checkout = { tripId: trip.tripId, current: scenario === 'owner' ? order : { ...order, documents: [] } }
     await launch(false)
     await button('Сохранить поездку').waitFor()
@@ -451,7 +484,7 @@ async function check(width, scenario) {
 }
 
 async function main() {
-  const scenarios = ['baseline', 'owner', 'issued', 'revoked']
+  const scenarios = ['baseline', 'owner', 'issued', 'revoked', 'text']
   const selected = process.argv.slice(2)
   for (const scenario of selected.length ? selected : scenarios) {
     assert.ok(scenarios.includes(scenario), 'Неизвестный сценарий ' + scenario)

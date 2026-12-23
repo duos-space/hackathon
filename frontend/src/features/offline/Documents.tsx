@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { FileLock2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { originalText } from './original'
 import { kinds, type Original } from './snapshot'
 import { valid, type Copy } from './storage'
 import { context } from './sync'
@@ -11,7 +12,7 @@ type Props = {
   onAdd: (doc: Original, password: string) => void; onClose: () => void
 }
 
-function Viewer({ data }: { data: ArrayBuffer }) {
+function PdfViewer({ data }: { data: ArrayBuffer }) {
   const frame = useRef<HTMLIFrameElement>(null)
   useEffect(() => {
     const url = URL.createObjectURL(new Blob([data], { type: 'application/pdf' }))
@@ -24,6 +25,7 @@ function Viewer({ data }: { data: ArrayBuffer }) {
 export function Documents({ copy, available, opened, onAdd, onClose }: Props) {
   const [unlocked, setUnlocked] = useState<ArrayBuffer>()
   const data = opened ?? unlocked
+  const text = data && originalText(data)
   const [error, setError] = useState(false)
   const attempt = useRef<AbortController | null>(null)
   const docs = [...copy.files.map(f => f.doc), ...available.filter(doc =>
@@ -71,7 +73,9 @@ export function Documents({ copy, available, opened, onAdd, onClose }: Props) {
         Не используйте пароль аккаунта. Восстановить пароль нельзя.</p>
       {data ? <>
         <Button size="sm" className="justify-self-start" onClick={() => { setUnlocked(undefined); onClose() }}>Закрыть документ</Button>
-        <Viewer data={data} />
+        {text === undefined ? <PdfViewer data={data} /> : (
+          <pre className="max-h-[65vh] overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere]">{text}</pre>
+        )}
       </> : docs.map((doc, i) => {
         const saved = i < copy.files.length
         return (

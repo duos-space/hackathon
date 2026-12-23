@@ -1,5 +1,6 @@
 import { isText } from '@/api/adventure'
 import { ensureOfflineShell } from '@/offlineShell'
+import { readOfflineOriginal } from './original'
 import { check, permitted, project, type Order, type Original, type Trip } from './snapshot'
 import { clearCopy, copyRevision, ownerKey, readCopy, valid, writeCopy, type Access, type Copy } from './storage'
 import { identity, protect } from './vault'
@@ -99,11 +100,7 @@ async function postcard(url: string, signal: AbortSignal) {
 async function original(orderId: string, doc: Original, signal: AbortSignal) {
   const response = await get('/api/v1/orders/' + path(orderId) + '/documents/' +
     path(doc.documentId) + '/versions/' + doc.version, signal, 'other')
-  check(response.headers.get('content-type')?.split(';')[0] === 'application/pdf')
-  const data = await response.arrayBuffer()
-  const decode = new TextDecoder()
-  check(decode.decode(data.slice(0, 5)) === '%PDF-' && decode.decode(data.slice(-1024)).trimEnd().endsWith('%%EOF'))
-  return data
+  return readOfflineOriginal(response)
 }
 
 const login = 'Для доступа войдите в свой аккаунт с подключением к интернету.'
