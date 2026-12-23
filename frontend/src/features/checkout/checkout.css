@@ -1,0 +1,96 @@
+.checkout {
+  max-width: 72rem;
+  margin: 1.5rem auto;
+  overflow-wrap: anywhere;
+  color: #e1ecff;
+}
+.checkout header, .checkout h3, .checkout label {
+  display: flex;
+  align-items: center;
+  gap: .65rem;
+}
+.checkout header {
+  flex-wrap: wrap;
+  justify-content: space-between;
+  margin-bottom: .5rem;
+}
+.checkout header p {
+  font-size: clamp(2rem, 5vw, 4rem);
+  font-weight: 780;
+  line-height: 1.14;
+  color: #fff;
+}
+.trip-screen .checkout h1 {
+  font-size: 1.2rem;
+  letter-spacing: normal;
+  color: var(--color-primary);
+}
+.checkout-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+  gap: 1.5rem;
+  margin-top: 1.5rem;
+}
+.checkout-grid > div, .order-panel, .passenger, .order-actions, .checkout article {
+  display: grid;
+  align-content: start;
+  gap: .8rem;
+  min-width: 0;
+}
+.checkout-grid > div {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1.5rem;
+}
+.order-panel {
+  padding: clamp(1rem, 3vw, 1.8rem);
+  background: #10285af5;
+  border: 1px solid #ffffff38;
+  border-radius: 1.5rem;
+  grid-template-columns: minmax(0, 1fr);
+}
+.order-panel h2, .order-panel h3, .passenger legend {
+  font-weight: 700;
+  color: white;
+  line-height: 1.2;
+}
+.order-panel h2 { font-size: 1.5rem; }
+.order-panel h3 { font-size: 1.15rem; }
+.order-panel h3 svg, .checkout input { flex-shrink: 0; }
+.checkout article {
+  padding-block: 1rem .25rem;
+  border-top: 1px dashed #ffffff50;
+  gap: .45rem;
+}
+.checkout summary { color: var(--color-primary); cursor: pointer; padding-block: .65rem; }
+.checkout details p { margin-bottom: .7rem; }
+.checkout fieldset { min-width: 0; }
+.passenger legend { padding: .7rem 0; }
+.checkout select {
+  background: white;
+  color: var(--color-foreground);
+  padding: .65rem;
+  width: 100%;
+  border-radius: .7rem;
+  min-height: 2.8rem;
+}
+.checkout label { cursor: pointer; min-height: 2.8rem; }
+.checkout input { width: 1.3rem; height: 1.3rem; accent-color: var(--color-primary); }
+.order-pairs {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  gap: .5rem;
+}
+.order-pairs dd { color: white; font-weight: 600; }
+.order-note {
+  background: #ffedbe;
+  padding: .8rem 1rem;
+  border-radius: .8rem;
+  color: #4a3304;
+}
+.checkout [role="alert"] { margin-top: 1rem; }
+.order-actions { justify-items: start; }
+@media (max-width: 48rem) {
+  .checkout-grid { grid-template-columns: minmax(0, 1fr); }
+  .checkout-grid[data-order] > div:last-child { grid-row: 1; }
+  .checkout button { padding-inline: .85rem; }
+}

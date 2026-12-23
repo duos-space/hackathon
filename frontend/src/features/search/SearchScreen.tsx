@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { Mail, RotateCcw } from 'lucide-react'
-import type { Journey, SearchPage } from '@/api/adventure'
+import type { SearchPage } from '@/api/adventure'
 import type { createAdventureClient } from '@/api/client'
 import type { Errors, Search } from '@/api/search'
 import { Button } from '@/components/ui/button'
+import { CheckoutScreen } from '@/features/checkout/CheckoutScreen'
 import { FinishedScreen } from '@/features/trip/FinishedScreen'
 import { TripScreen } from '@/features/trip/TripScreen'
 import { SearchForm } from './SearchForm'
@@ -52,27 +53,11 @@ function SearchStep({ page, busy, blocked, onSearch }: Props) {
   )
 }
 
-function JourneyStatus({ page }: { page: Extract<Journey, { stage: 'revealed' }> }) {
-  const title = useRef<HTMLHeadingElement>(null)
-  useEffect(() => { title.current?.focus() }, [page.stage])
-  const { position, route } = page
-  return (
-    <section className="mx-auto mt-[5vh] max-w-xl rounded-3xl border border-white/20 bg-[#0a2053]/90 p-6 text-center shadow-xl sm:p-9">
-      <h1 ref={title} tabIndex={-1} className="text-balance font-bold text-primary">
-        Направление открыто
-      </h1>
-      <p className="mt-5 text-3xl font-bold">{route.destination}</p>
-      <p className="mt-5 text-blue-100">Пройдено {position} из {route.points.length} остановок</p>
-      <p className="mt-1 text-blue-100">В паспорте {page.passport.length} открыток</p>
-    </section>
-  )
-}
-
 export function SearchScreen({ client, aboutOpen }: {
   client: ReturnType<typeof createAdventureClient>
   aboutOpen: boolean
 }) {
-  const { adventure: page, pending, paused, warning, sessionVersion, tripVersion, readVersion } = useSyncExternalStore(
+  const { adventure: page, generation, pending, paused, warning, sessionVersion, tripVersion, readVersion } = useSyncExternalStore(
     client.subscribe, client.getSnapshot,
   )
   const alert = useRef<HTMLDivElement>(null)
@@ -123,7 +108,11 @@ export function SearchScreen({ client, aboutOpen }: {
           <FinishedScreen page={page} blocked={!!pending || !!warning} restarting={pending === 'restart'}
             onRestart={() => client.send(page, { action: 'restart' })} />
         ) : (
-          <JourneyStatus page={page} />
+          generation && <CheckoutScreen key={[sessionVersion, readVersion, page.revision].join(':')}
+            selection={{ generation, revision: page.revision, destination: page.route.destination }}
+            blocked={!!pending || !!warning} onReload={() => void client.load()}
+            onStart={() => void client.send(page, { action: 'start' })}
+            onRestart={() => void client.send(page, { action: 'restart' })} />
         )
       )}
     </div>

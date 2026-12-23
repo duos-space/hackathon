@@ -5,6 +5,7 @@ import { App } from '@/App'
 import { form, generation, journey, newSessionResponse, readResponse } from '@/test/adventure'
 import { deadline, segment } from './client'
 import trip from '../../../../docs/api/fixtures/mvp/trip.json'
+import itinerary from '../../../../docs/api/fixtures/mvp/itinerary.json'
 
 const denied = () => new Response(null, { status: 401 })
 const person = { travellerId: 't1', demoProfileId: 'a', displayName: 'Демо А', category: 'adult' }
@@ -389,6 +390,8 @@ it.each(['до', 'после'])('дает повторить выход из и�
   start('/?search#/profile', (path, req) => {
     if (req.method === 'DELETE') return ++count === 1 ? failure.promise : new Response(null, { status: 204 })
     if (path === '/session') return Response.json(owner())
+    if (path === '/adventure/itinerary?revision=2') return Response.json(itinerary)
+    if (path !== '/adventure') throw new Error('Неожиданный запрос ' + path)
     return ++reads === 1 ? readResponse(journey('revealed')) : newSessionResponse()
   })
   await screen.findByText('Ярославль')
