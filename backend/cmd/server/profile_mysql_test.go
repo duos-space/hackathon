@@ -33,10 +33,10 @@ func TestMySQLProfile(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	orderID := rand.Text()
+	var orderID string
 	defer func() {
 		exec("DELETE FROM account_trips WHERE order_id=?", orderID)
-		for _, table := range []string{"passengers", "fee_allocations", "discount_allocations", "fees", "discounts", "fare_lines", "room_nights", "hotel_stays", "ticket_segments", "tickets", "service_slots", "rail_segments", "flight_segments", "segments", "order_slots", "services", "quotes", "orders"} {
+		for _, table := range []string{"issuance_jobs", "checkout_versions", "passengers", "fee_allocations", "discount_allocations", "fees", "discounts", "fare_lines", "room_nights", "hotel_stays", "ticket_segments", "tickets", "service_slots", "rail_segments", "flight_segments", "segments", "order_slots", "services", "quotes", "orders"} {
 			exec("DELETE FROM "+table+" WHERE order_id=?", orderID)
 		}
 	}()
@@ -199,9 +199,9 @@ func TestMySQLProfile(t *testing.T) {
 	request(other, "POST", path+"/resume", selection(two.id, 0), "resume", 403)
 	token := sha256.Sum256([]byte(one.account.Value))
 	profile := func(fn func(repository.Profile) error) error { return store.WithProfile(ctx, token, fn) }
-	if err := profile(func(p repository.Profile) error { return p.CreateDraft(trip.ID, orderID, 2) }); err != nil {
-		t.Fatal(err)
-	}
+	var draft struct{ OrderID string }
+	read(request(one, "POST", path+"/orders", fmt.Sprintf(`{"revision":2,"routeVersion":%q,"mode":"checkout"}`, trip.Version), "order", 200), &draft)
+	orderID = draft.OrderID
 	save := func(g []model.PassengerSelection) error {
 		return profile(func(p repository.Profile) error { return p.SnapshotPassengers(trip.ID, orderID, g) })
 	}
@@ -237,6 +237,13 @@ func TestMySQLProfile(t *testing.T) {
 	}
 	command(one, "start", 2, 409)
 	exec("UPDATE account_trips SET order_status='complete' WHERE id=?", trip.ID)
+	command(one, "start", 2, 409)
+	exec(`UPDATE services SET status=IF(service_id='hotel','booked','issued') WHERE order_id=?`, orderID)
+	exec("UPDATE tickets SET ticket_number=CONCAT('demo-',service_id) WHERE order_id=?", orderID)
+	exec("UPDATE hotel_stays SET booking_number='demo-hotel' WHERE order_id=?", orderID)
+	exec(`INSERT INTO issuance_jobs(id,order_id,service_id,quote_version,phase,run_at,deadline,confirmed_at)
+ SELECT HEX(RANDOM_BYTES(16)),order_id,service_id,1,'done',UTC_TIMESTAMP(6),UTC_TIMESTAMP(6),UTC_TIMESTAMP(6)
+ FROM services WHERE order_id=?`, orderID)
 	command(one, "start", 2, 200)
 	command(one, "advance", 3, 200)
 	command(one, "restart", 4, 200)

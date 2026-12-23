@@ -42,6 +42,7 @@ func (a Accounts) Register(root *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/trips/{tripId}/orders", a.order)
 	mux.HandleFunc("GET /api/v1/orders/{orderId}", a.order)
 	mux.HandleFunc("POST /api/v1/orders/{orderId}/refresh", a.order)
+	mux.HandleFunc("POST /api/v1/orders/{orderId}/cancellations", a.order)
 	mux.HandleFunc("POST /api/v1/orders/{orderId}/payments", a.order)
 	root.HandleFunc("GET /api/v1/staff/access-events", a.accessEvents)
 	if a.Provider != nil {

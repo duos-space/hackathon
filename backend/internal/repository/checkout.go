@@ -22,7 +22,7 @@ func (p Profile) Agree(key string, in Agreement) (any, error) {
 	if in.Mode != "checkout" && in.Mode != "prepaid" || in.RouteVersion == "" {
 		return nil, model.ErrInvalidInput
 	}
-	return p.Once(key, in, func() (any, error) {
+	raw, err := p.Once(key, in, func() (any, error) {
 		t, err := p.Trip(in.TripID)
 		if err != nil {
 			return nil, err
@@ -40,7 +40,10 @@ func (p Profile) Agree(key string, in Agreement) (any, error) {
 			return p.prepaid(t)
 		}
 		if t.OrderID != "" {
-			return p.Order(t.OrderID)
+			if t.OrderStatus == "draft" || t.OrderStatus == "reserved" {
+				return p.Order(t.OrderID)
+			}
+			return t.OrderID, nil
 		}
 		id := newID()
 		if err = p.CreateDraft(t.ID, id, in.Revision); err != nil {
@@ -54,6 +57,28 @@ func (p Profile) Agree(key string, in Agreement) (any, error) {
 		}
 		return p.Order(id)
 	})
+	if err != nil {
+		return nil, err
+	}
+	// Для оформленного заказа сохраняем только ссылку. В прежних записях
+	// журнала мог остаться снимок с уже отозванным номером билета.
+	var id string
+	if json.Unmarshal(raw, &id) != nil {
+		var saved struct{ OrderID, Status string }
+		if json.Unmarshal(raw, &saved) != nil {
+			return nil, model.ErrInvalidState
+		}
+		if saved.Status == "draft" || saved.Status == "reserved" {
+			return raw, nil
+		}
+		id = saved.OrderID
+	}
+	view, err := p.Order(id)
+	if err != nil {
+		return nil, err
+	}
+	data, err := json.Marshal(view)
+	return json.RawMessage(data), err
 }
 
 func (p Profile) appendSnapshot(s checkout.Snapshot) error {

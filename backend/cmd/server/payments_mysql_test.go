@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 
@@ -186,6 +187,10 @@ func checkPayment(t *testing.T, b repository.Billing, provider *testProvider, ho
 	}
 	if o.PaidKopecks != total || o.BalanceKopecks != total || o.AcceptedVersion != 2 || o.Payment.URL != "" || len(provider.calls) != 3 || provider.calls[2].ProviderID != "test-"+first.ID {
 		t.Fatal("суммы или повтор", o)
+	}
+	if strings.HasPrefix(outcome, "payment-cancel") {
+		checkCancellation(t, b, provider, holds, token, id, outcome, request, advance)
+		return
 	}
 	if outcome == "payment-issue" || outcome == "payment-unknown" {
 		advance()

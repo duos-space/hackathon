@@ -185,7 +185,23 @@ func (q Issuance) HandleCase(ctx context.Context, token [32]byte, key, id, actio
 		}
 		if action == "close" {
 			if j.phase != "done" {
-				return model.ErrActionUnavailable
+				if j.phase != "stopped" {
+					return model.ErrActionUnavailable
+				}
+				var settled bool
+				err = tx.QueryRowContext(ctx, `SELECT EXISTS(
+     SELECT 1 FROM services s JOIN fare_lines f USING(order_id,service_id)
+     JOIN payments p USING(order_id,quote_version)
+     LEFT JOIN refund_lines l USING(payment_id,service_id)
+     LEFT JOIN payment_refunds r USING(payment_id,refund_id)
+     WHERE s.order_id=? AND s.service_id=? AND f.quote_version=? AND s.status='cancelled'
+     AND p.verified_at IS NOT NULL AND (f.total_kopecks=0 OR r.status='confirmed'))`, j.order, j.service, j.version).Scan(&settled)
+				if err != nil {
+					return err
+				}
+				if !settled {
+					return model.ErrActionUnavailable
+				}
 			}
 			return c.save(ctx, tx, user.AccountID, "closed")
 		}

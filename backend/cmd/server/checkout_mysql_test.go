@@ -24,6 +24,7 @@ import (
 )
 
 type testHolds struct {
+	discounted bool
 	inventory.Booking
 	issuanceProbe
 	scenario      string
@@ -38,6 +39,9 @@ func (h *testHolds) source(ctx context.Context, id string) ([]inventory.Option, 
 		return options, err
 	}
 	o := &options[0]
+	if h.discounted {
+		applyTestDiscounts(o)
+	}
 	if h.held || h.scenario == "seat" {
 		o.Segments[1].Adult = []string{}
 	}
@@ -136,7 +140,7 @@ func checkCheckout(t *testing.T, outcome string) {
 	ctx := t.Context()
 	db, _ := testDatabase(t)
 	versions := bundledCatalog(t)
-	holds := &testHolds{}
+	holds := &testHolds{discounted: strings.Contains(outcome, "-zero-")}
 	api := routesWithLimits(db, versions, holds.source, config.DefaultLimits(), holds)
 	var cookies []*http.Cookie
 	var gen string

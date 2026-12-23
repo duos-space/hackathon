@@ -92,6 +92,21 @@ func (a Accounts) orderCommand(w http.ResponseWriter, r *http.Request) (any, err
 		})
 		return result, err
 	}
+	if strings.HasSuffix(r.URL.Path, "/cancellations") {
+		in := repository.Cancellation{OrderID: id}
+		if err = decodeAccount(w, r, parameters{"quoteVersion": &in.Version, "serviceIds": &in.ServiceIDs}); err != nil {
+			return nil, err
+		}
+		if err = in.Validate(); err != nil {
+			return nil, err
+		}
+		err = a.Store.WithProfile(ctx, token, func(p repository.Profile) error {
+			var e error
+			result, e = p.CancelServices(key, in)
+			return e
+		})
+		return result, err
+	}
 	c := repository.Checkout{Accounts: a.Store, Game: a.Game, Supplier: a.Supplier}
 	if strings.HasSuffix(r.URL.Path, "/payments") {
 		var in checkout.Approval

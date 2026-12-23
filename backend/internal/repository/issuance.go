@@ -53,8 +53,7 @@ func enqueueIssuance(ctx context.Context, tx *sql.Tx, s checkout.Snapshot) error
 			return err
 		}
 	}
-	_, err := tx.ExecContext(ctx, "UPDATE services SET status='issuing' WHERE order_id=? AND status='reserved'", t.OrderID)
-	return err
+	return nil
 }
 
 // attempt - предстоящий повтор. Остаток первой задержки уже заложен в runAt.
@@ -292,8 +291,5 @@ func (j issueJob) confirm(ctx context.Context, tx *sql.Tx, number string) error 
 	if _, err = tx.ExecContext(ctx, "UPDATE issuance_jobs SET phase='done',confirmed_at=UTC_TIMESTAMP(6),lease_until=NULL WHERE id=?", j.id); err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE account_trips SET order_status=IF(EXISTS(
-  SELECT 1 FROM services WHERE order_id=? AND status NOT IN ('issued','booked','cancelled','used')
- ),'partial','complete') WHERE order_id=?`, j.order, j.order)
-	return err
+	return updateServiceSummary(ctx, tx, j.order)
 }

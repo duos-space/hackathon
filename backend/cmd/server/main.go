@@ -87,6 +87,7 @@ func run() error {
 	}
 	if os.Getenv("SUPPLIER_URL") != "" {
 		cleanup := repository.Checkout{Accounts: repository.Accounts{DB: db}, Supplier: supplier}
+		go (repository.Cancellations{DB: db, Supplier: supplier}).Run(ctx)
 		go cleanup.RunCleanup(ctx)
 		go (repository.Issuance{Accounts: cleanup.Accounts, Supplier: supplier}).Run(ctx)
 	}

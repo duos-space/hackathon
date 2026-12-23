@@ -118,6 +118,16 @@ func (p Profile) paymentView(o order, history []checkout.Event) (any, error) {
 		}
 		history = append(history, checkout.Event{Status: status, Time: at, ServiceID: service})
 	}
+	// Последней могла завершиться отмена ожидающей услуги.
+	for i, e := range history {
+		if e.Status == "complete" {
+			for _, done := range history {
+				if done.Status == "cancelled" && done.Time.After(history[i].Time) {
+					history[i].Time = done.Time
+				}
+			}
+		}
+	}
 	slices.SortStableFunc(history, func(a, b checkout.Event) int { return a.Time.Compare(b.Time) })
 	slices.SortStableFunc(notes, func(a, b map[string]any) int { return a["occurredAt"].(time.Time).Compare(b["occurredAt"].(time.Time)) })
 	view["notifications"], view["history"] = notes, history
@@ -133,6 +143,12 @@ func paymentLabel(kind, status string) string {
 		return "Оплачено"
 	case "failed":
 		return "Оплата отклонена"
+	case "cancelling":
+		return "Отмена в обработке"
+	case "cancelled":
+		return "Услуга отменена"
+	case "used":
+		return "Услуга уже использована, отмена недоступна"
 	case "reservation_changed":
 		return "Оформление отменено. Срок брони истек или условия изменились"
 	case "refund_pending":
