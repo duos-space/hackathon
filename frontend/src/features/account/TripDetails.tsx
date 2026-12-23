@@ -1,7 +1,10 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { readOriginal } from '@/api/original'
 import { isText } from '@/api/adventure'
-import { accountRequest, segment } from './client'
+import { kinds as titles, type Order as OfflineOrder, type Original as FileInfo } from '@/features/offline/snapshot'
+import { copyRevision } from '@/features/offline/storage'
+import { revokeUnavailableFiles } from '@/features/offline/sync'
+import { AccountError, accountRequest, segment, type Session } from './client'
 
 export const orderStatus = {
   draft: 'Черновик заказа', reserved: 'Забронировано', paying: 'Ожидается оплата',
@@ -27,20 +30,16 @@ const orderHistory = {
   support_release_unknown: 'Поддержка проверяет снятие брони',
   cancellation_reservation_changed: 'Оформление отменено. Срок брони истек или условия изменились',
 }
-const titles = { receipt: 'Квитанция', coupon: 'Купон', voucher: 'Ваучер', admission: 'Допуск' }
-type FileInfo = { documentId: string; version: number; kind: keyof typeof titles; passengerId: string; serviceId: string }
+type Owner = Pick<Session, 'accountId' | 'offlineBinding'>
 const accessModes = ['boarding', 'early', 'immediate', 'voucher'] as const
-type Order = {
-  orderId: string
-  tripId: string
+type Order = Omit<OfflineOrder, 'status' | 'services'> & {
   status: keyof typeof orderStatus
-  quote: { totalKopecks: number; lines: { serviceId: string; totalKopecks: number }[] }
-  paidKopecks: number
-  refundedKopecks: number
   passengers: { passengerId: string; displayName: string }[]
   services: {
     serviceId: string
-    details: { passengerId: string } | { property: string }
+    tariff: string
+    verification: string
+    details: { passengerId: string } | { property: string; guestIds: string[] }
     status: keyof typeof serviceStatus
     access: typeof accessModes[number]
     caseId?: string
@@ -48,7 +47,6 @@ type Order = {
   }[]
   refunds: { refundId: string; serviceIds: string[]; amountKopecks: number; status: keyof typeof refundStatus }[]
   history: { occurredAt: string; status: string; serviceId?: string }[]
-  documents: FileInfo[]
 }
 
 const rubles = new Intl.NumberFormat('ru-RU', { style: 'currency', currency: 'RUB' })
@@ -62,20 +60,24 @@ function validOrder(data: Order) {
     data.quote.lines.every(line => isText(line.serviceId) && money(line.totalKopecks)) &&
     data.passengers.every(p => isText(p.passengerId) && isText(p.displayName)) &&
     data.services.every(s => isText(s.serviceId) && Object.hasOwn(serviceStatus, s.status) &&
+      ['pending', 'valid', 'invalid', 'unknown'].includes(s.verification) &&
       accessModes.includes(s.access) && (s.caseId === undefined || isText(s.caseId)) &&
       (s.nextRetryAt === undefined || (isText(s.nextRetryAt) && Number.isFinite(Date.parse(s.nextRetryAt)))) &&
-      ('property' in s.details ? isText(s.details.property) : isText(s.details.passengerId))) &&
+      ('property' in s.details ? isText(s.details.property) && Array.isArray(s.details.guestIds) &&
+        s.details.guestIds.every(isText) : isText(s.details.passengerId))) &&
     data.refunds.every(r => isText(r.refundId) && r.serviceIds.every(isText) &&
       money(r.amountKopecks) && Object.hasOwn(refundStatus, r.status)) &&
     data.history.every(h => isText(h.occurredAt) && isText(h.status)) &&
     data.documents.every(d => segment(d.documentId) && Object.hasOwn(titles, d.kind) &&
       data.services.some(s => s.serviceId === d.serviceId) &&
-      isText(d.passengerId) && Number.isSafeInteger(d.version) && d.version > 0)
+      isText(d.passengerId) && Number.isSafeInteger(d.version) && d.version > 0 &&
+      isText(d.checkedAt) && Number.isFinite(Date.parse(d.checkedAt)))
 }
 
-type Props = { tripId: string; orderId: string; earlyDisclosure: boolean; children: ReactNode }
+type Props = { owner: Owner; tripId: string; orderId: string; earlyDisclosure: boolean; children: ReactNode }
 
-export function OrderDetails({ tripId, orderId, earlyDisclosure, children }: Props) {
+export function OrderDetails({ owner, tripId, orderId, earlyDisclosure, children }: Props) {
+  const { accountId, offlineBinding } = owner
   const [order, setOrder] = useState<Order>()
   const [failed, setFailed] = useState(false)
   const [selected, setSelected] = useState<FileInfo>()
@@ -84,12 +86,21 @@ export function OrderDetails({ tripId, orderId, earlyDisclosure, children }: Pro
     if (failed) return
     const controller = new AbortController()
     const { signal } = controller
-    accountRequest<Order>(path, { signal }).then(data => {
+    async function load(rechecking = false): Promise<void> {
+      const revision = copyRevision()
+      const data = await accountRequest<Order>(path, { signal })
       if (data.tripId !== tripId || data.orderId !== orderId || !validOrder(data)) throw new Error()
-      if (!signal.aborted) setOrder(data)
-    }).catch(() => { if (!signal.aborted) setFailed(true) })
+      const result = await revokeUnavailableFiles({ accountId, offlineBinding }, data, { revision })
+      if (signal.aborted) return
+      if (result === 'recheck') {
+        if (rechecking) throw new Error()
+        return load(true)
+      }
+      setOrder(data)
+    }
+    load().catch(() => { if (!signal.aborted) setFailed(true) })
     return () => controller.abort()
-  }, [failed, path, tripId, orderId])
+  }, [failed, path, tripId, orderId, accountId, offlineBinding])
 
   if (failed) return (
     <>
@@ -155,7 +166,7 @@ export function OrderDetails({ tripId, orderId, earlyDisclosure, children }: Pro
                 onClick={() => setSelected(file === selected ? undefined : file)}>
                 {file === selected ? 'Закрыть' : 'Открыть'} оригинал · {titles[file.kind]} · {passenger(file.passengerId) ?? file.passengerId}
               </button>
-              {file === selected && <Original path={path + '/documents/' + segment(file.documentId) + '/versions/' + file.version} />}
+              {file === selected && <Original owner={owner} order={order} file={file} />}
             </div>
           )
         })}
@@ -165,24 +176,31 @@ export function OrderDetails({ tripId, orderId, earlyDisclosure, children }: Pro
   )
 }
 
-function Original({ path }: { path: string }) {
+function Original({ owner, order, file }: { owner: Owner; order: Order; file: FileInfo }) {
+  const { accountId, offlineBinding } = owner
   const [document, setDocument] = useState<{ url: string; pdf: boolean; filename: string } | null>()
   useEffect(() => {
     const controller = new AbortController()
     const { signal } = controller
     let objectUrl: string | undefined
+    const path = '/orders/' + segment(order.orderId) + '/documents/' + segment(file.documentId) + '/versions/' + file.version
     accountRequest(path, {
       signal, headers: { Accept: 'text/plain, application/pdf' },
     }, readOriginal).then(({ file, pdf, filename }) => {
       if (signal.aborted) return
       objectUrl = URL.createObjectURL(file)
       setDocument({ url: objectUrl, pdf, filename })
-    }).catch(() => { if (!signal.aborted) setDocument(null) })
+    }).catch(async error => {
+      if (error instanceof AccountError && error.status === 403) {
+        await revokeUnavailableFiles({ accountId, offlineBinding }, order, { denied: file })
+      }
+      if (!signal.aborted) setDocument(null)
+    })
     return () => {
       controller.abort()
       if (objectUrl) URL.revokeObjectURL(objectUrl)
     }
-  }, [path])
+  }, [accountId, offlineBinding, order, file])
   if (document === undefined) return <p role="status">Проверяем доступ…</p>
   if (!document) return <p role="alert">Документ недоступен. Откройте поездку заново.</p>
   const { url, pdf, filename } = document

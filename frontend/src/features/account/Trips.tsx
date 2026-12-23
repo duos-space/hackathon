@@ -4,10 +4,11 @@ import { z } from 'zod'
 import { isText, parseAdventure, type Journey } from '@/api/adventure'
 import { gameOnlyTrip, pricedTrip } from '@/api/order'
 import { Passport } from '@/features/trip/Passport'
-import { accountRequest, segment } from './client'
+import { accountRequest, segment, type Session } from './client'
 import { OrderDetails, orderStatus } from './TripDetails'
 
 type Props = {
+  owner: Pick<Session, 'accountId' | 'offlineBinding'>
   tripId?: string
   period: 'current' | 'past'
   navigate: (path: string) => void
@@ -26,7 +27,7 @@ type Page = { items: Summary[]; nextCursor?: string }
 const tripDetails = z.union([pricedTrip, gameOnlyTrip])
 type Trip = z.infer<typeof tripDetails> & { adventure: Journey }
 
-export function Trips({ tripId, period, navigate, onResume, recovery }: Props) {
+export function Trips({ owner, tripId, period, navigate, onResume, recovery }: Props) {
   const [page, setPage] = useState<Page>({ items: [] })
   const [cursor, setCursor] = useState('')
   const [trip, setTrip] = useState<Trip>()
@@ -113,7 +114,7 @@ export function Trips({ tripId, period, navigate, onResume, recovery }: Props) {
         <>
           <Route trip={trip} />
           {trip.orderId
-            ? <OrderDetails orderId={trip.orderId} tripId={trip.tripId} earlyDisclosure={trip.itinerary.earlyDisclosure}>
+            ? <OrderDetails owner={owner} orderId={trip.orderId} tripId={trip.tripId} earlyDisclosure={trip.itinerary.earlyDisclosure}>
               {resume}
             </OrderDetails>
             : resume}

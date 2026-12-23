@@ -1,17 +1,29 @@
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import trip from '../../../../docs/api/fixtures/mvp/trip.json'
 import order from '../../../../docs/api/fixtures/mvp/cancelled.json'
 import partial from '../../../../docs/api/fixtures/mvp/partial.json'
 import finished from '../../../../docs/api/fixtures/finished.json'
 import { Trips } from './Trips'
+import * as storage from '@/features/offline/storage'
+import * as sync from '@/features/offline/sync'
+import * as vault from '@/features/offline/vault'
+import { OfflineBoundary } from '@/features/offline/OfflineBoundary'
+import { permitted, project, type Order } from '@/features/offline/snapshot'
+import { parseAdventure, type Journey } from '@/api/adventure'
+import ready from '../../../../docs/api/fixtures/mvp/ready.json'
 
-afterEach(() => vi.restoreAllMocks())
+const owner = { accountId: 'owner', offlineBinding: 'auth' }
+
+afterEach(() => {
+  vi.restoreAllMocks()
+  localStorage.removeItem(storage.marker)
+})
 
 function open(tripId?: string, period: 'current' | 'past' = 'current') {
   const navigate = vi.fn()
   const onResume = vi.fn()
-  const view = render(<Trips {...{ tripId, period, navigate, onResume }} />)
+  const view = render(<Trips owner={owner} {...{ tripId, period, navigate, onResume }} />)
   return { ...view, navigate, onResume }
 }
 
@@ -192,4 +204,100 @@ it('показывает события оплаты, возврата и исп
     expect(details).toHaveTextContent(label)
   }
   for (const code of codes) expect(details).not.toHaveTextContent(code)
+})
+
+function savedOrder() {
+  const documents = permitted(ready as Order)
+  const copy: storage.Copy = {
+    owner: { ...owner, until: Date.now() + 60_000 }, savedAt: Date.now(),
+    trip: project({ ...trip, adventure: parseAdventure(trip.adventure) as Journey }, ready as Order),
+    files: documents.map(doc => ({ doc, salt: new Uint8Array(), iv: new Uint8Array(), data: new ArrayBuffer(0) })),
+  }
+  localStorage.setItem(storage.marker, storage.binding(copy.owner) + ':1')
+  vi.spyOn(storage, 'readCopy').mockResolvedValue(copy)
+  const write = vi.spyOn(storage, 'writeCopy').mockImplementation(async next => {
+    vi.mocked(storage.readCopy).mockResolvedValue(next)
+    localStorage.setItem(storage.marker, storage.binding(next.owner) + ':2')
+  })
+  const request = vi.fn().mockResolvedValueOnce(Response.json(trip))
+  vi.stubGlobal('fetch', request)
+  return { copy, write, request }
+}
+
+it('до показа заказа удаляет из копии отозванную версию и сохраняет остальные документы', async () => {
+  const { copy, write, request } = savedOrder()
+  request.mockResolvedValueOnce(Response.json({ ...ready, documents: ready.documents.slice(1) }))
+  open(trip.tripId)
+  await screen.findByText(/Заказ order-01/)
+  expect(write).toHaveBeenCalledExactlyOnceWith({ ...copy, files: copy.files.slice(1) })
+})
+
+it.each([403, 503])('сверяет копию при ответе %i на запрос оригинала', async status => {
+  const { copy, write, request } = savedOrder()
+  request.mockResolvedValueOnce(Response.json(ready)).mockResolvedValueOnce(new Response(null, { status }))
+  open(trip.tripId)
+  fireEvent.click(await screen.findByText('Открыть оригинал · Квитанция · Пассажир 1'))
+  await screen.findByText(/Документ недоступен/)
+  if (status === 403) expect(write).toHaveBeenCalledExactlyOnceWith({ ...copy, files: copy.files.slice(1) })
+  else expect(write).not.toHaveBeenCalled()
+})
+
+it.each(['accountId', 'offlineBinding', 'tripId', 'orderId', 'version'] as const)('при отказе в доступе сохраняет копию с другим %s', async field => {
+  const { copy, write, request } = savedOrder()
+  request.mockResolvedValueOnce(Response.json(ready)).mockImplementationOnce(async () => {
+    if (field === 'version') copy.files[0]!.doc.version++
+    else if (field === 'tripId') copy.trip.tripId = 'other'
+    else if (field === 'orderId') copy.trip.order!.orderId = 'other'
+    else copy.owner[field] = 'other'
+    return new Response(null, { status: 403 })
+  })
+  open(trip.tripId)
+  fireEvent.click(await screen.findByText('Открыть оригинал · Квитанция · Пассажир 1'))
+  await screen.findByText(/Документ недоступен/)
+  expect(write).not.toHaveBeenCalled()
+})
+
+it('при смене версии копии повторно читает только заказ перед удалением файлов', async () => {
+  const { write, request } = savedOrder()
+  request.mockImplementationOnce(async () => {
+    localStorage.setItem(storage.marker, storage.ownerKey(owner) + '2:new')
+    return Response.json({ ...ready, documents: [] })
+  }).mockResolvedValueOnce(Response.json(ready))
+  open(trip.tripId)
+  await screen.findByText(/Заказ order-01/)
+  expect(request.mock.calls.map(([url]) => url)).toEqual([
+    '/api/v1/trips/trip-01', '/api/v1/orders/order-01', '/api/v1/orders/order-01',
+  ])
+  expect(write).not.toHaveBeenCalled()
+})
+
+it('сохраняет разблокировку при обновлении профиля и закрывает документ при отзыве в той же вкладке', async () => {
+  const { copy, request } = savedOrder()
+  vi.spyOn(sync, 'synchronize').mockResolvedValue({ copy })
+  const unlock = Promise.withResolvers<ArrayBuffer>()
+  vi.spyOn(vault, 'unlock').mockReturnValue(unlock.promise)
+  const view = render(<OfflineBoundary offline><span /></OfflineBoundary>)
+  const buttons = await screen.findAllByText('Разблокировать')
+  fireEvent.submit(buttons[0]!.closest('form')!)
+  view.rerender(<OfflineBoundary offline><span /></OfflineBoundary>)
+  await act(async () => { unlock.resolve(new TextEncoder().encode('\0Сохраненный билет').buffer) })
+  expect(screen.getByText('Сохраненный билет')).toBeVisible()
+  request.mockResolvedValueOnce(Response.json({ ...ready, documents: ready.documents.slice(1) }))
+  open(trip.tripId)
+  await screen.findByText(/Заказ order-01/)
+  expect(await screen.findAllByText('Разблокировать')).toHaveLength(3)
+  expect(screen.queryByText('Сохраненный билет')).toBeNull()
+})
+
+it('после отзыва в игре не удаляет оставшиеся файлы при возврате во вкладку', async () => {
+  const { copy, request, write } = savedOrder()
+  vi.spyOn(sync, 'synchronize').mockResolvedValue({ copy })
+  const clear = vi.spyOn(storage, 'clearCopy').mockResolvedValue()
+  await act(async () => { render(<OfflineBoundary offline={false}><span /></OfflineBoundary>) })
+  request.mockResolvedValueOnce(Response.json({ ...ready, documents: ready.documents.slice(1) }))
+  open(trip.tripId)
+  await screen.findByText(/Заказ order-01/)
+  await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+  expect(write).toHaveBeenCalledOnce()
+  expect(clear).not.toHaveBeenCalled()
 })

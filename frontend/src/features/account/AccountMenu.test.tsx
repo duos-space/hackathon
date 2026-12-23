@@ -595,3 +595,42 @@ it('блокирует офлайн-раздел после возврата и�
   expect(calls.mock.calls).toHaveLength(count)
   expect(screen.getByRole('button', { name: 'Повторить выход' })).toBeVisible()
 })
+
+it.each([false, true])('продолжает поездку после запуска без сети, первый GET игры вернул 503 - %s', async fail => {
+  const user = userEvent.setup()
+  const network = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
+  let reads = 0
+  const commands: RequestInit[] = []
+  start('/?search#/trips/current/trip-01', (path, req) => {
+    if (!navigator.onLine) throw new TypeError('offline')
+    if (path === '/session') return Response.json(owner())
+    if (path === '/adventure') {
+      reads++
+      if (fail && reads === 1) return new Response(null, { status: 503 })
+      return readResponse(commands.length ? trip.adventure : form)
+    }
+    if (path.endsWith('/resume')) commands.push(req)
+    return Response.json({ ...trip, orderId: undefined })
+  })
+  const verify = await button('Проверить вход')
+  network.mockReturnValue(true)
+  await act(async () => { window.dispatchEvent(new Event('online')) })
+  await user.click(verify)
+  const submit = await button('Продолжить поездку')
+  expect(commands).toHaveLength(0)
+  expect(reads).toBe(0)
+  await user.click(submit)
+  if (fail) {
+    await user.click(await button('Обновить данные игры'))
+    expect(location.hash).toBe('#/trips/current/trip-01')
+    expect(commands).toHaveLength(0)
+    await user.click(await button('Продолжить поездку'))
+  }
+  expect(await screen.findByRole('heading', { name: 'Поездка идет' })).toBeVisible()
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(screen.queryByText('Поездка без интернета', { selector: 'h1' })).toBeNull()
+  expect(reads).toBe(fail ? 3 : 2)
+  expect(commands).toHaveLength(1)
+  expect(JSON.parse(String(commands[0]!.body))).toEqual({ expectedAccountId: 'owner', revision: 0 })
+  expect(new Headers(commands[0]!.headers).get('X-Adventure-Generation')).toBe(generation)
+})

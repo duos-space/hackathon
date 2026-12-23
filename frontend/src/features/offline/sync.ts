@@ -110,7 +110,7 @@ function retainedFiles(copy: Copy, available: Original[]) {
   return copy.files.filter(f => available.some(d => identity(d) === identity(f.doc)))
 }
 
-// Ответ оформления может отозвать файлы, но не добавляет их и не продлевает срок копии.
+// Чтение заказа может отозвать файлы, но не добавляет их и не продлевает срок копии.
 export async function revokeUnavailableFiles(
   owner: Pick<Access, 'accountId' | 'offlineBinding'>, order: Order,
   source: { revision: string | null } | { denied: Original },
@@ -131,6 +131,8 @@ export async function revokeUnavailableFiles(
       // Пока шел запрос, другая вкладка могла сохранить только что выданный билет.
       if ('revision' in source && source.revision !== copyRevision()) return 'recheck'
       await writeCopy({ ...copy, files })
+      // Событие storage получает только другая вкладка.
+      window.dispatchEvent(new Event('offline-files-revoked'))
     })
   } catch {
     // Сбой хранилища не должен скрывать результат отмены или оставлять доступ к старым PDF.

@@ -11,14 +11,16 @@ import { StaffScreen } from '@/features/staff/StaffScreen'
 export function App() {
   const query = new URLSearchParams(window.location.search)
   if (query.has('staff')) return <StaffScreen />
-  return <AdventureApp search={query.has('search')} />
+  const offline = query.has('offline')
+  return <AdventureApp search={query.has('search') && !offline} startInCopy={offline || !navigator.onLine} />
 }
 
-function AdventureApp({ search }: { search: boolean }) {
+function AdventureApp({ search, startInCopy }: { search: boolean; startInCopy: boolean }) {
   const [aboutOpen, setAboutOpen] = useState(false)
   const [showBackground, setShowBackground] = useState(!search)
   const [client] = useState(createAdventureClient)
-  const account = useAccount(client, search)
+  const [offline, setOffline] = useState(startInCopy)
+  const account = useAccount(client, search, offline ? () => setOffline(false) : undefined)
   return (
     <AppShell onAboutChange={setAboutOpen} showBackground={showBackground} account={<AccountMenu account={account} />}>
       {account.logoutState !== 'idle' ? (
@@ -26,7 +28,7 @@ function AdventureApp({ search }: { search: boolean }) {
           <LogoutStatus account={account} />
         </div>
       ) : (
-        <OfflineBoundary>
+        <OfflineBoundary offline={offline}>
           {search ? (
             <SearchScreen client={client} session={account.session} onSearchActive={setShowBackground}
               aboutOpen={aboutOpen || !!account.path} />

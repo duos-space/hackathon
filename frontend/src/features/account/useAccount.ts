@@ -13,7 +13,7 @@ function route() {
   return /^\/(account|profile|travellers|trips(\/(current|past)(\/[^/]+)?)?)$/.test(path) ? path : ''
 }
 
-export function useAccount(game: Game, search: boolean) {
+export function useAccount(game: Game, search: boolean, leaveCopy?: () => void) {
   const [path, setPath] = useState(route)
   const [session, setSession] = useState<Session>()
   const gameWarning = useSyncExternalStore(game.subscribe, () => game.getSnapshot().warning)
@@ -254,7 +254,8 @@ export function useAccount(game: Game, search: boolean) {
   function resume(tripId: string) {
     if (!session) return
     return perform(async id => {
-      if (!search) await game.load()
+      // При запуске без сети экран игры еще не запрашивал ее версию.
+      if (!search || (leaveCopy && !game.version())) await game.load()
       if (id !== operation.current) return
       const version = game.version()
       if (!version) throw new Error('Обновите данные игры и повторите выбор.')
@@ -268,7 +269,9 @@ export function useAccount(game: Game, search: boolean) {
       if (!search) location.assign('?search')
       else {
         game.forget()
-        await game.load()
+        // При выходе из копии первый GET выполнит сам экран игры.
+        if (leaveCopy) leaveCopy()
+        else await game.load()
         if (id === operation.current) navigate('')
       }
     })
