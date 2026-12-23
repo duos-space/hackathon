@@ -59,12 +59,14 @@ func TestMySQLSessions(t *testing.T) {
 	if ready.Code != http.StatusOK {
 		t.Fatalf("с каталогом сборки GET /health вернул %d", ready.Code)
 	}
+	var generation string
 	request := func(cookie *http.Cookie, body string) *httptest.ResponseRecorder {
 		const url = "https://demo.test/api/v1/adventure"
 		r := httptest.NewRequest("GET", url, nil)
 		if body != "" {
 			r = httptest.NewRequest("POST", url+"/restart", strings.NewReader(body))
 			r.Header.Set("Origin", "https://demo.test")
+			r.Header.Set("X-Adventure-Generation", generation)
 			r.Header.Set("Content-Type", "application/json")
 		}
 		if cookie != nil {
@@ -100,8 +102,9 @@ func TestMySQLSessions(t *testing.T) {
 
 	first := request(nil, "")
 	check(first, 200, "", 0)
+	generation = first.Header().Get("X-Adventure-Generation")
 	cookies := first.Result().Cookies()
-	if len(cookies) != 1 || first.Header().Get("X-Adventure-Session-Created") != "true" {
+	if generation == "" || len(cookies) != 1 || first.Header().Get("X-Adventure-Session-Created") != "true" {
 		t.Fatal("нет сессионной cookie или признака создания сессии")
 	}
 	cookie := cookies[0]
@@ -119,7 +122,7 @@ func TestMySQLSessions(t *testing.T) {
 	h = routes(db, versions)
 	again := request(cookie, "")
 	check(again, 200, "", 0)
-	if again.Header().Get("Set-Cookie") != "" || again.Header().Get("X-Adventure-Session-Created") != "" || again.Body.String() != first.Body.String() {
+	if again.Header().Get("X-Adventure-Generation") != generation || again.Header().Get("Set-Cookie") != "" || again.Header().Get("X-Adventure-Session-Created") != "" || again.Body.String() != first.Body.String() {
 		t.Fatal("повторное чтение изменило сессию")
 	}
 	const restart = `{"revision":0}`

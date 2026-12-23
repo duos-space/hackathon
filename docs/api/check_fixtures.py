@@ -79,6 +79,21 @@ def check_state(value):
 
 
 class Contract(unittest.TestCase):
+    def test_generation(self):
+        header = GET["responses"]["200"]["headers"]["X-Adventure-Generation"]
+        parameter = SPEC["components"]["parameters"]["Generation"]
+        self.assertTrue(header["required"])
+        self.assertEqual(parameter["name"], "X-Adventure-Generation")
+        self.assertEqual(parameter["in"], "header")
+        self.assertTrue(parameter["required"])
+        self.assertEqual(parameter["schema"], header["schema"])
+        for path, operations in SPEC["paths"].items():
+            for method in ("put", "post"):
+                if method in operations:
+                    with self.subTest(path=path):
+                        self.assertIn({"$ref": "#/components/parameters/Generation"}, operations[method]["parameters"])
+                        self.assertIn("409", operations[method]["responses"])
+
     def test_states(self):
         for name, command in [
             ("form", "restart"), ("revealed", "reveal"),

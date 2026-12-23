@@ -177,12 +177,14 @@ func TestRestartValidation(t *testing.T) {
 	const valid = `{"revision":0}`
 	store := &testStore{state: model.State{Stage: "travelling", Position: 3, RouteID: "internal"}}
 	h := testAdventure(t, store)
-	cookie := send(t, h, httptest.NewRequest("GET", path, nil), 200, "").Result().Cookies()[0]
+	first := send(t, h, httptest.NewRequest("GET", path, nil), 200, "")
+	cookie := first.Result().Cookies()[0]
 	request := func(body string) *http.Request {
 		r := httptest.NewRequest("POST", "https://demo.test"+path+"/restart", strings.NewReader(body))
 		r.Header.Set("Origin", "https://demo.test")
 		r.Header.Set("Content-Type", "application/json; charset=UTF-8")
 		r.AddCookie(cookie)
+		r.Header.Set("X-Adventure-Generation", first.Header().Get("X-Adventure-Generation"))
 		return r
 	}
 	for _, body := range []string{"", "null", "{}", "[]", `{"revision":null}`, `{"revision":-1}`,
@@ -212,6 +214,21 @@ func TestRestartValidation(t *testing.T) {
 	}
 	if store.changes != 0 {
 		t.Fatal("невалидная команда попала в транзакцию")
+	}
+	tag := first.Header().Get("X-Adventure-Generation")
+	if len(tag) != 43 || tag == cookie.Value {
+		t.Fatal("некорректная метка сессии")
+	}
+	for _, values := range [][]string{nil, {""}, {"other"}, {tag, tag}} {
+		stale := request(valid)
+		stale.Header.Del("X-Adventure-Generation")
+		for _, value := range values {
+			stale.Header.Add("X-Adventure-Generation", value)
+		}
+		send(t, h, stale, 409, "revision_conflict")
+		if store.state.Stage != "travelling" {
+			t.Fatal("перезапуск с неверной меткой изменил поездку")
+		}
 	}
 	r.Header.Set("Sec-Fetch-Site", "same-origin")
 	send(t, h, r, 200, "")

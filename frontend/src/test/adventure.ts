@@ -8,8 +8,13 @@ export const form = {
 } satisfies Adventure
 export const empty = { ...form, stage: 'offers', revision: 1, search: { ...demoSearch, budgetRub: 5999 } } satisfies Adventure
 
+export const generation = 'a'.repeat(43)
+export function readResponse(body: unknown, id = generation) {
+  return Response.json(body, { headers: { 'X-Adventure-Generation': id } })
+}
+
 export function newSessionResponse(body: unknown = form) {
-  return Response.json(body, { headers: { 'X-Adventure-Session-Created': 'true' } })
+  return Response.json(body, { headers: { 'X-Adventure-Session-Created': 'true', 'X-Adventure-Generation': 'b'.repeat(43) } })
 }
 
 export function offer(id: number): Offer {
