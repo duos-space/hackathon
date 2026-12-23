@@ -1,7 +1,7 @@
 import { locks } from 'node:worker_threads'
 import { afterEach, expect, it, vi } from 'vitest'
 import { createAdventureClient } from './client'
-import { form } from '@/test/adventure'
+import { form, newSessionResponse } from '@/test/adventure'
 import { readAdventure } from './session'
 
 afterEach(() => vi.unstubAllGlobals())
@@ -36,7 +36,7 @@ it('две вкладки с общей cookie и задержкой перво�
   expect(sessions.size).toBe(1)
   expect(get).toHaveBeenCalledTimes(2)
   sessions.set(cookie, 1)
-  expect(await (await readAdventure()).json()).toEqual({ revision: 1 })
+  expect(await (await readAdventure()).response.json()).toEqual({ revision: 1 })
 })
 
 it('не создает сессию без межвкладочной блокировки', async () => {
@@ -67,4 +67,69 @@ it.each([200, 401])('после очистки cookie повторяет чте�
   const state = client.getSnapshot()
   if (status === 200) expect(state.adventure).toEqual(form)
   else expect(state.warning).toContain('cookie')
+})
+
+it('после потери общей cookie обе вкладки принимают новую сессию только один раз', async () => {
+  let cookie = 'previous'
+  let created = 0
+  let revision = 1
+  const get = vi.fn(async () => {
+    if (!cookie) {
+      cookie = 'replacement-' + ++created
+      revision = 0
+      return newSessionResponse()
+    }
+    return Response.json({ ...form, revision })
+  })
+  vi.stubGlobal('fetch', get)
+  const first = createAdventureClient()
+  const second = createAdventureClient()
+  await Promise.all([first.load(), second.load()])
+  for (const client of [first, second]) {
+    expect(client.getSnapshot().adventure?.revision).toBe(1)
+  }
+
+  cookie = ''
+  await Promise.all([first.load(), second.load()])
+  expect(created).toBe(1)
+  expect(get).toHaveBeenCalledTimes(4)
+  for (const client of [first, second]) {
+    expect(client.getSnapshot()).toMatchObject({ adventure: form, sessionVersion: 1, warning: '' })
+  }
+
+  revision = 1
+  await second.load()
+  revision = 0
+  await second.load()
+  expect(second.getSnapshot().warning).toContain('устаревший ответ')
+  expect(second.getSnapshot().adventure?.revision).toBe(1)
+  expect(second.getSnapshot().sessionVersion).toBe(1)
+})
+
+it('после смены сессии в другой вкладке блокирует команду со старой формы при равных ревизиях', async () => {
+  const request = vi.fn().mockResolvedValueOnce(Response.json(form))
+    .mockResolvedValueOnce(newSessionResponse()).mockResolvedValueOnce(Response.json(form))
+  vi.stubGlobal('fetch', request)
+  const client = createAdventureClient()
+  await client.load()
+  const before = client.getSnapshot().adventure!
+  await createAdventureClient().load()
+  await client.send(before, { action: 'restart' })
+  expect(request).toHaveBeenCalledTimes(2)
+  expect(client.getSnapshot().warning).toContain('Обновите данные')
+  await client.load()
+  expect(client.getSnapshot()).toMatchObject({ adventure: form, sessionVersion: 1, warning: '' })
+})
+
+it('при запрете хранилища принимает заголовок создания и отклоняет неподтвержденный откат', async () => {
+  vi.stubGlobal('localStorage', undefined)
+  const previous = { ...form, revision: 1 }
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(Response.json(previous))
+    .mockResolvedValueOnce(Response.json(form)).mockResolvedValueOnce(newSessionResponse()))
+  const client = createAdventureClient()
+  await client.load()
+  await client.load()
+  expect(client.getSnapshot().warning).toContain('устаревший ответ')
+  await client.load()
+  expect(client.getSnapshot()).toMatchObject({ adventure: form, sessionVersion: 1, warning: '' })
 })

@@ -16,9 +16,10 @@ import (
 )
 
 type testStore struct {
-	key     [32]byte
-	changes int
-	err     error
+	key      [32]byte
+	changes  int
+	revision uint64
+	err      error
 }
 
 func (s *testStore) Create(_ context.Context, key [32]byte) (model.Session, error) {
@@ -30,7 +31,7 @@ func (s *testStore) Read(_ context.Context, key [32]byte) (model.Session, error)
 	if key != s.key {
 		return model.Session{}, model.ErrSessionRequired
 	}
-	return model.Session{State: model.InitialState(), Revision: 7}, s.err
+	return model.Session{State: model.InitialState(), Revision: s.revision}, s.err
 }
 
 func (s *testStore) Change(_ context.Context, key [32]byte, rev uint64, apply model.Command) (model.Session, error) {
@@ -42,7 +43,10 @@ func (s *testStore) Change(_ context.Context, key [32]byte, rev uint64, apply mo
 		return model.Session{}, s.err
 	}
 	next, err := apply(model.State{Stage: "travelling", Position: 3, RouteID: "internal"})
-	return model.Session{State: next, Revision: rev + 1}, err
+	if err == nil {
+		s.revision = rev + 1
+	}
+	return model.Session{State: next, Revision: s.revision}, err
 }
 
 const path = "/api/v1/adventure"
@@ -98,6 +102,7 @@ func TestSessionCookie(t *testing.T) {
 			t.Fatal("ошибка параметров cookie или хеша")
 		}
 		r.AddCookie(c)
+		store.revision = 7
 		w = send(t, h, r, 200, "")
 		if w.Header().Get("Set-Cookie") != "" || !strings.Contains(w.Body.String(), `"revision":7`) {
 			t.Fatal("повторный GET заменил сессию")
@@ -124,6 +129,7 @@ func TestSessionHeadAndDuplicateCookies(t *testing.T) {
 	first := send(t, h, httptest.NewRequest("GET", endpoint, nil), 200, "")
 	jar.SetCookies(u, first.Result().Cookies())
 	key := store.key
+	store.revision = 7
 	for _, extra := range []string{"/", "/api", "/api/v1/"} {
 		jar.SetCookies(u, []*http.Cookie{{Name: sessionCookie, Value: strings.Repeat("A", 43), Path: extra}})
 		read := func() *http.Request {
@@ -143,6 +149,58 @@ func TestSessionHeadAndDuplicateCookies(t *testing.T) {
 		if store.key != key || !strings.Contains(restored.Body.String(), `"revision":7`) {
 			t.Fatal("после удаления лишней cookie потерян прогресс")
 		}
+	}
+}
+
+func TestRestartDuplicateCookies(t *testing.T) {
+	const origin = "https://demo.test"
+	readURL, _ := url.Parse(origin + path)
+	commandURL, _ := url.Parse(origin + path + "/restart")
+	for _, extra := range []string{path + "/", path + "/restart"} {
+		t.Run(extra, func(t *testing.T) {
+			store := &testStore{}
+			h := Adventure{Store: store}.Handler()
+			jar, _ := cookiejar.New(nil)
+			first := send(t, h, httptest.NewRequest("GET", readURL.String(), nil), 200, "")
+			jar.SetCookies(readURL, first.Result().Cookies())
+			key := store.key
+			restart := func(body string) *http.Request {
+				r := httptest.NewRequest("POST", commandURL.String(), strings.NewReader(body))
+				r.Header.Set("Origin", origin)
+				r.Header.Set("Content-Type", "application/json")
+				for _, c := range jar.Cookies(commandURL) {
+					r.AddCookie(c)
+				}
+				return r
+			}
+			send(t, h, restart(`{"revision":0}`), 200, "")
+			jar.SetCookies(commandURL, []*http.Cookie{{Name: sessionCookie, Value: strings.Repeat("A", 43), Path: extra}})
+			const body = `{"revision":1}`
+			foreign := restart(body)
+			foreign.Header.Set("Origin", "https://other.test")
+			send(t, h, foreign, 401, "session_required")
+
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, restart(body))
+			var e apiError
+			if w.Code != 401 || json.Unmarshal(w.Body.Bytes(), &e) != nil || e.Code != "session_required" ||
+				w.Header().Get("X-Adventure-Session-Created") != "" || store.changes != 1 {
+				t.Fatal("команда с двумя cookie должна вернуть 401 без изменения сессии")
+			}
+			jar.SetCookies(commandURL, w.Result().Cookies())
+			read := httptest.NewRequest("GET", readURL.String(), nil)
+			for _, c := range jar.Cookies(readURL) {
+				read.AddCookie(c)
+			}
+			restored := send(t, h, read, 200, "")
+			if store.key != key || restored.Header().Get("Set-Cookie") != "" || !strings.Contains(restored.Body.String(), `"revision":1`) {
+				t.Fatal("при восстановлении потеряна прежняя сессия")
+			}
+			retried := send(t, h, restart(body), 200, "")
+			if store.changes != 2 || !strings.Contains(retried.Body.String(), `"revision":2`) {
+				t.Fatal("повторный перезапуск должен увеличить ревизию до 2")
+			}
+		})
 	}
 }
 

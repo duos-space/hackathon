@@ -1,5 +1,5 @@
 import { canSend, isText, parseAdventure, resultStage, type Adventure, type Command } from './adventure'
-import { readAdventure, WebLocksUnavailable } from './session'
+import { readAdventure, sessionGeneration, WebLocksUnavailable } from './session'
 import type { Errors } from './search'
 
 const endpoint = '/api/v1/adventure'
@@ -36,6 +36,11 @@ export function createAdventureClient() {
   let state: Snapshot = { pending: null, warning: '', sessionVersion: 0, paused: true }
   let active: AbortController | undefined
   const listeners = new Set<() => void>()
+  let generation: string | null = null
+
+  function replacedByAnotherTab(current: string | null) {
+    return current !== null && current !== generation
+  }
 
   function publish(change: Partial<Snapshot>) {
     state = { ...state, ...change }
@@ -67,13 +72,13 @@ export function createAdventureClient() {
         const data = 'data' in command ? command.data : {}
         options.body = JSON.stringify({ ...data, revision: previous?.revision })
       }
-      const response = action
-        ? await fetch(endpoint + '/' + action, options)
+      const { response, created, generation: current } = action
+        ? { response: await fetch(endpoint + '/' + action, options), created: false, generation }
         : await readAdventure(controller.signal)
       if (active !== controller) return
       if (response.status === 401) {
         publish({ adventure: undefined, warning: command
-          ? 'Сессия завершилась. Обновите данные, чтобы начать заново.'
+          ? 'Не удалось подтвердить сессию. Обновите данные.'
           : 'Не удалось восстановить сессию. Проверьте cookie сайта.' })
         return
       }
@@ -89,8 +94,9 @@ export function createAdventureClient() {
         return
       }
       if (response.status !== 200) throw new Error()
-      const created = !command && response.headers.get('X-Adventure-Session-Created') === 'true'
-      if (created && previous) {
+      const replaced = created || replacedByAnotherTab(current)
+      if (current !== null) generation = current
+      if (replaced && previous) {
         // Cookie уже сменилась, даже если чтение тела ответа завершится ошибкой.
         publish({ adventure: undefined, warning: '', sessionVersion: state.sessionVersion + 1 })
       }
@@ -100,7 +106,7 @@ export function createAdventureClient() {
       if (action && (!previous || !confirms(action, previous, next))) {
         throw new Error()
       }
-      if (!created && previous && next.revision < previous.revision) {
+      if (!replaced && previous && next.revision < previous.revision) {
         publish({ warning: 'Получен устаревший ответ. Обновите данные. Если сессия завершилась, перезагрузите страницу.' })
         return
       }
@@ -127,6 +133,10 @@ export function createAdventureClient() {
   async function send(page: Adventure, command: Command) {
     if (active || state.warning || !state.adventure || page !== state.adventure) return
     if (!canSend(page, command)) return
+    if (replacedByAnotherTab(sessionGeneration())) {
+      publish({ warning: 'В другой вкладке началась новая сессия. Обновите данные.' })
+      return
+    }
     return request(command)
   }
 
