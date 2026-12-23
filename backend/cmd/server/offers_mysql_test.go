@@ -65,6 +65,12 @@ func TestMySQLOffers(t *testing.T) {
 	if os.Getenv("TEST_MYSQL_SCHEMA") != "ready" {
 		t.Skip("нужна изолированная MySQL с таблицей adventures")
 	}
+	for _, stage := range []string{"revealed", "finished"} {
+		t.Run(stage, func(t *testing.T) { checkTripRestart(t, stage) })
+	}
+}
+
+func checkTripRestart(t *testing.T, stage string) {
 	db, _ := testDatabase(t)
 	h := routes(db, testVersions(t, "demo-v1"))
 	const url = "https://demo.test/api/v1/adventure"
@@ -88,6 +94,9 @@ func TestMySQLOffers(t *testing.T) {
 		r.Header.Set("Origin", "https://demo.test")
 		r.Header.Set("Content-Type", "application/json")
 		r.AddCookie(cookie)
+		if method != "GET" {
+			r.Header.Set("X-Adventure-Generation", first.Header().Get("X-Adventure-Generation"))
+		}
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, r)
 		return w
@@ -163,6 +172,24 @@ func TestMySQLOffers(t *testing.T) {
 	if request("GET", "", "").Body.String() != winner.Body.String() {
 		t.Fatal("маршрут не восстановлен")
 	}
+	restart := func(rev uint64) {
+		t.Helper()
+		w := request("POST", "/restart", fmt.Sprintf(`{"revision":%d}`, rev))
+		restored := request("GET", "", "")
+		var form service.View
+		if w.Code != 200 || restored.Code != 200 || restored.Body.String() != w.Body.String() ||
+			json.Unmarshal(restored.Body.Bytes(), &form) != nil || form.Stage != "form" || form.Revision != rev+1 ||
+			form.Position != 0 || form.Route != nil || form.Summary != nil || form.Search != nil ||
+			form.Dictionaries == nil || form.Dictionaries.CatalogVersion != "demo-v1" ||
+			form.Passport == nil || len(form.Passport) != 0 || form.Offers == nil || len(form.Offers) != 0 ||
+			restored.Header().Get("X-Adventure-Generation") != first.Header().Get("X-Adventure-Generation") {
+			t.Fatalf("после перезапуска из %s не восстановлена пустая форма той же сессии", stage)
+		}
+	}
+	if stage == "revealed" {
+		restart(revealed.Revision)
+		return
+	}
 	// На каждом шаге восстанавливаем состояние из MySQL той же сессии.
 	step := func(action string, rev int, status int) {
 		t.Helper()
@@ -197,7 +224,5 @@ func TestMySQLOffers(t *testing.T) {
 	step("finish", 10, 200)
 	step("advance", 11, 409)
 	step("finish", 11, 409)
-	if request("POST", "/restart", `{"revision":11}`).Code != 200 {
-		t.Fatal("не удалось сбросить выбор")
-	}
+	restart(11)
 }

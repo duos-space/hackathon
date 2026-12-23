@@ -3,6 +3,7 @@ package handler
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -13,12 +14,14 @@ import (
 func TestTripCommands(t *testing.T) {
 	store := &testStore{state: model.InitialState()}
 	h := testAdventure(t, store)
-	cookie := send(t, h, httptest.NewRequest("GET", path, nil), 200, "").Result().Cookies()[0]
+	first := send(t, h, httptest.NewRequest("GET", path, nil), 200, "")
+	cookie := first.Result().Cookies()[0]
 	revision := 0
 	post := func(action string, status int) {
 		t.Helper()
 		r := httptest.NewRequest("POST", path+"/"+action, strings.NewReader(fmt.Sprintf(`{"revision":%d}`, revision)))
 		r.AddCookie(cookie)
+		r.Header.Set("X-Adventure-Generation", first.Header().Get("X-Adventure-Generation"))
 		r.Header.Set("Sec-Fetch-Site", "same-origin")
 		r.Header.Set("Content-Type", "application/json")
 		before, _ := json.Marshal(store.state)
@@ -82,4 +85,40 @@ func TestTripCommands(t *testing.T) {
 	for _, action := range []string{"start", "advance", "finish"} {
 		post(action, 409)
 	}
+}
+
+func TestFinishAfterSessionReplacement(t *testing.T) {
+	const header = "X-Adventure-Generation"
+	store := &testStore{state: model.State{Stage: "travelling", Position: 5, RouteID: "route-tula"}}
+	h := testAdventure(t, store)
+	old := send(t, h, httptest.NewRequest("GET", path, nil), 200, "")
+	current := send(t, h, httptest.NewRequest("GET", path, nil), 200, "")
+	cookie := current.Result().Cookies()[0]
+	generation := current.Header().Get(header)
+	oldGeneration := old.Header().Get(header)
+	if generation == "" || oldGeneration == "" || generation == oldGeneration || generation == cookie.Value {
+		t.Fatal("нет отдельного идентификатора для каждой сессии")
+	}
+	read := httptest.NewRequest("GET", path, nil)
+	read.AddCookie(cookie)
+	if send(t, h, read, 200, "").Header().Get(header) != generation {
+		t.Fatal("повторное чтение изменило поколение")
+	}
+	finish := func(values ...string) *http.Request {
+		r := httptest.NewRequest("POST", path+"/finish", strings.NewReader(`{"revision":8}`))
+		r.AddCookie(cookie)
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Sec-Fetch-Site", "same-origin")
+		for _, value := range values {
+			r.Header.Add(header, value)
+		}
+		return r
+	}
+	for _, request := range []*http.Request{finish(oldGeneration), finish(), finish(generation, generation)} {
+		send(t, h, request, 409, "revision_conflict")
+		if store.state.Stage != "travelling" {
+			t.Fatal("чужая команда завершила поездку")
+		}
+	}
+	send(t, h, finish(generation), 200, "")
 }

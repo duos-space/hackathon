@@ -14,13 +14,15 @@ import (
 func TestAnswer(t *testing.T) {
 	store := &testStore{state: model.State{Stage: "travelling", RouteID: "route-tula", Position: 3}}
 	h := testAdventure(t, store)
-	cookie := send(t, h, httptest.NewRequest("GET", path, nil), 200, "").Result().Cookies()[0]
+	first := send(t, h, httptest.NewRequest("GET", path, nil), 200, "")
+	cookie := first.Result().Cookies()[0]
 	revision := 0
 	submit := func(point, ids string, status int, field string) service.View {
 		t.Helper()
 		body := fmt.Sprintf(`{"revision":%d,"pointId":%q,"answerIds":%s}`, revision, point, ids)
 		r := httptest.NewRequest("POST", path+"/answer", strings.NewReader(body))
 		r.AddCookie(cookie)
+		r.Header.Set("X-Adventure-Generation", first.Header().Get("X-Adventure-Generation"))
 		r.Header.Set("Sec-Fetch-Site", "same-origin")
 		r.Header.Set("Content-Type", "application/json")
 		position := store.state.Position

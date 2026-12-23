@@ -14,11 +14,13 @@ import (
 func TestSearchValidation(t *testing.T) {
 	store := &testStore{state: model.InitialState()}
 	h := testAdventure(t, store)
-	cookie := send(t, h, httptest.NewRequest("GET", path, nil), 200, "").Result().Cookies()[0]
+	created := send(t, h, httptest.NewRequest("GET", path, nil), 200, "")
+	cookie := created.Result().Cookies()[0]
 	request := func(method, command, body string, status int) *httptest.ResponseRecorder {
 		t.Helper()
 		r := httptest.NewRequest(method, path+command, strings.NewReader(body))
 		r.AddCookie(cookie)
+		r.Header.Set("X-Adventure-Generation", created.Header().Get("X-Adventure-Generation"))
 		r.Header.Set("Sec-Fetch-Site", "same-origin")
 		r.Header.Set("Content-Type", "application/json")
 		return send(t, h, r, status, "")

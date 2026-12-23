@@ -29,6 +29,7 @@ func TestMySQLAnswer(t *testing.T) {
 		t.Fatal("не удалось создать сессию")
 	}
 	cookie := first.Result().Cookies()[0]
+	generation := first.Header().Get("X-Adventure-Generation")
 	key := sha256.Sum256([]byte(cookie.Value))
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -51,6 +52,9 @@ func TestMySQLAnswer(t *testing.T) {
 		r.Header.Set("Origin", "https://demo.test")
 		r.Header.Set("Content-Type", "application/json")
 		r.AddCookie(cookie)
+		if method == "POST" {
+			r.Header.Set("X-Adventure-Generation", generation)
+		}
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, r)
 		return w
