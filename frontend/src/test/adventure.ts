@@ -20,6 +20,10 @@ export const form = {
 } satisfies Adventure
 export const empty = { ...form, stage: 'offers', revision: 1, search: { ...demoSearch, budgetRub: 5999 } } satisfies Adventure
 
+export function newSessionResponse(body: unknown = form) {
+  return Response.json(body, { headers: { 'X-Adventure-Session-Created': 'true' } })
+}
+
 export function offer(id: number): Offer {
   return { offerId: String(id), atmosphere: 'Праздник', priceRub: 6000, travelMinutes: 120, hints: ['Снег'] }
 }

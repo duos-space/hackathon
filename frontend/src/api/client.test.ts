@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest'
-import { empty, form, journey, offer } from '@/test/adventure'
+import { empty, form, journey, newSessionResponse, offer } from '@/test/adventure'
 import { demoSearch } from '@/features/search/search'
 import { createAdventureClient } from './client'
 import type { Command } from './adventure'
@@ -68,7 +68,7 @@ it('отсекает двойную отправку, конкурирующий
   expect(current()).toEqual(empty)
 })
 
-it.each(['ответ', 'ошибка'])('запоздалый GET не заменяет новое состояние, %s', async kind => {
+it.each(['ответ', 'ошибка', 'новая сессия'])('запоздалый GET не заменяет новое состояние, %s', async kind => {
   const { client, request, current } = setup()
   const late = Promise.withResolvers<Response>()
   request.mockReturnValueOnce(late.promise).mockResolvedValueOnce(Response.json(empty))
@@ -76,6 +76,7 @@ it.each(['ответ', 'ошибка'])('запоздалый GET не заме�
   await client.load()
   expect(request.mock.calls[0]?.[1]?.signal?.aborted).toBe(true)
   if (kind === 'ответ') late.resolve(Response.json({ ...form, revision: 100 }))
+  else if (kind === 'новая сессия') late.resolve(newSessionResponse())
   else late.reject(new TypeError())
   await oldRead
   expect(current()).toEqual(empty)
@@ -116,6 +117,36 @@ it('игнорирует меньшую ревизию до явной поте�
   expect(client.getSnapshot().warning).toContain('Сессия завершилась')
   await client.load()
   expect(current()).toEqual(form)
+})
+
+it('отклоняет меньшую ревизию после 503 без признака создания сессии', async () => {
+  const { client, request, current } = setup()
+  request.mockResolvedValueOnce(Response.json(empty))
+    .mockResolvedValueOnce(new Response(null, { status: 503 }))
+    .mockResolvedValueOnce(Response.json(form))
+  await client.load()
+  await client.send(current(), { action: 'restart' })
+  await client.load()
+  expect(current()).toEqual(empty)
+  expect(client.getSnapshot().warning).toContain('устаревший ответ')
+  await client.send(current(), { action: 'restart' })
+  expect(request).toHaveBeenCalledTimes(3)
+})
+
+it.each([empty, { ...form, revision: 1 }, {}])('скрывает прежнюю поездку при неверном ответе о новой сессии, случай %#', async data => {
+  const { client, request, current } = setup()
+  request.mockResolvedValueOnce(Response.json(journey('travelling', 3)))
+    .mockResolvedValueOnce(newSessionResponse(data))
+    .mockResolvedValueOnce(Response.json(form))
+  await client.load()
+  const old = current()
+  await client.load()
+  expect(current()).toBeUndefined()
+  expect(client.getSnapshot().warning).toContain('Не удалось загрузить поездку')
+  await client.load()
+  expect(current()).toEqual(form)
+  await client.send(old, { action: 'restart' })
+  expect(request).toHaveBeenCalledTimes(3)
 })
 
 it('отменяет запрос при уходе, поздний ответ не обновляет экран', async () => {

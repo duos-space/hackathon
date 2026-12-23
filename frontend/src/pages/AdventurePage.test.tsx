@@ -3,7 +3,7 @@ import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { expect, it, vi } from 'vitest'
 import { App } from '@/App'
-import { empty, form, journey } from '@/test/adventure'
+import { empty, form, journey, newSessionResponse } from '@/test/adventure'
 
 function open(state: object) {
   const request = vi.fn().mockResolvedValueOnce(Response.json(state))
@@ -33,6 +33,7 @@ it('отмена и Escape сохраняют поездку, подтвержд
   const restart = await screen.findByRole('button', { name: 'Начать заново' })
   await user.click(restart)
   const dialog = screen.getByRole('alertdialog')
+  expect(dialog).toHaveAccessibleDescription(/Перезапуск игры не отменит заказ и оплаченные услуги. Обработка заказа продолжится\./)
   const cancel = within(dialog).getByRole('button', { name: 'Отмена' })
   expect(cancel).toHaveFocus()
   await user.click(cancel)
@@ -81,6 +82,41 @@ it('оставляет поездку на экране при 503, блокир
   await user.click(screen.getByRole('button', { name: 'Обновить данные' }))
   expect(await screen.findByText('Поездка завершена')).toBeVisible()
   expect(request.mock.calls.map(([, o]) => o.method ?? 'GET')).toEqual(['GET', 'POST', 'GET'])
+})
+
+it('после 503 и замены сессии без 401 открывает чистую анкету и не повторяет поиск', async () => {
+  const user = userEvent.setup()
+  const request = open(empty)
+    .mockResolvedValueOnce(new Response(null, { status: 503 }))
+    .mockResolvedValueOnce(newSessionResponse())
+    .mockResolvedValueOnce(Response.json(empty))
+  await user.click(await screen.findByRole('button', { name: 'Изменить условия' }))
+  await user.click(screen.getByRole('button', { name: 'Найти направления' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('Сервис временно недоступен')
+  await user.click(screen.getByRole('button', { name: 'Обновить данные' }))
+  await waitFor(() => expect(screen.getByLabelText('Бюджет на всех, ₽')).toHaveValue(''))
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(request.mock.calls.map(([, o]) => o.method ?? 'GET')).toEqual(['GET', 'PUT', 'GET'])
+  await user.click(screen.getByRole('button', { name: 'Заполнить демоанкету' }))
+  await user.click(screen.getByRole('button', { name: 'Найти направления' }))
+  expect(await screen.findByRole('heading', { name: 'Подходящих направлений пока нет' })).toBeVisible()
+  expect(JSON.parse(request.mock.calls[3]![1].body).revision).toBe(0)
+})
+
+it('после 503 очищает черновик с той же ревизией только при создании сессии', async () => {
+  const user = userEvent.setup()
+  open(form)
+    .mockResolvedValueOnce(new Response(null, { status: 503 }))
+    .mockResolvedValueOnce(Response.json(form))
+    .mockResolvedValueOnce(new Response(null, { status: 503 }))
+    .mockResolvedValueOnce(newSessionResponse())
+  await user.click(await screen.findByRole('button', { name: 'Заполнить демоанкету' }))
+  const budget = () => screen.getByLabelText('Бюджет на всех, ₽')
+  for (const expected of ['12000', '']) {
+    await user.click(screen.getByRole('button', { name: 'Найти направления' }))
+    await user.click(await screen.findByRole('button', { name: 'Обновить данные' }))
+    await waitFor(() => expect(budget()).toHaveValue(expected))
+  }
 })
 
 it('после 401 сбрасывает старый черновик даже в том же каталоге с той же ревизией', async () => {

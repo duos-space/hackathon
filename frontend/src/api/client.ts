@@ -7,7 +7,7 @@ type Snapshot = {
   adventure?: Adventure
   pending: Pending
   warning: string
-  sessionLost: boolean
+  sessionVersion: number
   paused: boolean
 }
 
@@ -32,7 +32,7 @@ function failureMessage(action?: Command['action']) {
 }
 
 export function createAdventureClient() {
-  let state: Snapshot = { pending: null, warning: '', sessionLost: false, paused: true }
+  let state: Snapshot = { pending: null, warning: '', sessionVersion: 0, paused: true }
   let active: AbortController | undefined
   const listeners = new Set<() => void>()
 
@@ -69,7 +69,7 @@ export function createAdventureClient() {
       const response = await fetch(action ? endpoint + '/' + action : endpoint, options)
       if (active !== controller) return
       if (response.status === 401) {
-        publish({ warning: 'Сессия завершилась. Обновите данные, чтобы начать заново.', sessionLost: true })
+        publish({ adventure: undefined, warning: 'Сессия завершилась. Обновите данные, чтобы начать заново.' })
         return
       }
       if (response.status === 409 || response.status === 503) {
@@ -84,16 +84,22 @@ export function createAdventureClient() {
         return
       }
       if (response.status !== 200) throw new Error()
+      const created = !command && response.headers.get('X-Adventure-Session-Created') === 'true'
+      if (created && previous) {
+        // Cookie уже сменилась, даже если чтение тела ответа завершится ошибкой.
+        publish({ adventure: undefined, warning: '', sessionVersion: state.sessionVersion + 1 })
+      }
       const next = parseAdventure(await response.json())
       if (active !== controller) return
+      if (created && (next.stage !== 'form' || next.revision !== 0)) throw new Error()
       if (action && (!previous || !confirms(action, previous, next))) {
         throw new Error()
       }
-      if (previous && !state.sessionLost && next.revision < previous.revision) {
-        publish({ warning: 'Получен устаревший ответ. Обновите данные.' })
+      if (!created && previous && next.revision < previous.revision) {
+        publish({ warning: 'Получен устаревший ответ. Обновите данные. Если сессия завершилась, перезагрузите страницу.' })
         return
       }
-      publish({ adventure: next, warning: '', sessionLost: false })
+      publish({ adventure: next, warning: '' })
     } catch {
       if (active !== controller) return
       publish({ warning: failureMessage(action) })

@@ -40,7 +40,7 @@ function JourneyStatus({ page, paused }: { page: Journey; paused: boolean }) {
 
 export function AdventurePage() {
   const [client] = useState(createAdventureClient)
-  const { adventure: page, pending, paused, warning, sessionLost } = useSyncExternalStore(
+  const { adventure: page, pending, paused, warning, sessionVersion } = useSyncExternalStore(
     client.subscribe, client.getSnapshot,
   )
   const [restartError, setRestartError] = useState('')
@@ -70,7 +70,7 @@ export function AdventurePage() {
   }
 
   return (
-    <AppShell actions={page && !sessionLost && <RestartDialog disabled={blocked} onConfirm={restart} />}>
+    <AppShell actions={page && <RestartDialog disabled={blocked} onConfirm={restart} />}>
       <div className="trip-screen">
         {message && (
           <div className="trip-recovery" role="alert" tabIndex={-1} ref={alert}>
@@ -89,9 +89,9 @@ export function AdventurePage() {
             {pending === 'restart' ? 'Начинаем заново…' : 'Загружаем поездку…'}
           </p>
         )}
-        {page && !sessionLost && (
+        {page && (
           page.stage === 'form' || page.stage === 'offers' ? (
-            <SearchScreen page={page} busy={pending === 'search'} blocked={blocked}
+            <SearchScreen key={sessionVersion} page={page} busy={pending === 'search'} blocked={blocked}
               onSearch={data => {
                 setRestartError('')
                 return client.send(page, { action: 'search', data })
