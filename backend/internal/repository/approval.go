@@ -127,7 +127,7 @@ func (c Checkout) BeforeIssue(ctx context.Context, id string, paid checkout.Appr
 		if err != nil {
 			return o, err
 		}
-		if o.OrderStatus != "paying" || !o.Matches(paid) {
+		if o.OrderStatus != "paying" {
 			return o, model.ErrQuoteChanged
 		}
 		return o, nil
@@ -151,8 +151,8 @@ func (c Checkout) BeforeIssue(ctx context.Context, id string, paid checkout.Appr
 	if err != nil {
 		return err
 	}
-	if current.BookingID != o.BookingID {
-		return model.ErrQuoteChanged
+	if current.BookingID != o.BookingID || !current.Matches(paid) || !o.Matches(paid) {
+		check = model.ErrQuoteChanged
 	}
 	p := Profile{ctx: ctx, tx: tx, owner: owner, games: c.Games}
 	if err = p.lockHolds(current); err != nil {
@@ -170,12 +170,12 @@ func (c Checkout) BeforeIssue(ctx context.Context, id string, paid checkout.Appr
 	status := "issuing"
 	if check != nil {
 		status = "cancelled"
-		if _, err = tx.ExecContext(ctx, "UPDATE checkout_holds SET state='releasing' WHERE booking_id=?", o.BookingID); err != nil {
+		if _, err = tx.ExecContext(ctx, "UPDATE checkout_holds SET state='releasing' WHERE order_id=? AND state='held'", id); err != nil {
 			return err
 		}
-		if _, err = tx.ExecContext(ctx, "UPDATE services SET status='cancelled' WHERE order_id=?", id); err != nil {
-			return err
-		}
+	}
+	if _, err = tx.ExecContext(ctx, "UPDATE services SET status=? WHERE order_id=?", status, id); err != nil {
+		return err
 	}
 	if _, err = tx.ExecContext(ctx, "UPDATE account_trips SET order_status=? WHERE order_id=?", status, id); err != nil {
 		return err

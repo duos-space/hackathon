@@ -12,6 +12,7 @@ import (
 
 	"github.com/duos-space/hackathon/backend/internal/checkout"
 	"github.com/duos-space/hackathon/backend/internal/model"
+	"github.com/duos-space/hackathon/backend/internal/payments"
 	"github.com/duos-space/hackathon/backend/internal/repository"
 	"github.com/duos-space/hackathon/backend/internal/service"
 )
@@ -20,7 +21,8 @@ const accountCookie = "account_session"
 
 type Accounts struct {
 	Supplier checkout.Supplier
-	Payment  repository.PaymentIntent
+	Provider payments.Provider
+	Wake     chan<- struct{}
 	Game     service.Adventure
 	Store    repository.Accounts
 	Events   *AccessEvents
@@ -42,6 +44,9 @@ func (a Accounts) Register(root *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/orders/{orderId}/refresh", a.order)
 	mux.HandleFunc("POST /api/v1/orders/{orderId}/payments", a.order)
 	root.HandleFunc("GET /api/v1/staff/access-events", a.accessEvents)
+	if a.Provider != nil {
+		root.HandleFunc("POST /api/v1/payments/notifications", a.paymentNotification)
+	}
 	serve := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if r.Method != "GET" && r.Method != "HEAD" && !sameOrigin(r) {

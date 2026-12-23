@@ -37,8 +37,9 @@ SELECT
     AND (SELECT COUNT(*) = 3 FROM information_schema.tables
         WHERE table_schema = DATABASE() AND engine = 'InnoDB'
         AND table_name IN ('issuance_jobs','issuance_attempts','issuance_actions'))
-    AND (SELECT COUNT(*) = 20 FROM information_schema.tables
+    AND (SELECT COUNT(*) = 24 FROM information_schema.tables
         WHERE table_schema = DATABASE() AND engine = 'InnoDB' AND table_name IN (
+            'payments', 'payment_refunds', 'refund_lines', 'payment_events',
             'checkout_versions', 'checkout_holds', 'orders', 'quotes', 'passengers', 'services', 'order_slots', 'service_slots', 'tickets',
             'segments', 'flight_segments', 'rail_segments', 'ticket_segments', 'hotel_stays',
             'room_nights', 'fare_lines', 'fees', 'discounts', 'fee_allocations', 'discount_allocations'))

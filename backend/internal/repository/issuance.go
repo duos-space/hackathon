@@ -53,8 +53,7 @@ func enqueueIssuance(ctx context.Context, tx *sql.Tx, s checkout.Snapshot) error
 			return err
 		}
 	}
-	_, err := tx.ExecContext(ctx, "UPDATE services SET status='issuing' WHERE order_id=? AND status='reserved'", t.OrderID)
-	return err
+	return nil
 }
 
 // attempt - предстоящий повтор. Остаток первой задержки уже заложен в runAt.
