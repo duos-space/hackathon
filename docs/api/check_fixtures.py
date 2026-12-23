@@ -7,9 +7,10 @@
 from collections import Counter
 from copy import deepcopy
 from datetime import date, datetime
+from decimal import Decimal
 import json
 from pathlib import Path
-from decimal import Decimal
+import re
 import unittest
 
 from jsonschema import Draft4Validator, FormatChecker, ValidationError
@@ -26,6 +27,36 @@ GET = SPEC["paths"][API]["get"]
 PUT = SPEC["paths"][API + "/search"]["put"]
 REVEAL = SPEC["paths"][API + "/reveal"]["post"]
 START = SPEC["paths"][API + "/start"]["post"]["responses"]["200"]
+COORDINATE_PAIR = re.compile(
+    r"(?:^|[^\d.])(\d{1,3}[.,]\d+)(?:\s*°)?(?:\s*[NS])?(?:\s*[,;]\s*|\s+)(?:y\s*=\s*)?[+−-]?\d{1,3}[.,]\d+",
+    re.IGNORECASE,
+)
+LABELED_COORDINATE = re.compile(
+    r"(?:широта|долгота|координаты)\s*[:=]?\s*[+−-]?\d{1,3}[.,]\d+|"
+    r"\d{1,3}[.,]\d+\s*°?\s*(?:[сю]\.?\s*ш|[вз]\.?\s*д)(?![^\W\d_])", re.IGNORECASE
+)
+SHORT_DATE = r"(?a:\d{1,2}\.\d{2}\b)"
+DATE_LABEL = re.compile(r"(?<![^\W\d_])(?:(?:даты|дни)(?:\s+[^\W\d_]+)?|ярмарка)\s*:?\s*$", re.IGNORECASE)
+DATE_LIST = re.compile(rf"{SHORT_DATE}(?:,\s*{SHORT_DATE})+(?:\s+и\s+{SHORT_DATE})?", re.IGNORECASE)
+
+
+def has_coordinates(text):
+    if LABELED_COORDINATE.search(text):
+        return True
+    while pair := COORDINATE_PAIR.search(text):
+        # Числа могут быть датами, только если список начинается с первого числа пары.
+        first = pair.start(1)
+        dates = DATE_LIST.match(text, first)
+        if not dates or ("и" not in dates[0].lower() and not DATE_LABEL.search(text[:first])):
+            return True
+        for item in re.findall(SHORT_DATE, dates[0]):
+            day, month = map(int, item.split("."))
+            try:
+                date(2000, month, day)  # Без года допускаем 29 февраля.
+            except ValueError:
+                return True
+        text = text[dates.end():]
+    return False
 
 
 def media(body):
@@ -71,6 +102,8 @@ def check_state(value):
             for text in (offer["offerId"], offer["atmosphere"], *offer["hints"]):
                 if any(token in text.casefold() for token in forbidden):
                     raise ValueError("Код или название города в конверте")
+                if has_coordinates(text):
+                    raise ValueError("Координаты в конверте")
     if "route" not in value:
         return
     points = value["route"]["points"]
@@ -243,6 +276,18 @@ class Contract(unittest.TestCase):
             with self.assertRaises(ValidationError):
                 validate(body, dict(error, code="unavailable" if name != "503" else "validation_error"))
 
+    def test_offer_dates(self):
+        value = state("offers-3")
+        for text in (
+            "Дни ярмарки 24.12, 25.12 и 26.12",
+            "Дни ярмарки 24.12, 25.12. Даты показа 1.01, 2.01",
+            "Ярмарка 24.12, 25.12.",
+            "Даты: 29.02, 1.03",
+        ):
+            with self.subTest(text=text):
+                value["offers"][0]["hints"] = [text]
+                check_state(value)
+
     def test_reject_leaks(self):
         for field in ("offerId", "atmosphere", "hints"):
             for token in ("YaroSlavl", "ярославль"):
@@ -255,6 +300,26 @@ class Contract(unittest.TestCase):
                         offer[field] += token
                     with self.assertRaisesRegex(ValueError, "города"):
                         check_state(value)
+
+        for field, text in (
+            ("hints", "У реки (57.6261, 39.8845)"),
+            ("atmosphere", "Парк 0,45; 0,65"),
+            ("hints", "Широта 57.6261, долгота 39.8845"),
+            ("atmosphere", "57.6261° с. ш., 39.8845° в. д."),
+            ("hints", "Дни ярмарки 24.12, 25.12 и 26.12. Место 57.6261, 39.8845"),
+            ("atmosphere", "Координаты 24.12, 25.12"),
+            ("offerId", "57.6261 СШ 39.8845 ВД"),
+            ("hints", "24.12, 25.12"),
+            ("hints", "Даты 31.02, 25.12"),
+            ("hints", "Даты 24.12, 25.1234"),
+            ("hints", "Координаты 24.12, 25.12 и 26.12"),
+            ("hints", "Место 57.6261, 24.12, 25.12 и 26.12"),
+        ):
+            with self.subTest(field=field, text=text):
+                value = state("offers-3")
+                value["offers"][0][field] = ["Снег", text] if field == "hints" else text
+                with self.assertRaisesRegex(ValueError, "Координаты"):
+                    check_state(value)
 
         trip = state("travelling")
         points = trip["route"]["points"]
