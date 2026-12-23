@@ -4,6 +4,7 @@ import type { Journey, SearchPage } from '@/api/adventure'
 import { createAdventureClient } from '@/api/client'
 import type { Errors, Search } from '@/api/search'
 import { Button } from '@/components/ui/button'
+import { FinishedScreen } from '@/features/trip/FinishedScreen'
 import { TripScreen } from '@/features/trip/TripScreen'
 import { SearchForm } from './SearchForm'
 import './search.css'
@@ -51,24 +52,18 @@ function SearchStep({ page, busy, blocked, onSearch }: Props) {
   )
 }
 
-const stageTitles = {
-  revealed: 'Направление открыто',
-  finished: 'Поездка завершена',
-}
-
-function JourneyStatus({ page }: { page: Exclude<Journey, { stage: 'travelling' }> }) {
+function JourneyStatus({ page }: { page: Extract<Journey, { stage: 'revealed' }> }) {
   const title = useRef<HTMLHeadingElement>(null)
   useEffect(() => { title.current?.focus() }, [page.stage])
-  const { stage, position, route, passport } = page
-  const cards = passport.length === 1 ? 'открытка' : passport.length > 1 && passport.length < 5 ? 'открытки' : 'открыток'
+  const { position, route } = page
   return (
     <section className="mx-auto mt-[5vh] max-w-xl rounded-3xl border border-white/20 bg-[#0a2053]/90 p-6 text-center shadow-xl sm:p-9">
       <h1 ref={title} tabIndex={-1} className="text-balance font-bold text-primary">
-        {stageTitles[stage]}
+        Направление открыто
       </h1>
       <p className="mt-5 text-3xl font-bold">{route.destination}</p>
       <p className="mt-5 text-blue-100">Пройдено {position} из {route.points.length} остановок</p>
-      <p className="mt-1 text-blue-100">В паспорте {passport.length} {cards}</p>
+      <p className="mt-1 text-blue-100">В паспорте {page.passport.length} открыток</p>
     </section>
   )
 }
@@ -126,8 +121,12 @@ export function SearchScreen({ aboutOpen = false }: { aboutOpen?: boolean }) {
             key={tripKey(page, sessionVersion)} readVersion={readVersion}
             page={page} paused={paused || aboutOpen}
             pending={pending} recovery={recovery}
+            onFinish={() => client.send(page, { action: 'finish' })}
             onAnswer={(pointId, answerIds) => client.send(page, { action: 'answer', data: { pointId, answerIds } })}
             onAdvance={() => client.send(page, { action: 'advance' })} />
+        ) : page.stage === 'finished' ? (
+          <FinishedScreen page={page} blocked={!!pending || !!warning} restarting={pending === 'restart'}
+            onRestart={() => client.send(page, { action: 'restart' })} />
         ) : (
           <JourneyStatus page={page} />
         )
