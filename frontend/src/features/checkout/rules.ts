@@ -90,8 +90,12 @@ export function paymentUrl(order: Order, payment?: Payment) {
 export function canStart(order: Order) {
   const { readiness, services, payment, gameServiceId, gameSegmentId } = order
   const ticket = services.find(s => s.serviceId === gameServiceId)
+  const freeAfterRefund = payment?.status === 'refunded' && order.balanceKopecks === 0 &&
+    order.refundedKopecks === order.paidKopecks &&
+    services.every(s => s.status === 'cancelled' || s.status === 'used' ||
+      order.quote.lines.find(line => line.serviceId === s.serviceId)?.totalKopecks === 0)
   return readiness.canStart && readiness.boarding !== 'closed' && !readiness.reasons.length &&
-    !!payment && ['confirmed', 'partially_refunded', 'refund_pending'].includes(payment.status) &&
+    !!payment && (['confirmed', 'partially_refunded', 'refund_pending'].includes(payment.status) || freeAfterRefund) &&
     payment.quoteVersion === order.acceptedVersion && payment.quoteVersion === order.quote.version &&
     payment.amountKopecks === order.quote.totalKopecks && order.paidKopecks === payment.amountKopecks &&
     services.every(s => s.status === 'cancelled' || s.status === 'used' ||

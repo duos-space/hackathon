@@ -41,6 +41,7 @@ var templates = map[string]template{
 	"document":            {"document", "Документы готовы", "Открыть документы", false},
 	"boarding":            {"boarding", "Посадка открыта", "Открыть билет", false},
 	"cancelling":          {"cancellation", "Отмена в обработке", "Проверить заказ", false},
+	"partially_used":      {"cancellation", "Часть билета использована. Остальные участки действуют", "Проверить заказ", false},
 	"used":                {"cancellation", "Услуга уже использована, отмена недоступна", "Проверить заказ", false},
 	"cancelled":           {"cancellation", "Услуга отменена", "Проверить заказ", false},
 	"refunded":            {"refund", "Возврат подтвержден", "Проверить заказ", false},

@@ -2,6 +2,7 @@ package inventory
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path"
@@ -71,7 +72,13 @@ func TestCancelServiceVerification(t *testing.T) {
 		want         error
 	}{
 		{"used hotel", "hotel", func(b *Booking) { b.Services[2].Status = "used" }, model.ErrActionUnavailable},
-		{"used segment", "ticket-slot-1", func(b *Booking) { b.Services[0].Segments[0].Status = "used" }, model.ErrActionUnavailable},
+		{"used segment", "ticket-slot-1", func(b *Booking) {
+			s := &b.Services[0]
+			s.Number = "DEMO"
+			s.Status = "issued"
+			s.Segments[0].Status = "used"
+			s.Segments[1].Status = "issued"
+		}, model.ErrActionUnavailable},
 		{"wrong passenger", "ticket-slot-2", func(*Booking) {}, model.ErrInvalidState},
 		{"missing", "hotel", func(b *Booking) { b.Services = b.Services[:2] }, ErrUnavailable},
 		{"duplicate", "hotel", func(b *Booking) { b.Services[0] = b.Services[2] }, ErrUnavailable},
@@ -99,7 +106,7 @@ func TestCancelServiceVerification(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := client.CancelService(t.Context(), trip, b.ID, tc.target); err != tc.want {
+			if err := client.CancelService(t.Context(), trip, b.ID, tc.target); !errors.Is(err, tc.want) {
 				t.Fatalf("получено %v, ожидалось %v", err, tc.want)
 			}
 		})

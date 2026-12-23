@@ -6,13 +6,18 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"time"
 
+	"github.com/duos-space/hackathon/backend/internal/checkout"
+	"github.com/duos-space/hackathon/backend/internal/inventory"
 	"github.com/duos-space/hackathon/backend/internal/model"
 )
 
 const schemaVersion = 1
 
 type Sessions struct {
+	Supplier       checkout.Supplier
+	BoardingTime   func() time.Time
 	DB             *sql.DB
 	CatalogVersion string
 	ValidState     func(string, model.State) bool
@@ -96,6 +101,10 @@ func (s Sessions) scan(row *sql.Row) (model.Session, error) {
 }
 
 func (s Sessions) Change(ctx context.Context, key, token [32]byte, revision uint64, apply model.Command) (model.Session, error) {
+	return s.change(ctx, key, token, revision, apply, nil)
+}
+
+func (s Sessions) change(ctx context.Context, key, token [32]byte, revision uint64, apply model.Command, booking *inventory.Booking) (model.Session, error) {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return model.Session{}, err
@@ -133,6 +142,40 @@ func (s Sessions) Change(ctx context.Context, key, token [32]byte, revision uint
 	if !s.ValidState(session.CatalogVersion, next) {
 		return model.Session{}, model.ErrInvalidState
 	}
+	if tripID != "" && session.State.Stage == "revealed" && next.Stage == "travelling" {
+		var id, owner string
+		if err = tx.QueryRowContext(ctx, "SELECT COALESCE(order_id,''),account_id FROM account_trips WHERE id=? FOR UPDATE", tripID).Scan(&id, &owner); err != nil {
+			return model.Session{}, err
+		}
+		if id != "" {
+			p := Profile{ctx: ctx, tx: tx, owner: owner, games: s}
+			o, err := p.loadOrder(id)
+			if err != nil {
+				return model.Session{}, err
+			}
+			lines, err := p.issuedLines(o)
+			if err != nil {
+				return model.Session{}, err
+			}
+			gate, err := p.startGate(o, lines)
+			if err != nil {
+				return model.Session{}, err
+			}
+			if booking == nil && gate.ready {
+				// Проверка у поставщика не удерживает блокировки. Затем повторно
+				// сверяем ревизию, владельца, оплату и все услуги под блокировкой.
+				tx.Rollback()
+				remote := s.lookupBoarding(ctx, gate)
+				return s.change(ctx, key, token, revision, apply, &remote)
+			}
+			if booking != nil {
+				gate.inspect(*booking, s.now())
+			}
+			if !gate.CanStart {
+				return model.Session{}, model.ErrActionUnavailable
+			}
+		}
+	}
 	data, err := json.Marshal(next)
 	if err != nil {
 		return model.Session{}, err
@@ -150,11 +193,6 @@ func (s Sessions) Change(ctx context.Context, key, token [32]byte, revision uint
 		return model.Session{}, model.ErrRevisionConflict
 	}
 	if tripID != "" {
-		if session.State.Stage == "revealed" && next.Stage == "travelling" {
-			if err = checkStartServices(ctx, tx, tripID); err != nil {
-				return model.Session{}, err
-			}
-		}
 		if next.Stage == "form" {
 			// Не освобождаем pending до завершения POST. При потере процесса
 			// сверка обработает его после истечения срока операции.

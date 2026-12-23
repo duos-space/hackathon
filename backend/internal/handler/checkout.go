@@ -53,6 +53,7 @@ func (a Accounts) order(w http.ResponseWriter, r *http.Request) {
 		accountError(w, err)
 		return
 	}
+	a.Store.Games.CheckBoarding(r.Context(), result)
 	writeJSON(w, 200, result)
 }
 

@@ -12,19 +12,16 @@ import (
 
 type issuedLine struct {
 	id, status, phase, caseID, number string
-	retries                           int
+	retries, used                     int
 	scheduled, created                time.Time
 	waiting, confirmed, cancelled     sql.NullTime
 }
 
-func (p Profile) issuanceView(o order, history []checkout.Event) (map[string]any, error) {
-	view := o.View(o.ID, o.OrderStatus, history)
-	if o.OrderStatus != "issuing" && o.OrderStatus != "partial" && o.OrderStatus != "complete" && o.OrderStatus != "cancelling" && o.OrderStatus != "cancelled" {
-		return view, nil
-	}
+func (p Profile) issuedLines(o order) ([]issuedLine, error) {
 	rows, err := p.tx.QueryContext(p.ctx, `SELECT j.service_id,s.status,j.phase,COALESCE(j.case_id,''),COALESCE(t.ticket_number,h.booking_number,''),
  COALESCE((SELECT MAX(attempt) FROM issuance_attempts WHERE job_id=j.id),0), j.run_at,j.created_at,
- a.occurred_at,j.confirmed_at,e.occurred_at
+ a.occurred_at,j.confirmed_at,e.occurred_at,
+ (SELECT COUNT(*) FROM ticket_segments ts WHERE ts.order_id=j.order_id AND ts.service_id=j.service_id AND ts.status='used')
  FROM issuance_jobs j JOIN services s USING(order_id,service_id)
  LEFT JOIN tickets t USING(order_id,service_id)
  LEFT JOIN hotel_stays h USING(order_id,service_id)
@@ -35,14 +32,30 @@ func (p Profile) issuanceView(o order, history []checkout.Event) (map[string]any
 		return nil, err
 	}
 	defer rows.Close()
+	var lines []issuedLine
+	for rows.Next() {
+		var l issuedLine
+		if err = rows.Scan(&l.id, &l.status, &l.phase, &l.caseID, &l.number, &l.retries, &l.scheduled, &l.created, &l.waiting, &l.confirmed, &l.cancelled, &l.used); err != nil {
+			return nil, err
+		}
+		lines = append(lines, l)
+	}
+	return lines, rows.Err()
+}
+
+func (p Profile) issuanceView(o order, history []checkout.Event) (map[string]any, error) {
+	view := o.View(o.ID, o.OrderStatus, history)
+	if o.OrderStatus != "issuing" && o.OrderStatus != "partial" && o.OrderStatus != "complete" && o.OrderStatus != "cancelling" && o.OrderStatus != "cancelled" {
+		return view, nil
+	}
+	lines, err := p.issuedLines(o)
+	if err != nil {
+		return nil, err
+	}
 	byID := map[string]issuedLine{}
 
 	var first, last time.Time
-	for rows.Next() {
-		var l issuedLine
-		if err = rows.Scan(&l.id, &l.status, &l.phase, &l.caseID, &l.number, &l.retries, &l.scheduled, &l.created, &l.waiting, &l.confirmed, &l.cancelled); err != nil {
-			return nil, err
-		}
+	for _, l := range lines {
 		if len(byID) == 0 {
 			history = append(history, checkout.Event{Status: "issuing", Time: l.created})
 		}
@@ -67,9 +80,6 @@ func (p Profile) issuanceView(o order, history []checkout.Event) (map[string]any
 			}
 		}
 	}
-	if err = rows.Err(); err != nil {
-		return nil, err
-	}
 	if len(byID) == 0 {
 		return view, nil
 	}
@@ -77,7 +87,6 @@ func (p Profile) issuanceView(o order, history []checkout.Event) (map[string]any
 		history = append(history, checkout.Event{Status: "partial", Time: first})
 	}
 	if o.OrderStatus == "complete" {
-		view["readiness"].(map[string]any)["reasons"] = []string{"boarding_closed"}
 		history = append(history, checkout.Event{Status: "complete", Time: last})
 	}
 	view["acceptedVersion"] = o.Trip.Quote.Version
@@ -87,10 +96,12 @@ func (p Profile) issuanceView(o order, history []checkout.Event) (map[string]any
 			return nil, model.ErrInvalidState
 		}
 		l.apply(item, o.Trip.ExpiresAt)
-		if l.id == view["gameServiceId"] && (l.status == "cancelled" || l.status == "used" || l.status == "cancelling") {
-			view["readiness"].(map[string]any)["reasons"] = []string{"game_ticket_invalid"}
-		}
 	}
+	gate, err := p.startGate(o, lines)
+	if err != nil {
+		return nil, err
+	}
+	view["readiness"] = gate
 	slices.SortStableFunc(history, func(a, b checkout.Event) int { return a.Time.Compare(b.Time) })
 	view["history"] = history
 	notes, err := notification.History(p.ctx, p.tx, o.OrderID, p.owner)
@@ -140,8 +151,11 @@ func (l issuedLine) apply(item map[string]any, expires time.Time) {
 		}
 	}
 	if legs, ok := details["segments"].([]map[string]any); ok {
-		for _, leg := range legs {
+		for i, leg := range legs {
 			leg["status"] = segment
+			if segment == "issued" && i < l.used {
+				leg["status"] = "used"
+			}
 		}
 	}
 }

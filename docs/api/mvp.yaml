@@ -702,7 +702,7 @@ paths:
   /api/v1/staff/cases/{caseId}/actions:
     post:
       operationId: handleCase
-      description: Для replace повторно проверить права, обращение, услугу, согласование и срок replacementId. Чужая или утратившая силу замена дает 409 action_unavailable без изменения заказа.
+      description: В финансовом обращении refund ставит на сверку ранее отклоненный возврат с известным внешним ID. Для replace повторно проверить права, обращение, услугу, согласование и срок replacementId. Чужая или утратившая силу замена дает 409 action_unavailable без изменения заказа.
       summary: Выполнить разрешенное действие по обращению
       parameters:
         - { name: caseId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
@@ -1404,8 +1404,17 @@ components:
     Case:
       type: object
       additionalProperties: false
-      required: [caseId, orderId, serviceId, deadline, status, attempts, replacements]
+      required: [caseId, orderId, status, attempts, replacements]
+      oneOf:
+        - required: [serviceId, deadline]
+          not: { required: [refund] }
+        - required: [refund]
+          not:
+            anyOf:
+              - required: [serviceId]
+              - required: [deadline]
       properties:
+        refund: { $ref: '#/components/schemas/Refund' }
         caseId: { $ref: '#/components/schemas/Id' }
         orderId: { $ref: '#/components/schemas/Id' }
         serviceId: { $ref: '#/components/schemas/Id' }

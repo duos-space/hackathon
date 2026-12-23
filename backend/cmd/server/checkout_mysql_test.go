@@ -25,10 +25,12 @@ import (
 
 type testHolds struct {
 	discounted bool
+	freeGame   bool
 	inventory.Booking
 	issuanceProbe
 	scenario      string
 	beforeReserve func()
+	beforeLookup  func()
 	held          bool
 	calls         int
 }
@@ -53,6 +55,9 @@ func (h *testHolds) source(ctx context.Context, id string) ([]inventory.Option, 
 	}
 	if h.scenario == "price" {
 		*o.Adult += 100
+	}
+	if h.freeGame {
+		applyGameDiscount(o)
 	}
 	return options, nil
 }
@@ -118,6 +123,10 @@ func (h *testHolds) Release(_ context.Context, route, id string, slots []model.S
 	return nil
 }
 func (h *testHolds) Lookup(_ context.Context, route, id string) (inventory.Booking, error) {
+	if f := h.beforeLookup; f != nil {
+		h.beforeLookup = nil
+		f()
+	}
 	if h.scenario == "unknown" {
 		return inventory.Booking{}, inventory.ErrUnavailable
 	}
@@ -140,7 +149,7 @@ func checkCheckout(t *testing.T, outcome string) {
 	ctx := t.Context()
 	db, _ := testDatabase(t)
 	versions := bundledCatalog(t)
-	holds := &testHolds{discounted: strings.Contains(outcome, "-zero-")}
+	holds := &testHolds{discounted: strings.Contains(outcome, "-zero-"), freeGame: outcome == "payment-cancel-free-game"}
 	api := routesWithLimits(db, versions, holds.source, config.DefaultLimits(), holds)
 	var cookies []*http.Cookie
 	var gen string
@@ -336,7 +345,11 @@ func checkCheckout(t *testing.T, outcome string) {
 	refresh(1, "refresh", 200)
 	refresh(2, "refresh", 409)
 	refresh(1, "stale-quote", 409)
-	if order.Status != "reserved" || order.Quote.Version != 2 || order.Quote.TotalKopecks != plan.Total+200 || order.Quote.ValidUntil == nil ||
+	increase := int64(200)
+	if holds.freeGame {
+		increase = 100
+	} // Скидка покрывает изменение цены первого билета.
+	if order.Status != "reserved" || order.Quote.Version != 2 || order.Quote.TotalKopecks != plan.Total+increase || order.Quote.ValidUntil == nil ||
 		len(order.Consents) != 3 || len(order.Passengers) != 3 || len(order.Quote.Changes) < 2 || calls != holds.calls {
 		t.Fatal("версия и согласия")
 	}
@@ -345,7 +358,7 @@ func checkCheckout(t *testing.T, outcome string) {
 	if strings.HasPrefix(outcome, "payment-") {
 		provider := &testProvider{}
 		var b repository.Billing
-		api, b = billingRoutes(db, versions, holds.source, config.DefaultLimits(), holds, provider, make(chan struct{}, 1))
+		api, b = billingRoutesAt(db, versions, holds.source, config.DefaultLimits(), holds, provider, make(chan struct{}, 1), func() time.Time { return holds.Services[0].Segments[0].Departure.Add(-time.Hour) })
 		checkPayment(t, b, provider, holds, token, id, order.Quote.TotalKopecks, outcome, request, func() {
 			if outcome != "payment-issue" {
 				return

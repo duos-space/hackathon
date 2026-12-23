@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func issueReply(b Booking, index int) {
@@ -37,6 +38,7 @@ func TestIssueService(t *testing.T) {
 	}{
 		{"retry", "retry", "", []string{"issue", "hold-1", "remind", "issue"}, nil},
 		{"lost reply", "retry", "already", []string{"issue"}, nil},
+		{"lost reply after boarding", "retry", "boarding", []string{"issue"}, nil},
 		{"issued by manager", "retry", "manual", []string{"issue", "hold-1"}, nil},
 		{"manual reminder", "clarify", "", []string{"issue", "hold-1", "remind"}, ErrNotIssued},
 		{"manual verification", "check", "", []string{"issue", "hold-1"}, ErrNotIssued},
@@ -66,6 +68,10 @@ func TestIssueService(t *testing.T) {
 				}
 				if r.Method == http.MethodGet && k == "issue" {
 					switch tc.scenario {
+					case "boarding":
+						issueReply(b, 1)
+						now := time.Now().UTC()
+						b.Services[1].Segments[0].BoardingAt = &now
 					case "already":
 						issueReply(b, 1)
 					case "unknown":

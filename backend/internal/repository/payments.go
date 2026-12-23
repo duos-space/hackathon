@@ -284,7 +284,12 @@ func (b Billing) transfer(ctx context.Context, op operation, status string) erro
 		return err
 	}
 	defer tx.Rollback()
-	if err = event(ctx, tx, op, "support", status, "open_order"); err != nil {
+	// Сбой запроса и истечение окна повторов относятся к одному возврату.
+	reason := status
+	if op.PaymentID != "" && status == "unknown_operation" {
+		reason = "refund_unconfirmed"
+	}
+	if err = event(ctx, tx, op, "support", reason, "open_order"); err != nil {
 		return err
 	}
 	if status == "unknown_operation" {

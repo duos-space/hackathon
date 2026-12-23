@@ -7,6 +7,7 @@ import (
 	"log"
 	"time"
 
+	"github.com/duos-space/hackathon/backend/internal/inventory"
 	"github.com/duos-space/hackathon/backend/internal/model"
 )
 
@@ -72,10 +73,10 @@ func (q Cancellations) ProcessOne(ctx context.Context) (bool, error) {
 	if err != nil && !errors.Is(err, model.ErrActionUnavailable) {
 		return true, err
 	}
-	return true, q.finish(ctx, j, err == nil)
+	return true, q.finish(ctx, j, err)
 }
 
-func (q Cancellations) finish(ctx context.Context, j issueJob, confirmed bool) error {
+func (q Cancellations) finish(ctx context.Context, j issueJob, result error) error {
 	tx, err := q.DB.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return err
@@ -100,9 +101,32 @@ func (q Cancellations) finish(ctx context.Context, j issueJob, confirmed bool) e
 	}
 
 	// Поставщик мог зафиксировать использование раньше отмены.
-	status := "used"
-	if confirmed {
-		status = "cancelled"
+	status, eventStatus := "used", "used"
+	var partial *inventory.PartialUse
+	switch {
+	case errors.As(result, &partial):
+		// Отказ в отмене не отзывает действующие участки. Восстанавливаем
+		// номер и после потери первоначального ответа выписки.
+		var number string
+		if err = tx.QueryRowContext(ctx, "SELECT COALESCE(ticket_number,'') FROM tickets WHERE order_id=? AND service_id=? FOR UPDATE", j.order, j.service).Scan(&number); err != nil {
+			return err
+		}
+		if number != "" && number != partial.Number {
+			return model.ErrInvalidState
+		}
+		if _, err = tx.ExecContext(ctx, "UPDATE tickets SET ticket_number=? WHERE order_id=? AND service_id=?", partial.Number, j.order, j.service); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE ticket_segments SET status=IF(position<=?,'used','issued')
+    WHERE order_id=? AND service_id=?`, partial.Used, j.order, j.service); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE issuance_jobs SET phase='done',confirmed_at=COALESCE(confirmed_at,UTC_TIMESTAMP(6)) WHERE id=?`, j.id); err != nil {
+			return err
+		}
+		status, eventStatus = "issued", "partially_used"
+	case result == nil:
+		status, eventStatus = "cancelled", "cancelled"
 		if _, err = tx.ExecContext(ctx, "UPDATE ticket_segments SET status='cancelled' WHERE order_id=? AND service_id=?", j.order, j.service); err != nil {
 			return err
 		}
@@ -112,6 +136,10 @@ func (q Cancellations) finish(ctx context.Context, j issueJob, confirmed bool) e
 		if _, err = tx.ExecContext(ctx, "UPDATE hotel_stays SET booking_number=NULL WHERE order_id=? AND service_id=?", j.order, j.service); err != nil {
 			return err
 		}
+	default:
+		if _, err = tx.ExecContext(ctx, "UPDATE ticket_segments SET status='used' WHERE order_id=? AND service_id=?", j.order, j.service); err != nil {
+			return err
+		}
 	}
 	if _, err = tx.ExecContext(ctx, "UPDATE services SET status=? WHERE order_id=? AND service_id=?", status, j.order, j.service); err != nil {
 		return err
@@ -119,10 +147,10 @@ func (q Cancellations) finish(ctx context.Context, j issueJob, confirmed bool) e
 	if err = updateServiceSummary(ctx, tx, j.order); err != nil {
 		return err
 	}
-	if err = cancellationEvent(ctx, tx, payment, j.id, status); err != nil {
+	if err = cancellationEvent(ctx, tx, payment, j.id, eventStatus); err != nil {
 		return err
 	}
-	if confirmed {
+	if result == nil {
 		if err = QueueRefund(ctx, tx, payment, []string{j.service}); err != nil {
 			return err
 		}

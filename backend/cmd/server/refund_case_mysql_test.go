@@ -1,0 +1,112 @@
+package main
+
+import (
+	"slices"
+	"testing"
+
+	"github.com/duos-space/hackathon/backend/internal/repository"
+)
+
+func checkRefundCase(t *testing.T, b repository.Billing, provider *testProvider, id string, request func(string, string, string, string, int, any), advance func(), cancel func(string, int, ...string) cancellationOrder, run func()) {
+	t.Helper()
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := b.DB.ExecContext(t.Context(), query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var actor string
+	if err := b.DB.QueryRowContext(t.Context(), "SELECT account_id FROM account_trips WHERE order_id=?", id).Scan(&actor); err != nil {
+		t.Fatal(err)
+	}
+	defer exec("DELETE FROM manager_operations WHERE actor_id=?", actor)
+	order := cancel("hotel", 200, "hotel")
+	run()
+	provider.status = "canceled"
+	advance()
+	failed := provider.calls[len(provider.calls)-1]
+	calls := len(provider.calls)
+	if failed.ProviderID != "" || failed.PaymentID == "" {
+		t.Fatal("нет запроса возврата")
+	}
+	if current := cancel("hotel", 200, "hotel"); len(current.Refunds) != 1 || current.Refunds[0].Status != "failed" || current.RefundedKopecks != 0 {
+		t.Fatal("отказ провайдера принят за подтверждение")
+	}
+
+	list := func(cursor string) []repository.IssueCase {
+		t.Helper()
+		path := "/staff/cases"
+		if cursor != "" {
+			path += "?cursor=" + cursor
+		}
+		var page repository.Cases
+		request("GET", path, "", "", 200, &page)
+		return page.Items
+	}
+	exec("UPDATE accounts SET role='manager',permissions=JSON_ARRAY('view','edit') WHERE id=?", actor)
+	items := list("")
+	if len(items) != 1 || items[0].Order != id || items[0].Status != "open" || items[0].Refund == nil {
+		t.Fatal("нет финансового обращения")
+	}
+	item := items[0]
+	if item.ID == "" || item.ID == failed.Key || item.Refund.ID != failed.Key || item.Refund.Status != "failed" ||
+		item.Refund.PaymentID != order.Payment.ID || item.Refund.Amount != failed.Amount || !slices.Equal(item.Refund.ServiceIDs, []string{"hotel"}) {
+		t.Fatal("данные обращения не соответствуют возврату")
+	}
+	path := "/staff/cases/" + item.ID + "/actions"
+	const body = `{"action":"refund"}`
+	request("POST", path, body, "retry", 403, nil)
+	request("POST", path, `{"action":"close"}`, "early", 409, nil)
+	exec("UPDATE accounts SET permissions=JSON_ARRAY('view','edit','refund') WHERE id=?", actor)
+	for range 2 {
+		var result repository.IssueCase
+		request("POST", path, body, "retry", 200, &result)
+		if result.ID != item.ID || result.Status != "in_progress" || result.Refund == nil || result.Refund.Status != "checking" {
+			t.Fatal("сверка не назначена")
+		}
+	}
+	request("POST", path, body, "parallel", 409, nil)
+	request("POST", path, `{"action":"close"}`, "retry", 409, nil)
+	provider.status = "succeeded"
+	advance()
+	if len(provider.calls) != calls+1 || provider.calls[calls].ProviderID != "test-"+failed.Key || provider.calls[calls].Key != failed.Key {
+		t.Fatal("вместо чтения создан новый возврат")
+	}
+	if got := list(""); len(got) != 1 || got[0].Status != "closed" || got[0].Refund.Status != "confirmed" {
+		t.Fatal("обращение не закрыто по результату сверки")
+	}
+	request("POST", path, body, "after", 409, nil)
+	exec("UPDATE accounts SET role='user',permissions=JSON_ARRAY() WHERE id=?", actor)
+	current := cancel("hotel", 200, "hotel")
+	if current.RefundedKopecks != failed.Amount || len(current.Refunds) != 1 {
+		t.Fatal("повторный возврат после сверки")
+	}
+
+	// Если внешний ID потерян и окно повторов истекло, ручной POST также запрещен.
+	cancel("second", 200, order.GameServiceID)
+	run()
+	provider.status = ""
+	advance()
+	calls = len(provider.calls)
+	exec(`UPDATE payment_refunds r JOIN payments p USING(payment_id)
+ SET r.created_at=UTC_TIMESTAMP(6)-INTERVAL 24 HOUR WHERE p.order_id=? AND r.status='checking'`, id)
+	advance()
+	exec("UPDATE accounts SET role='manager',permissions=JSON_ARRAY('view','refund') WHERE id=?", actor)
+	items = list("")
+	if len(items) != 2 || items[0].ID >= items[1].ID {
+		t.Fatal("ожидалось одно обращение на каждый возврат")
+	}
+	if rest := list(items[0].ID); len(rest) != 1 || rest[0].ID != items[1].ID {
+		t.Fatal("повтор обращения после курсора")
+	}
+	for _, other := range items {
+		if other.ID != item.ID {
+			request("POST", "/staff/cases/"+other.ID+"/actions", body, "no-id", 409, nil)
+		}
+	}
+	advance()
+	if len(provider.calls) != calls {
+		t.Fatal("повтор возврата без внешнего ID")
+	}
+	exec("UPDATE accounts SET role='user',permissions=JSON_ARRAY() WHERE id=?", actor)
+}

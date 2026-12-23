@@ -447,3 +447,18 @@ it('проверяет сумму, брони, HTTPS и игровой сегм�
   game.services[0]!.status = 'cancelled'
   expect(canStart(game)).toBe(false)
 })
+
+it('сохраняет старт по бесплатному билету после возврата за остальные услуги', () => {
+  const game = order.parse(ready)
+  game.payment!.status = 'refunded'
+  game.refundedKopecks = game.paidKopecks
+  game.balanceKopecks = 0
+  expect(canStart(game)).toBe(false)
+  for (const service of game.services) {
+    if (service.serviceId !== game.gameServiceId) service.status = 'cancelled'
+  }
+  game.quote.lines.find(line => line.serviceId === game.gameServiceId)!.totalKopecks = 0
+  expect(canStart(game)).toBe(true)
+  game.readiness.canStart = false
+  expect(canStart(game)).toBe(false)
+})

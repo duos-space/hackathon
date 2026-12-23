@@ -679,6 +679,19 @@ class MVPContract(unittest.TestCase):
         self.assertLess(datetime.fromisoformat(before["idleExpiresAt"]), updated)
         self.assertLessEqual(updated, datetime.fromisoformat(after["expiresAt"]))
 
+    def test_refund_case(self):
+        schema = media(PATHS["/api/v1/staff/cases"]["get"]["responses"]["200"])["schema"]
+        issue = sample("cases")["items"][0]
+        order = sample("cancelled")
+        refund = dict(order["refunds"][0], status="failed")
+        case = dict(caseId="refund-case", orderId=order["orderId"], status="open",
+                    attempts=[], replacements=[], refund=refund)
+        check_mvp(schema, {"items": [issue, case]})
+        for bad in (dict(issue, refund=refund), dict(case, deadline=issue["deadline"]),
+                    dict(case, serviceId=issue["serviceId"]), dict(case, refund=None)):
+            with self.assertRaises(ValidationError):
+                check_mvp(schema, {"items": [bad]})
+
     def test_case_replacement(self):
         command = PATHS["/api/v1/staff/cases/{caseId}/actions"]["post"]
         schema = media(command["requestBody"])["schema"]

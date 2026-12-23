@@ -142,6 +142,10 @@ func routesWithLimits(db *sql.DB, versions *catalog.Catalog, source inventory.So
 }
 
 func billingRoutes(db *sql.DB, versions *catalog.Catalog, source inventory.Source, limits config.SessionLimits, supplier checkout.Supplier, provider payments.Provider, wake chan<- struct{}) (http.Handler, repository.Billing) {
+	return billingRoutesAt(db, versions, source, limits, supplier, provider, wake, time.Now)
+}
+
+func billingRoutesAt(db *sql.DB, versions *catalog.Catalog, source inventory.Source, limits config.SessionLimits, supplier checkout.Supplier, provider payments.Provider, wake chan<- struct{}, clock func() time.Time) (http.Handler, repository.Billing) {
 	if versions == nil {
 		versions = &catalog.Catalog{}
 	}
@@ -155,7 +159,7 @@ func billingRoutes(db *sql.DB, versions *catalog.Catalog, source inventory.Sourc
 	}
 	mux.Handle("GET /health", handler.Health(checkSchema, versions.Ready))
 	game := service.Adventure{Catalog: versions, Inventory: source}
-	sessions := repository.Sessions{DB: db, CatalogVersion: versions.CurrentVersion(), ValidState: game.ValidState}
+	sessions := repository.Sessions{Supplier: supplier, BoardingTime: clock, DB: db, CatalogVersion: versions.CurrentVersion(), ValidState: game.ValidState}
 	accounts := handler.Accounts{Provider: provider, Wake: wake, Supplier: supplier, Game: game, Store: repository.Accounts{DB: db, Limits: limits, Games: sessions}, Events: &handler.AccessEvents{}}
 	accounts.Register(mux)
 	adventure := handler.Adventure{Store: sessions, Game: game}

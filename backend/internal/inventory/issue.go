@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -148,6 +149,11 @@ func (r issueRef) inspect(b Booking) (string, error) {
 func (s ReservedService) validDocuments(kind string) bool {
 	docs := s.Documents
 	s.Documents = nil
+	// Событие посадки могло прийти после формирования оригинала.
+	s.Segments = slices.Clone(s.Segments)
+	for i := range s.Segments {
+		s.Segments[i].BoardingAt = nil
+	}
 	if s.Access == "boarding" {
 		if len(docs) != 2 || docs[1] != (ServiceDocument{s.Number + "-admission", "admission", 1, "ДЕМО. Допуск " + s.Number}) {
 			return false

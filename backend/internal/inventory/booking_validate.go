@@ -36,8 +36,9 @@ type ReservedService struct {
 
 type ReservedSegment struct {
 	Leg
-	Seat   string `json:"seat"`
-	Status string `json:"status"`
+	BoardingAt *time.Time `json:"boardingAt,omitempty"`
+	Seat       string     `json:"seat"`
+	Status     string     `json:"status"`
 }
 
 type ReservedNight struct {
@@ -127,6 +128,21 @@ func (s ReservedService) checkHotel(t model.Trip, ids []string) error {
 }
 
 func (s ReservedService) checkTicket(t model.Trip, slot string) error {
+	if err := s.checkRoute(t, slot); err != nil {
+		return err
+	}
+	for _, l := range s.Segments {
+		if l.Status != s.Status {
+			if err := reservationStatus(l.Status); err != nil {
+				return err
+			}
+			return model.ErrQuoteChanged
+		}
+	}
+	return nil
+}
+
+func (s ReservedService) checkRoute(t model.Trip, slot string) error {
 	if s.Carrier == "" || len(s.Segments) != len(t.Segments) || len(s.Nights) != 0 ||
 		(s.Access != "early" && s.Access != "immediate" && s.Access != "boarding") {
 		return ErrUnavailable
@@ -143,12 +159,6 @@ func (s ReservedService) checkTicket(t model.Trip, slot string) error {
 		}
 	}
 	for i, l := range s.Segments {
-		if l.Status != s.Status {
-			if err := reservationStatus(l.Status); err != nil {
-				return err
-			}
-			return model.ErrQuoteChanged
-		}
 		if l.ID == "" || l.From == "" || l.To == "" || l.Number == "" || l.Seat == "" || l.Departure.IsZero() || l.Arrival.IsZero() {
 			return ErrUnavailable
 		}

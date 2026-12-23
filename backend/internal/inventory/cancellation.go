@@ -9,6 +9,16 @@ import (
 	"github.com/duos-space/hackathon/backend/internal/model"
 )
 
+// PartialUse означает отказ в отмене билета с действующим продолжением.
+// У симулятора участки используются строго по порядку.
+type PartialUse struct {
+	Number string
+	Used   int
+}
+
+func (e *PartialUse) Error() string { return "часть билета уже использована" }
+func (e *PartialUse) Unwrap() error { return model.ErrActionUnavailable }
+
 // CancelService отменяет одну строку проверенного оплаченного комплекта.
 // Источником результата служит актуальная бронь, в том числе при потере ответа POST.
 func (c *Reservations) CancelService(ctx context.Context, trip model.Trip, bookingID, serviceID string) error {
@@ -67,30 +77,37 @@ func (c *Reservations) CancelService(ctx context.Context, trip model.Trip, booki
 
 // Не требуем активного резерва или успешной выписки соседних услуг.
 func (s ReservedService) cancellationState(t model.Trip, ids []string, slot string) (bool, error) {
-	used := s.Status == "used"
+	used := 0
 	if s.ID == "hotel" {
 		if s.checkHotel(t, ids) != nil || s.Status == "issued" {
 			return false, ErrUnavailable
 		}
 	} else {
-		if s.Passenger == "" || s.ID != "ticket-"+s.Passenger || len(s.Segments) == 0 || len(s.Segments) != len(t.Segments) || s.Status == "booked" {
+		if s.Passenger == "" || s.ID != "ticket-"+s.Passenger || len(s.Segments) == 0 || s.checkRoute(t, slot) != nil || s.Status == "booked" {
 			return false, ErrUnavailable
 		}
 		for i, leg := range s.Segments {
-			want := t.Segments[i]
-			if leg.ID != want.ID || leg.Number != want.Number || leg.Seat != want.Seats[slot] ||
-				!sameLocalTime(leg.Departure, want.Departure) || !sameLocalTime(leg.Arrival, want.Arrival) {
-				return false, ErrUnavailable
-			}
 			if leg.Status == "used" {
-				used = true
+				if used != i || (s.Status != "issued" && s.Status != "used") {
+					return false, ErrUnavailable
+				}
+				used++
 			} else if leg.Status != s.Status {
 				return false, ErrUnavailable
 			}
 		}
 	}
-	if used {
+	if s.Status == "used" {
+		if used != len(s.Segments) {
+			return false, ErrUnavailable
+		}
 		return false, model.ErrActionUnavailable
+	}
+	if used > 0 {
+		if used == len(s.Segments) || s.Number == "" || len(s.Number) > 64 {
+			return false, ErrUnavailable
+		}
+		return false, &PartialUse{Number: s.Number, Used: used}
 	}
 	if s.Status == "expired" && s.Number != "" {
 		return false, ErrUnavailable
