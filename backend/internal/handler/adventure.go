@@ -27,8 +27,8 @@ func generation(key [32]byte) string {
 
 type SessionStore interface {
 	Create(context.Context, [32]byte) (model.Session, error)
-	Read(context.Context, [32]byte) (model.Session, error)
-	Change(context.Context, [32]byte, uint64, model.Command) (model.Session, error)
+	Read(context.Context, [32]byte, [32]byte) (model.Session, error)
+	Change(context.Context, [32]byte, [32]byte, uint64, model.Command) (model.Session, error)
 }
 
 type Adventure struct {
@@ -64,7 +64,11 @@ func secure(r *http.Request) bool {
 }
 
 func sessionKey(r *http.Request) ([32]byte, bool) {
-	cookies := r.CookiesNamed(sessionCookie)
+	return cookieKey(r, sessionCookie)
+}
+
+func cookieKey(r *http.Request, name string) ([32]byte, bool) {
+	cookies := r.CookiesNamed(name)
 	if len(cookies) != 1 {
 		return [32]byte{}, false
 	}
@@ -100,7 +104,7 @@ func (a Adventure) get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if key, ok := sessionKey(r); ok {
-		session, err := a.Store.Read(r.Context(), key)
+		session, err := a.Store.Read(r.Context(), key, accountToken(r))
 		if !errors.Is(err, model.ErrSessionRequired) {
 			if err == nil {
 				w.Header().Set(generationHeader, generation(key))
