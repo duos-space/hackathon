@@ -17,7 +17,10 @@ export default defineConfig({
     __DEMO_FORM__: JSON.stringify({ catalogVersion: demo.dictionaries.catalogVersion, search: demo.search }),
   },
   server: {
-    proxy: { '/api': backend, '/health': backend },
+    proxy: {
+      '/api': { target: backend, changeOrigin: false },
+      '/health': backend,
+    },
   },
   build: { license: true },
   test: {
