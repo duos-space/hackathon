@@ -49,7 +49,9 @@ function setup(position = 0) {
     switch (url) {
       case '/api/v1/adventure': return readResponse(server.game)
       case '/api/v1/adventure/advance': return Response.json(server.game)
-      case '/api/v1/adventure/finish': return Response.json({ ...journey('finished', 5), revision: server.game.revision + 1 })
+      case '/api/v1/adventure/finish':
+        server.game = { ...journey('finished', 5), revision: server.game.revision + 1 }
+        return Response.json(server.game)
       case '/api/v1/session': return Response.json(server.session, { status: server.status })
       case '/api/v1/trips?period=current':
         return Response.json({ items: [{ ...server.game, destination: 'Ярославль', tripId: trip.tripId }] })
@@ -248,6 +250,81 @@ it.each(['idleExpiresAt', 'expiresAt'] as const)('закрывает финал 
   expect(calls()).toEqual([...reads, '/api/v1/adventure/finish'])
 })
 
+it.each(['account', 'generation', 'stage', 'revision'])('не показывает финал до сверки игры после GET /session (%s)', async change => {
+  const { client, state, calls } = setup()
+  const final = journey('finished', 5)
+  const confirmation = Promise.withResolvers<Response>()
+  vi.mocked(fetch)
+    .mockResolvedValueOnce(readResponse(final))
+    .mockResolvedValueOnce(Response.json({ ...session, accountId: 'owner-2', tripId: undefined }))
+    .mockReturnValueOnce(confirmation.promise)
+  const loading = client.load()
+  await vi.waitFor(() => expect(calls()).toHaveLength(3))
+  expect(state().adventure).toBeUndefined()
+  confirmation.resolve(change === 'account' ? newSessionResponse() :
+    change === 'generation' ? readResponse(final, 'b'.repeat(43)) :
+    change === 'stage' ? readResponse({ ...journey('travelling', 5), revision: final.revision }) :
+    readResponse({ ...final, revision: final.revision + 1 }))
+  await loading
+  expect(calls()).toEqual(['/api/v1/adventure', '/api/v1/session', '/api/v1/adventure'])
+  expect(state().adventure).toBeUndefined()
+  expect(state().generation).toBeUndefined()
+  expect(state().warning).toContain('Доступ')
+  expect(Socket.all).toHaveLength(0)
+  client.dispose()
+})
+
+it.each(['offline', 'tab', 'cache', 'valid'])('после finish повторно проверяет доступ к итогу без команды и подписки (%s)', async reason => {
+  const { server, client, state, calls } = setup(5)
+  await client.load()
+  await client.send(state().adventure!, { action: 'finish' })
+  expect(state().adventure?.stage).toBe('finished')
+  if (reason === 'offline' || reason === 'valid') {
+    client.disconnect()
+    if (reason === 'offline') server.status = 401
+    client.reconnect()
+  } else {
+    if (reason === 'tab') server.session.accountId = 'owner-2'
+    else server.session.offlineBinding = 'other'
+    if (reason === 'tab') document.dispatchEvent(new Event('visibilitychange'))
+    else window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))
+  }
+  await vi.waitFor(() => expect(state().pending).toBeNull())
+  expect(calls().slice(reads.length + 1)).toContain('/api/v1/session')
+  expect(calls().filter(url => url.endsWith('/finish'))).toHaveLength(1)
+  expect(Socket.all).toHaveLength(1)
+  expect(Socket.all[0]!.close).toHaveBeenCalledOnce()
+  if (reason === 'valid') {
+    expect(state().adventure).toEqual(server.game)
+    expect(state().warning).toBe('')
+  } else {
+    expect(state().adventure).toBeUndefined()
+    expect(state().generation).toBeUndefined()
+  }
+  client.dispose()
+})
+
+it('при повторном обрыве не показывает запоздалый финал и после восстановления сверяет доступ заново', async () => {
+  const { server, client, state, calls } = setup(5)
+  server.game = journey('finished', 5)
+  await client.load()
+  expect(state().adventure?.stage).toBe('finished')
+  const delayed = Promise.withResolvers<Response>()
+  vi.mocked(fetch).mockReturnValueOnce(delayed.promise)
+  client.disconnect()
+  client.reconnect()
+  await vi.waitFor(() => expect(calls()).toHaveLength(4))
+  expect(state().adventure).toBeUndefined()
+  client.disconnect()
+  delayed.resolve(readResponse(server.game))
+  await vi.advanceTimersByTimeAsync(0)
+  expect(state().adventure).toBeUndefined()
+  client.reconnect()
+  await vi.waitFor(() => expect(state().adventure).toEqual(server.game))
+  expect(Socket.all).toHaveLength(0)
+  client.dispose()
+})
+
 it('при загрузке сразу на финале проверяет срок без подписки', async () => {
   const { server, client, state, calls } = setup(5)
   server.game = journey('finished', 5)
@@ -256,7 +333,7 @@ it('при загрузке сразу на финале проверяет ср
   expect(Socket.all).toHaveLength(0)
   await vi.advanceTimersByTimeAsync(Date.parse(session.idleExpiresAt) - Date.now())
   expect(state().adventure).toBeUndefined()
-  expect(calls()).toEqual(['/api/v1/adventure', '/api/v1/session'])
+  expect(calls()).toEqual(['/api/v1/adventure', '/api/v1/session', '/api/v1/adventure'])
 })
 
 it('повторяет сверку без прогресса через 1 и 2 секунды и снимает задержку после нового шага', async () => {

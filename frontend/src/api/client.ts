@@ -129,9 +129,13 @@ export function createAdventureClient() {
     owner = access
     if (owner) {
       window.addEventListener('storage', checkOwnerSession)
+      document.addEventListener('visibilitychange', returnToFinal)
+      window.addEventListener('pageshow', restorePage)
       expiry = window.setTimeout(revoke, owner.expires - Date.now())
     } else {
       window.removeEventListener('storage', checkOwnerSession)
+      document.removeEventListener('visibilitychange', returnToFinal)
+      window.removeEventListener('pageshow', restorePage)
     }
   }
 
@@ -144,8 +148,24 @@ export function createAdventureClient() {
       sessionVersion: state.sessionVersion + 1, warning: 'Доступ к поездке завершен. Проверьте сессию.' })
   }
 
+  function personalFinal() {
+    // При повторной проверке карточка скрыта, но прежний владелец нужен для сверки.
+    return owner && (!state.adventure || state.adventure.stage === 'finished')
+  }
+
+  function returnToFinal() {
+    if (!document.hidden && personalFinal() && !active) {
+      if (navigator.onLine) void load()
+      else disconnect()
+    }
+  }
+
+  function restorePage(event: PageTransitionEvent) {
+    if (event.persisted) returnToFinal()
+  }
+
   function reconnect() {
-    if (state.tracking && !active && navigator.onLine) void load()
+    if ((state.tracking || personalFinal()) && !active && navigator.onLine) void load()
   }
 
   function interrupted(denied: boolean, mismatch = false) {
@@ -184,7 +204,11 @@ export function createAdventureClient() {
     const envelopeNumber = command?.action === 'reveal' && previous
       ? previous.offers.findIndex(offer => offer.offerId === command.data.offerId) + 1
       : undefined
-    publish({ pending: action ?? 'read', envelopeNumber })
+    if (!command && personalFinal()) {
+      publish({ pending: 'read', adventure: undefined, generation: undefined, warning: '' })
+    } else {
+      publish({ pending: action ?? 'read', envelopeNumber })
+    }
     const timeout = window.setTimeout(() => {
       if (active !== controller) return
       active = undefined
@@ -258,7 +282,7 @@ export function createAdventureClient() {
           warning: '', sessionVersion: state.sessionVersion + 1 })
       }
       if (!validGeneration) throw new Error()
-      const next = parseAdventure(await response.json())
+      let next = parseAdventure(await response.json())
       if (active !== controller) return
       if (created && (next.stage !== 'form' || next.revision !== 0)) throw new Error()
       if (!command && previous?.stage === 'travelling' && previous === state.adventure &&
@@ -280,15 +304,19 @@ export function createAdventureClient() {
       } else if (!command || action === 'start') {
         if (!navigator.onLine) throw new Error()
         const checkout = command?.action === 'start' && !('demo' in command)
-        const access = await readOwner(controller.signal, owner, checkout ? undefined : async () => {
-          // Между чтением игры и 401 у владельца могла истечь сессия.
-          // В этом случае Go при повторном GET создает новую гостевую игру.
+        // Вход в другой вкладке меняет cookie аккаунта без смены локальной метки игры.
+        // Для финала нет снимка движения, поэтому подтверждаем игру после чтения прав.
+        const confirmGame = async () => {
           const { response: check } = await readAdventure(controller.signal)
           if (check.status !== 200 || check.headers.get(generationHeader) !== nextGeneration ||
               check.headers.get('X-Adventure-Session-Created') === 'true') throw new AccessLost()
-          const guest = parseAdventure(await check.json())
-          if (guest.stage !== next.stage || guest.revision !== next.revision) throw new AccessLost()
-        })
+          const confirmed = parseAdventure(await check.json())
+          if (confirmed.stage !== next.stage || confirmed.revision !== next.revision) throw new AccessLost()
+          next = confirmed
+        }
+        const access = await readOwner(controller.signal, owner, checkout ? undefined : confirmGame)
+        if (active !== controller) return
+        if (access && next.stage === 'finished') await confirmGame()
         if (active !== controller) return
         if (checkout) {
           if (!access || access.accountId !== command.accountId ||
@@ -351,9 +379,15 @@ export function createAdventureClient() {
 
   function disconnect(): undefined {
     closeStream()
-    if (state.adventure?.stage !== 'travelling') return
+    const final = personalFinal()
+    if (!final && state.adventure?.stage !== 'travelling') return
     active?.abort()
     active = undefined
+    if (final) {
+      publish({ pending: null, adventure: undefined, generation: undefined,
+        warning: 'Нет связи. После подключения проверим доступ к итогам поездки.' })
+      return
+    }
     publish({ pending: null, warning: 'Связь прервалась. После подключения обновите данные поездки.' })
   }
 
