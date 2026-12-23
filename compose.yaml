@@ -37,6 +37,8 @@ services:
       DB_USER: ${DB_USER:-hackathon}
       DB_PASSWORD: ${DB_PASSWORD:?Run sh scripts/init-env.sh}
       DB_TLS: ${DB_TLS:-false}
+      SUPPLIER_URL: ${SUPPLIER_URL:-}
+      SUPPLIER_TOKEN: ${SUPPLIER_TOKEN:-}
       TRIP_GATEWAY_KEY: ${TRIP_GATEWAY_KEY:-}
       USER_SESSION_TTL: ${USER_SESSION_TTL:-168h}
       USER_SESSION_IDLE: ${USER_SESSION_IDLE:-24h}

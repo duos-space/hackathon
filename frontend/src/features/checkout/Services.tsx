@@ -65,7 +65,7 @@ export function Services({ order, onCancel, onDownload }: Props) {
             <p>Тариф «{s.tariff}» {line && price(line.baseKopecks)} · {s.cancellationTerms}</p>
             {line && <b>С учетом сборов и скидок {price(line.totalKopecks)}</b>}
             {s.reservation.status === 'held' && s.reservation.expiresAt && <p>Бронь до {date(s.reservation.expiresAt)}</p>}
-            {s.status !== 'cancelled' && <>
+            {s.status !== 'cancelled' && s.status !== 'used' && <>
               <p>{checks[s.verification]} {s.checkedAt && date(s.checkedAt)}</p>
               {(!files.length || s.requiredAt) && <p>{access[s.access]} {s.requiredAt && 'к ' + date(s.requiredAt)}</p>}
             </>}
@@ -73,7 +73,7 @@ export function Services({ order, onCancel, onDownload }: Props) {
               <details key={doc.documentId}>
                 <summary>{kinds[doc.kind]} · {name(doc.passengerId)}</summary>
                 <p>Оригинал может раскрыть направление. Сохраняйте его только на своем устройстве.</p>
-                <Button size="sm" variant="outline" onClick={() => onDownload(doc)}>Скачать оригинал PDF</Button>
+                <Button size="sm" variant="outline" onClick={() => onDownload(doc)}>Скачать оригинал</Button>
               </details>
             ))}
             {cancellable.includes(s) && <label>

@@ -47,7 +47,7 @@ func run() error {
 		}
 		return nil
 	}
-	provider, err := notification.TestTwilio(os.Getenv("TWILIO_TEST_ACCOUNT_SID"), os.Getenv("TWILIO_TEST_AUTH_TOKEN"))
+	phoneProvider, err := notification.TestTwilio(os.Getenv("TWILIO_TEST_ACCOUNT_SID"), os.Getenv("TWILIO_TEST_AUTH_TOKEN"))
 	if err != nil {
 		log.Print("Тестовая телефония отключена: проверьте настройки")
 	}
@@ -68,7 +68,11 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	h := routesWithLimits(db, routesCatalog, source, limits, supplier)
+	var provider checkout.Supplier
+	if os.Getenv("SUPPLIER_URL") != "" {
+		provider = supplier
+	}
+	h := routesWithLimits(db, routesCatalog, source, limits, provider, time.Now)
 	dist, err := os.OpenRoot("../frontend/dist")
 	if err == nil {
 		defer dist.Close()
@@ -89,10 +93,15 @@ func run() error {
 	}
 	log.Printf("HTTP-сервер слушает порт %s", cfg.Port)
 	var workers sync.WaitGroup
-	workers.Go(func() { notification.Worker{DB: db, Provider: provider}.Run(ctx) })
+	workers.Go(func() { notification.Worker{DB: db, Provider: phoneProvider}.Run(ctx) })
 	if os.Getenv("SUPPLIER_URL") != "" {
-		cleanup := repository.Checkout{Accounts: repository.Accounts{DB: db}, Supplier: supplier}
-		workers.Go(func() { cleanup.RunCleanup(ctx) })
+		game := service.Adventure{Catalog: routesCatalog, Inventory: source}
+		accounts := repository.Accounts{DB: db, Games: repository.Sessions{ValidState: game.ValidState}}
+		watcher := repository.Checkout{Accounts: accounts, Supplier: supplier}
+		workers.Go(func() { watcher.RunCleanup(ctx) })
+		if routesCatalog != nil {
+			workers.Go(func() { watcher.RunBoarding(ctx) })
+		}
 	}
 	err = serve(ctx, listener, h)
 	stop()
@@ -126,10 +135,10 @@ func routes(db *sql.DB, versions *catalog.Catalog) http.Handler {
 }
 
 func routesWithInventory(db *sql.DB, versions *catalog.Catalog, source inventory.Source) http.Handler {
-	return routesWithLimits(db, versions, source, config.DefaultLimits(), nil)
+	return routesWithLimits(db, versions, source, config.DefaultLimits(), nil, time.Now)
 }
 
-func routesWithLimits(db *sql.DB, versions *catalog.Catalog, source inventory.Source, limits config.SessionLimits, supplier checkout.Supplier) http.Handler {
+func routesWithLimits(db *sql.DB, versions *catalog.Catalog, source inventory.Source, limits config.SessionLimits, supplier checkout.Supplier, boardingTime func() time.Time) http.Handler {
 	if versions == nil {
 		versions = &catalog.Catalog{}
 	}
@@ -143,7 +152,7 @@ func routesWithLimits(db *sql.DB, versions *catalog.Catalog, source inventory.So
 	}
 	mux.Handle("GET /health", handler.Health(checkSchema, versions.Ready))
 	game := service.Adventure{Catalog: versions, Inventory: source}
-	sessions := repository.Sessions{DB: db, CatalogVersion: versions.CurrentVersion(), ValidState: game.ValidState}
+	sessions := repository.Sessions{BoardingTime: boardingTime, Supplier: supplier, DB: db, CatalogVersion: versions.CurrentVersion(), ValidState: game.ValidState}
 	accounts := handler.Accounts{Supplier: supplier, Game: game, Store: repository.Accounts{DB: db, Limits: limits, Games: sessions}, Events: &handler.AccessEvents{}}
 	accounts.Register(mux)
 	adventure := handler.Adventure{Store: sessions, Game: game}

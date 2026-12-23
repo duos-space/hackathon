@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/duos-space/hackathon/backend/internal/checkout"
+	"github.com/duos-space/hackathon/backend/internal/inventory"
 	"github.com/duos-space/hackathon/backend/internal/model"
 )
 
@@ -18,45 +19,110 @@ type Agreement struct {
 
 var ErrDemoMissing = errors.New("нет подходящего предоплаченного заказа")
 
-func (p Profile) Agree(key string, in Agreement) (any, error) {
+// Сохраняем снимок ответа и результат сверки в одной транзакции.
+// Во время запроса поставщику не удерживаем блокировки. После него заново
+// проверяем сессию, ключ, ревизию и принадлежность заказа.
+func (c Checkout) Agree(ctx context.Context, token [32]byte, key string, in Agreement) (any, error) {
 	if in.Mode != "checkout" && in.Mode != "prepaid" || in.RouteVersion == "" {
 		return nil, model.ErrInvalidInput
 	}
-	return p.Once(key, in, func() (any, error) {
-		t, err := p.Trip(in.TripID)
+	var result json.RawMessage
+	var q *probe
+	for lookups := 0; ; lookups++ {
+		var next *probe
+		err := c.WithProfile(ctx, token, func(p Profile) error {
+			replay, err := p.Once(key, in, nil)
+			if err != nil || replay != nil {
+				result = replay
+				return err
+			}
+			t, err := p.agreementTrip(in)
+			if err != nil {
+				return err
+			}
+			if t.OrderID == "" {
+				if q != nil {
+					return model.ErrRevisionConflict
+				}
+				result, err = p.Once(key, in, func() (any, error) { return p.newOrder(t) })
+				return err
+			}
+			o, err := p.loadOrder(t.OrderID)
+			if err != nil {
+				return err
+			}
+			if q != nil && !q.matches(o) {
+				return model.ErrRevisionConflict
+			}
+			current, err := p.prepare(o)
+			if err != nil {
+				return err
+			}
+			if current != nil && (q == nil || current.generation != q.generation) {
+				next = current
+				return nil
+			}
+			result, err = p.Once(key, in, func() (any, error) {
+				if q == nil {
+					return p.orderView(o)
+				}
+				check, err := p.inspect(o, q)
+				if err != nil {
+					return nil, err
+				}
+				return p.checkedView(o, check)
+			})
+			return err
+		})
 		if err != nil {
 			return nil, err
 		}
-		if t.Session.Revision != in.Revision {
-			return nil, model.ErrRevisionConflict
+		if next == nil {
+			return result, nil
 		}
-		if t.Session.CatalogVersion != in.RouteVersion {
-			return nil, model.ErrQuoteChanged
+		if lookups >= 2 {
+			return nil, inventory.ErrUnavailable
 		}
-		if t.Session.State.Stage != "revealed" || t.Session.State.Chosen == nil {
-			return nil, model.ErrActionUnavailable
-		}
-		if in.Mode == "prepaid" {
-			return nil, ErrDemoMissing
-		}
-		if t.OrderID != "" {
-			return p.Order(t.OrderID)
-		}
-		id := newID()
-		if err = p.CreateDraft(t.ID, id, in.Revision); err != nil {
-			return nil, err
-		}
-		if err = appendEvent(p.ctx, p.tx, id, "draft"); err != nil {
-			return nil, err
-		}
-		trip := *t.Session.State.Chosen.Envelopes[0].Trip
-		trip.OrderID = id
-		draft := checkout.Snapshot{Trip: trip, Passengers: []checkout.Passenger{}, Consents: []checkout.ConsentRecord{}, Changes: []string{}}
-		if err = p.appendSnapshot(draft); err != nil {
-			return nil, err
-		}
-		return p.Order(id)
-	})
+		next.lookup(ctx, c.Supplier)
+		q = next
+	}
+}
+
+func (p Profile) agreementTrip(in Agreement) (model.SavedTrip, error) {
+	t, err := p.Trip(in.TripID)
+	if err != nil {
+		return t, err
+	}
+	if t.Session.Revision != in.Revision {
+		return t, model.ErrRevisionConflict
+	}
+	if t.Session.CatalogVersion != in.RouteVersion {
+		return t, model.ErrQuoteChanged
+	}
+	if t.Session.State.Stage != "revealed" || t.Session.State.Chosen == nil {
+		return t, model.ErrActionUnavailable
+	}
+	if in.Mode == "prepaid" {
+		return t, ErrDemoMissing
+	}
+	return t, nil
+}
+
+func (p Profile) newOrder(t model.SavedTrip) (any, error) {
+	id := newID()
+	if err := p.CreateDraft(t.ID, id, t.Session.Revision); err != nil {
+		return nil, err
+	}
+	if err := appendEvent(p.ctx, p.tx, id, "draft"); err != nil {
+		return nil, err
+	}
+	trip := *t.Session.State.Chosen.Envelopes[0].Trip
+	trip.OrderID = id
+	draft := checkout.Snapshot{Trip: trip, Passengers: []checkout.Passenger{}, Consents: []checkout.ConsentRecord{}, Changes: []string{}}
+	if err := p.appendSnapshot(draft); err != nil {
+		return nil, err
+	}
+	return p.Order(id)
 }
 
 func (p Profile) appendSnapshot(s checkout.Snapshot) error {
@@ -128,6 +194,11 @@ func (p Profile) Order(id string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	return p.orderView(o)
+}
+
+func (p Profile) orderView(o order) (map[string]any, error) {
+	id := o.OrderID
 	rows, err := p.tx.QueryContext(p.ctx, "SELECT status,occurred_at FROM checkout_events WHERE order_id=? ORDER BY event_id", id)
 	if err != nil {
 		return nil, err
