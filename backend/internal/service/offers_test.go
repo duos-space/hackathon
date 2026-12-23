@@ -167,3 +167,38 @@ func TestRevealCurrentSelectionOnly(t *testing.T) {
 		}
 	}
 }
+
+func TestShortCityCodes(t *testing.T) {
+	d, public := testdata.Fixture(t)
+	addCodes := func(codes string) {
+		for _, code := range codes {
+			d.Dictionaries.Cities = append(d.Dictionaries.Cities, model.Choice{ID: string(code), Label: "Место " + string(code)})
+		}
+	}
+	// Ни один шестнадцатеричный идентификатор не пройдет проверку.
+	addCodes("0123456789abcdef")
+	c, err := catalog.Load(testdata.Files(t, d), public)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := Adventure{Catalog: c}
+	s := model.Session{CatalogVersion: c.CurrentVersion(), State: model.InitialState()}
+	s.State, err = a.Search(s, d.Demo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, err := a.View(s)
+	if err != nil || len(view.Offers) != 3 {
+		t.Fatalf("не удалось восстановить три конверта: %v", err)
+	}
+	v, _ := c.Version(s.CatalogVersion)
+	for _, offer := range view.Offers {
+		if v.MentionsCity(offer.ID) {
+			t.Fatal("код города в идентификаторе")
+		}
+	}
+	addCodes("ghijklmnopqrstuvwxyz-_")
+	if c, err := catalog.Load(testdata.Files(t, d), public); err == nil || c.Ready() {
+		t.Fatal("каталог без допустимых идентификаторов не должен пройти загрузку")
+	}
+}

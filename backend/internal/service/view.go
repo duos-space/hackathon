@@ -2,6 +2,7 @@ package service
 
 import (
 	"encoding/hex"
+	"strings"
 
 	"github.com/duos-space/hackathon/backend/internal/catalog"
 	"github.com/duos-space/hackathon/backend/internal/model"
@@ -113,8 +114,11 @@ func savedOffers(v *catalog.Version, selection *model.Selection) ([]Offer, error
 		if len(e.ID) != hex.EncodedLen(idBytes) || ids[e.ID] || v.MentionsCity(e.ID) || cities[city] || !catalog.Matches(s, o, city) {
 			return nil, model.ErrInvalidState
 		}
-		if _, err := hex.DecodeString(e.ID); err != nil {
-			return nil, model.ErrInvalidState
+		if strings.Trim(e.ID, v.OfferAlphabet()) != "" {
+			// Прежние выдачи хранят шестнадцатеричные ID.
+			if _, err := hex.DecodeString(e.ID); err != nil {
+				return nil, model.ErrInvalidState
+			}
 		}
 		ids[e.ID], cities[city] = true, true
 		offers = append(offers, Offer{ID: e.ID, Atmosphere: o.Atmosphere, TravelMinutes: o.TravelMinutes,

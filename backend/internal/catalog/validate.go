@@ -50,6 +50,22 @@ func (v *Version) validate(public fs.FS) error {
 	if err != nil || !subset(d.OriginCityIDs, cities) {
 		return errors.New("проверьте города и пункты отправления")
 	}
+	// Удаляем по одному символу из каждого кода или названия, которое
+	// еще можно составить из алфавита. Любая последовательность безопасна.
+	alphabet := "0123456789abcdefghijklmnopqrstuvwxyz-_"
+	for _, city := range d.Cities {
+		for _, text := range []string{city.ID, city.Label} {
+			token := strings.ToLower(strings.TrimSpace(text))
+			if strings.Trim(token, alphabet) == "" {
+				alphabet = strings.ReplaceAll(alphabet, token[:1], "")
+			}
+		}
+	}
+	if len(alphabet) < 16 {
+		return errors.New("коды и названия городов не оставляют 16 символов для конвертов")
+	}
+	v.offerAlphabet = alphabet[:16]
+
 	transports, err := choices(d.Transports)
 	if err != nil {
 		return errors.New("проверьте транспорт")
@@ -109,6 +125,9 @@ func (v *Version) validate(public fs.FS) error {
 	}
 	return nil
 }
+
+// OfferAlphabet содержит 16 ASCII-символов для кодирования случайных байтов.
+func (v *Version) OfferAlphabet() string { return v.offerAlphabet }
 
 // MentionsCity проверяет все публичные строки конверта, включая случайный ID.
 func (v *Version) MentionsCity(text string) bool {

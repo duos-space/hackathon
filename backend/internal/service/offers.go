@@ -2,7 +2,6 @@ package service
 
 import (
 	"crypto/rand"
-	"encoding/hex"
 	"slices"
 	"strings"
 
@@ -75,12 +74,17 @@ func ranked(v *catalog.Version, s model.Search) []model.CatalogOffer {
 }
 
 func newID(v *catalog.Version, existing []model.Envelope) (string, error) {
-	// Ограничиваем число попыток и для справочника с короткими кодами городов.
+	alphabet := v.OfferAlphabet()
+	// Повтор нужен только при совпадении случайных идентификаторов.
 	for range 32 {
 		var raw [idBytes]byte
 		rand.Read(raw[:])
-		id := hex.EncodeToString(raw[:])
-		if !v.MentionsCity(id) && !slices.ContainsFunc(existing, func(e model.Envelope) bool { return e.ID == id }) {
+		var encoded [idBytes * 2]byte
+		for i, b := range raw {
+			encoded[2*i], encoded[2*i+1] = alphabet[b>>4], alphabet[b&15]
+		}
+		id := string(encoded[:])
+		if !slices.ContainsFunc(existing, func(e model.Envelope) bool { return e.ID == id }) {
 			return id, nil
 		}
 	}

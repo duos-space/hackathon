@@ -26,8 +26,9 @@ type Catalog struct {
 }
 
 type Version struct {
-	data   dataset
-	routes map[string]model.CatalogRoute
+	data          dataset
+	routes        map[string]model.CatalogRoute
+	offerAlphabet string
 }
 
 type dataset struct {
