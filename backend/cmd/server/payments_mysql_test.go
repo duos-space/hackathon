@@ -2,18 +2,56 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"sync"
 	"testing"
 
 	"github.com/duos-space/hackathon/backend/internal/checkout"
 	"github.com/duos-space/hackathon/backend/internal/inventory"
+	"github.com/duos-space/hackathon/backend/internal/model"
 	"github.com/duos-space/hackathon/backend/internal/payments"
 	"github.com/duos-space/hackathon/backend/internal/repository"
 )
+
+// Для матрицы платежей нужен уже авторизованный владелец. Регистрация
+// через HTTP отдельно проверяется в TestMySQLAccounts и TestMySQLCheckout.
+func paymentOwner(t *testing.T, db *sql.DB, guest [32]byte, games repository.Sessions) (model.AccountSession, *http.Cookie) {
+	t.Helper()
+	ctx := t.Context()
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	var account model.AccountSession
+	account.AccountID, err = (repository.Accounts{}).CreateAccount(ctx, tx, rand.Text(), []byte("disabled"), "user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	account.TripID, err = games.Bind(ctx, tx, guest, 2, account.AccountID, [32]byte{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var random [32]byte
+	rand.Read(random[:])
+	value := base64.RawURLEncoding.EncodeToString(random[:])
+	hash := sha256.Sum256([]byte(value))
+	if _, err = tx.ExecContext(ctx, `INSERT INTO account_sessions(token_hash,account_id,trip_id,offline_binding,expires_at,idle_expires_at)
+ VALUES(?,?,?,LOWER(HEX(RANDOM_BYTES(16))),UTC_TIMESTAMP(6)+INTERVAL 1 HOUR,UTC_TIMESTAMP(6)+INTERVAL 1 HOUR)`, hash[:], account.AccountID, account.TripID); err != nil {
+		t.Fatal(err)
+	}
+	if err = tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	return account, &http.Cookie{Name: "account_session", Value: value}
+}
 
 type testProvider struct {
 	mu     sync.Mutex
@@ -68,6 +106,7 @@ func checkPayment(t *testing.T, b repository.Billing, provider *testProvider, ho
 	path := "/orders/" + id
 	defer func() {
 		for _, q := range []string{
+			"DELETE FROM order_notifications WHERE order_id=?",
 			"DELETE a FROM manager_case_assignments a JOIN payment_events e ON e.event_id=a.case_id JOIN payments p USING(payment_id) WHERE p.order_id=?",
 			"DELETE e FROM payment_events e JOIN payments p USING(payment_id) WHERE p.order_id=?",
 			"DELETE l FROM refund_lines l JOIN payments p USING(payment_id) WHERE p.order_id=?",

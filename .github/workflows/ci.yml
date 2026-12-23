@@ -69,6 +69,9 @@ jobs:
         with:
           node-version: '24'
 
+      - name: Check pilot economics
+        run: node --test tests/pilot-model.test.cjs
+
       - name: Validate OpenAPI
         run: npx --yes --ignore-scripts @redocly/cli@2.12.0 lint docs/api/openapi.yaml docs/api/mvp.yaml --extends=minimal
 
@@ -93,6 +96,7 @@ jobs:
             TEST_MYSQL_SCHEMA="$1" go test -count=1 -v -run '^TestMySQLHealth$' ./cmd/server
             if [ "${2:-}" = sessions ]; then
               TEST_MYSQL_SCHEMA=ready go test -race -count=1 -v -run '^TestMySQL(Sessions|Offers|Order|Accounts|Managers|Profile|Checkout|Prepaid|Payments)$' ./cmd/server ./internal/repository
+              TEST_MYSQL_SCHEMA=ready go test -race -count=1 -v ./internal/notification
             fi
           )
           trap 'docker compose down -v' EXIT

@@ -4,9 +4,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"time"
 
 	"github.com/duos-space/hackathon/backend/internal/checkout"
+	"github.com/duos-space/hackathon/backend/internal/notification"
 )
 
 type refundView struct {
@@ -86,50 +86,13 @@ func (p Profile) paymentView(o order, history []checkout.Event) (any, error) {
 		return nil, err
 	}
 	view["refunds"], view["paidKopecks"], view["refundedKopecks"], view["balanceKopecks"] = refunds, paid, refunded, paid-refunded
-	events, err := p.tx.QueryContext(p.ctx, `SELECT event_id,kind,e.status,action,occurred_at FROM payment_events e
- JOIN payments p USING(payment_id) WHERE p.order_id=? ORDER BY occurred_at,event_id`, o.OrderID)
+	notes, err := notification.History(p.ctx, p.tx, o.OrderID, p.owner)
 	if err != nil {
 		return nil, err
 	}
-	defer events.Close()
-	notes := []map[string]any{}
-	for events.Next() {
-		var id, kind, status, action string
-		var at time.Time
-		if err = events.Scan(&id, &kind, &status, &action, &at); err != nil {
-			return nil, err
-		}
-		label := paymentLabel(kind, status)
-		if action == "new_search" {
-			action = "Подобрать поездку заново"
-		} else {
-			action = "Проверить заказ"
-		}
-		notes = append(notes, map[string]any{"eventId": id, "kind": kind, "status": label, "action": action, "occurredAt": at, "urgent": false, "deliveries": []any{}})
-		history = append(history, checkout.Event{Status: kind + "_" + status, Time: at})
+	for _, note := range notes {
+		history = append(history, checkout.Event{Status: note.Status, Time: note.OccurredAt})
 	}
 	view["notifications"], view["history"] = notes, history
-	return view, events.Err()
-}
-
-func paymentLabel(kind, status string) string {
-	switch status {
-	case "confirmed":
-		if kind == "refund" {
-			return "Возврат подтвержден"
-		}
-		return "Оплачено"
-	case "failed":
-		return "Оплата отклонена"
-	case "reservation_changed":
-		return "Оформление отменено. Срок брони истек или условия изменились"
-	case "refund_pending":
-		return "Возврат в обработке"
-	case "release_unknown":
-		return "Поддержка проверяет снятие брони"
-	case "refund_unconfirmed":
-		return "Поддержка проверяет возврат"
-	default:
-		return "Поддержка проверяет операцию"
-	}
+	return view, nil
 }
