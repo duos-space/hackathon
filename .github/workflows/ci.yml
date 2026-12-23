@@ -60,6 +60,25 @@ jobs:
           query() {
             docker compose exec -T db sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" mysql --protocol=TCP -h 127.0.0.1 -u "$MYSQL_USER" "$MYSQL_DATABASE" -BN'
           }
+          # Режим меняет администратор внутри тестового контейнера.
+          # Сервер и тест готовности используют только права приложения.
+          admin() {
+            docker compose exec -T db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql --protocol=SOCKET -u root'
+          }
+          admin <<< 'SET GLOBAL read_only = ON'
+          health read-only
+          admin <<< 'SET GLOBAL read_only = OFF'
+          health ready
+          query <<'SQL'
+          ALTER TABLE adventures MODIFY COLUMN catalog_version VARCHAR(64)
+            COLLATE utf8mb4_bin GENERATED ALWAYS AS ('v1') STORED NOT NULL;
+          SQL
+          health generated-column
+          query <<'SQL'
+          ALTER TABLE adventures MODIFY COLUMN catalog_version VARCHAR(64)
+            COLLATE utf8mb4_bin NOT NULL;
+          SQL
+          health ready
           result=$(query <<'SQL'
           START TRANSACTION;
           SET @id = RANDOM_BYTES(32);
