@@ -114,7 +114,7 @@ func (v *Version) validate(public fs.FS) error {
 func (v *Version) MentionsCity(text string) bool {
 	text = strings.ToLower(text)
 	for _, city := range v.data.Dictionaries.Cities {
-		if strings.Contains(text, strings.ToLower(city.ID)) || strings.Contains(text, strings.ToLower(city.Label)) {
+		if strings.Contains(text, strings.ToLower(city.ID)) || strings.Contains(text, strings.ToLower(strings.TrimSpace(city.Label))) {
 			return true
 		}
 	}

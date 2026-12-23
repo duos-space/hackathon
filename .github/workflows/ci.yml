@@ -26,6 +26,7 @@ jobs:
           sh scripts/init-env.sh
           docker compose --profile tools config --quiet
           python3 scripts/check-docs.py
+          python3 tests/test_demo_catalog.py
 
       - uses: actions/setup-node@v4
         with:
@@ -34,15 +35,51 @@ jobs:
       - name: Validate OpenAPI
         run: npx --yes --ignore-scripts @redocly/cli@2.12.0 lint docs/api/openapi.yaml --extends=minimal
 
-      - name: Check MySQL startup, Goose migrations and stale updates
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+          cache: false
+
+      - name: Check MySQL readiness, Goose migrations and stale updates
         run: |
+          health() (
+            . ./.env
+            unset MYSQL_ROOT_PASSWORD
+            export PORT DB_HOST DB_PORT DB_NAME DB_USER DB_PASSWORD DB_TLS
+            cd backend
+            TEST_MYSQL_SCHEMA="$1" go test -count=1 -v -run '^TestMySQLHealth$' ./cmd/server
+            if [ "${2:-}" = sessions ]; then
+              TEST_MYSQL_SCHEMA=ready go test -race -count=1 -v -run '^TestMySQL(Sessions|Offers)$' ./cmd/server
+            fi
+          )
           trap 'docker compose down -v' EXIT
           docker compose up -d --wait --wait-timeout 180 db
+          health absent
           docker compose run --rm migrate
           docker compose run --rm migrate
+          health ready sessions
           query() {
             docker compose exec -T db sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" mysql --protocol=TCP -h 127.0.0.1 -u "$MYSQL_USER" "$MYSQL_DATABASE" -BN'
           }
+          # Режим меняет администратор внутри тестового контейнера.
+          # Сервер и тест готовности используют только права приложения.
+          admin() {
+            docker compose exec -T db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql --protocol=SOCKET -u root'
+          }
+          admin <<< 'SET GLOBAL read_only = ON'
+          health read-only
+          admin <<< 'SET GLOBAL read_only = OFF'
+          health ready
+          query <<'SQL'
+          ALTER TABLE adventures MODIFY COLUMN catalog_version VARCHAR(64)
+            COLLATE utf8mb4_bin GENERATED ALWAYS AS ('v1') STORED NOT NULL;
+          SQL
+          health generated-column
+          query <<'SQL'
+          ALTER TABLE adventures MODIFY COLUMN catalog_version VARCHAR(64)
+            COLLATE utf8mb4_bin NOT NULL;
+          SQL
+          health ready
           result=$(query <<'SQL'
           START TRANSACTION;
           SET @id = RANDOM_BYTES(32);
@@ -59,12 +96,21 @@ jobs:
           test "$result" = $'0\t1\t1'
           docker compose run --rm migrate down
           docker compose run --rm migrate
-
-      - uses: actions/setup-go@v5
-        if: hashFiles('backend/go.mod') != ''
-        with:
-          go-version-file: backend/go.mod
-          cache: false
+          # Только на пустой одноразовой БД CI после повторной миграции.
+          query <<< 'ALTER TABLE adventures DROP PRIMARY KEY'
+          health missing-key
+          query <<< 'ALTER TABLE adventures ADD PRIMARY KEY (session_hash)'
+          health ready
+          query <<< 'ALTER TABLE adventures ADD legacy_id BIGINT NOT NULL'
+          health required-column
+          query <<< 'ALTER TABLE adventures ALTER COLUMN legacy_id SET DEFAULT 0'
+          health ready
+          query <<'SQL'
+          SET NAMES latin1;
+          ALTER TABLE adventures DROP CHECK chk_adventures_state;
+          ALTER TABLE adventures ADD CONSTRAINT chk_adventures_state CHECK (JSON_TYPE(state) = 'OBJECT');
+          SQL
+          health ready
 
       - name: Check Go
         if: hashFiles('backend/go.mod') != ''

@@ -31,6 +31,11 @@ type Adventure struct {
 func (a Adventure) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/adventure", a.get)
+	// Без отдельного маршрута ServeMux направит HEAD в GET и создаст сессию.
+	mux.HandleFunc("HEAD /api/v1/adventure", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+	})
 	mux.HandleFunc("POST /api/v1/adventure/restart", a.command(restart))
 	mux.HandleFunc("PUT /api/v1/adventure/search", a.command(a.search))
 	mux.HandleFunc("POST /api/v1/adventure/reveal", a.command(a.reveal))
@@ -63,6 +68,18 @@ func sessionKey(r *http.Request) ([32]byte, bool) {
 }
 
 func (a Adventure) get(w http.ResponseWriter, r *http.Request) {
+	if len(r.CookiesNamed(sessionCookie)) > 1 {
+		// Браузер не передает пути cookie. Сохраняем каноническую /api/v1
+		// и удаляем перекрывающие пути без выбора токена по порядку.
+		for _, path := range []string{"/", "/api", "/api/", "/api/v1/", "/api/v1/adventure"} {
+			http.SetCookie(w, &http.Cookie{
+				Name: sessionCookie, Path: path, MaxAge: -1,
+				HttpOnly: true, Secure: secure(r), SameSite: http.SameSiteLaxMode,
+			})
+		}
+		a.respond(w, model.Session{}, model.ErrSessionRequired)
+		return
+	}
 	if key, ok := sessionKey(r); ok {
 		session, err := a.Store.Read(r.Context(), key)
 		if !errors.Is(err, model.ErrSessionRequired) {
@@ -75,6 +92,7 @@ func (a Adventure) get(w http.ResponseWriter, r *http.Request) {
 	token := base64.RawURLEncoding.EncodeToString(random[:])
 	session, err := a.Store.Create(r.Context(), sha256.Sum256([]byte(token)))
 	if err == nil {
+		w.Header().Set("X-Adventure-Session-Created", "true")
 		http.SetCookie(w, &http.Cookie{
 			Name: sessionCookie, Value: token, Path: "/api/v1",
 			HttpOnly: true, Secure: secure(r), SameSite: http.SameSiteLaxMode,

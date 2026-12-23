@@ -13,9 +13,33 @@ import (
 	"testing"
 	"time"
 
+	"github.com/duos-space/hackathon/backend/internal/catalog"
+	"github.com/duos-space/hackathon/backend/internal/catalog/testdata"
 	"github.com/duos-space/hackathon/backend/internal/model"
 	"github.com/duos-space/hackathon/backend/internal/repository"
 )
+
+func bundledCatalog(t *testing.T) *catalog.Catalog {
+	t.Helper()
+	t.Chdir("../..") // Сервер запускается из backend.
+	versions, err := loadCatalog()
+	if err != nil || !versions.Ready() {
+		t.Fatalf("каталог сборки недоступен: %v", err)
+	}
+	return versions
+}
+
+func TestBundledCatalog(t *testing.T) {
+	versions := bundledCatalog(t)
+	demo, _ := testdata.Fixture(t)
+	version, err := versions.Version("demo-v1")
+	if err != nil || !reflect.DeepEqual(version.Dictionaries(), demo.Dictionaries) {
+		t.Fatal("справочники demo-v1 не соответствуют контракту формы")
+	}
+	if len(version.Offers()) < 3 {
+		t.Fatal("в сборке недостаточно предложений для демонстрации")
+	}
+}
 
 // Только на отдельной тестовой MySQL с примененной миграцией.
 // Все записи этого теста ограничены созданным им случайным ключом.
@@ -24,12 +48,17 @@ func TestMySQLSessions(t *testing.T) {
 		t.Skip("нужна изолированная MySQL с таблицей adventures")
 	}
 	db, offline := testDatabase(t)
-	versions := testVersions(t, "demo-v1")
+	versions := bundledCatalog(t)
 	demo, err := versions.Dictionaries("demo-v1")
 	if err != nil {
 		t.Fatal(err)
 	}
 	h := routes(db, versions)
+	ready := httptest.NewRecorder()
+	h.ServeHTTP(ready, httptest.NewRequest("GET", "/health", nil))
+	if ready.Code != http.StatusOK {
+		t.Fatalf("с каталогом сборки GET /health вернул %d", ready.Code)
+	}
 	request := func(cookie *http.Cookie, body string) *httptest.ResponseRecorder {
 		const url = "https://demo.test/api/v1/adventure"
 		r := httptest.NewRequest("GET", url, nil)
@@ -72,8 +101,8 @@ func TestMySQLSessions(t *testing.T) {
 	first := request(nil, "")
 	check(first, 200, "", 0)
 	cookies := first.Result().Cookies()
-	if len(cookies) != 1 {
-		t.Fatal("нет сессионной cookie")
+	if len(cookies) != 1 || first.Header().Get("X-Adventure-Session-Created") != "true" {
+		t.Fatal("нет сессионной cookie или признака создания сессии")
 	}
 	cookie := cookies[0]
 	key := sha256.Sum256([]byte(cookie.Value))
@@ -90,7 +119,7 @@ func TestMySQLSessions(t *testing.T) {
 	h = routes(db, versions)
 	again := request(cookie, "")
 	check(again, 200, "", 0)
-	if again.Header().Get("Set-Cookie") != "" || again.Body.String() != first.Body.String() {
+	if again.Header().Get("Set-Cookie") != "" || again.Header().Get("X-Adventure-Session-Created") != "" || again.Body.String() != first.Body.String() {
 		t.Fatal("повторное чтение изменило сессию")
 	}
 	const restart = `{"revision":0}`

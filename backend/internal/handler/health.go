@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"io"
+	"log"
 	"net/http"
 	"time"
 )
@@ -15,11 +16,18 @@ func Health(checkSchema func(context.Context) error, catalogReady func() bool) h
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 		defer cancel()
 
-		if checkSchema(ctx) != nil || catalogReady == nil || !catalogReady() {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			io.WriteString(w, `{"code":"unavailable","message":"Сервис временно недоступен"}`)
-			return
+		if err := checkSchema(ctx); err == nil {
+			switch {
+			case catalogReady == nil:
+				log.Print("Готовность: каталог не подключен")
+			case !catalogReady():
+				log.Print("Готовность: каталог не прошел проверку")
+			default:
+				io.WriteString(w, `{"status":"ok"}`)
+				return
+			}
 		}
-		io.WriteString(w, `{"status":"ok"}`)
+		w.WriteHeader(http.StatusServiceUnavailable)
+		io.WriteString(w, `{"code":"unavailable","message":"Сервис временно недоступен"}`)
 	}
 }

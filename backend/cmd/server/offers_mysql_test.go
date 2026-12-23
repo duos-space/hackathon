@@ -16,6 +16,51 @@ import (
 	"github.com/duos-space/hackathon/backend/internal/service"
 )
 
+func TestBundledOffers(t *testing.T) {
+	game := service.Adventure{Catalog: bundledCatalog(t)}
+	raw, err := os.ReadFile("../docs/api/fixtures/search.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var search model.Search
+	if err := json.Unmarshal(raw, &search); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		mood, city, firstPoint string
+		price                  int
+	}{
+		{"discovery", "Ярославль", "p1", 9000},
+		{"festive", "Тула", "t1", 6000},
+		{"calm", "Владимир", "v1", 12000},
+	} {
+		t.Run(tc.mood, func(t *testing.T) {
+			s := model.Session{CatalogVersion: "demo-v1", State: model.InitialState()}
+			query := search
+			query.Mood = tc.mood
+			offers, err := game.Search(s, query)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.State = offers
+			view, err := game.View(s)
+			if err != nil || len(view.Offers) != 3 || view.Offers[0].PriceRub != tc.price {
+				t.Fatalf("неверный порядок или цена конвертов: %v, %v", view.Offers, err)
+			}
+			revealed, err := game.Reveal(s, view.Offers[0].ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.State = revealed
+			view, err = game.View(s)
+			if err != nil || view.Route == nil || view.Route.Destination != tc.city ||
+				len(view.Route.Points) != 5 || view.Route.Points[0].PointID != tc.firstPoint {
+				t.Fatalf("ожидался маршрут в %s из пяти точек, получено %v, %v", tc.city, view.Route, err)
+			}
+		})
+	}
+}
+
 func TestMySQLOffers(t *testing.T) {
 	if os.Getenv("TEST_MYSQL_SCHEMA") != "ready" {
 		t.Skip("нужна изолированная MySQL с таблицей adventures")
