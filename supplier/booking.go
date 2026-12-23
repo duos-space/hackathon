@@ -50,7 +50,13 @@ func (c Command) valid() bool {
 		}
 		return adult
 	}
-	if !validID.MatchString(c.BookingID) || !validID.MatchString(c.ServiceID) || c.Version != 0 || c.Hotel || c.Passengers != nil {
+	if !validID.MatchString(c.BookingID) || !validID.MatchString(c.ServiceID) || c.Hotel || c.Passengers != nil {
+		return false
+	}
+	if c.Action == "cancelPaid" {
+		return c.Version != 0 && c.SegmentID == ""
+	}
+	if c.Version != 0 {
 		return false
 	}
 	switch c.Action {
@@ -77,20 +83,21 @@ type Booking struct {
 }
 
 type Service struct {
-	ID         string      `json:"serviceId"`
-	Price      int         `json:"baseKopecks"`
-	Status     string      `json:"status"`
-	Passenger  string      `json:"passengerId,omitempty"`
-	Carrier    string      `json:"carrier,omitempty"`
-	Segments   []Segment   `json:"segments,omitempty"`
-	Property   string      `json:"property,omitempty"`
-	Guests     []string    `json:"guestIds,omitempty"`
-	Nights     []Night     `json:"nights,omitempty"`
-	Access     string      `json:"access"`
-	RequiredAt *time.Time  `json:"requiredAt,omitempty"`
-	Number     string      `json:"number,omitempty"`
-	Documents  []Document  `json:"documents,omitempty"`
-	Reminders  []time.Time `json:"reminders,omitempty"`
+	ID               string      `json:"serviceId"`
+	Price            int         `json:"baseKopecks"`
+	Status           string      `json:"status"`
+	Passenger        string      `json:"passengerId,omitempty"`
+	Carrier          string      `json:"carrier,omitempty"`
+	Segments         []Segment   `json:"segments,omitempty"`
+	Property         string      `json:"property,omitempty"`
+	Guests           []string    `json:"guestIds,omitempty"`
+	Nights           []Night     `json:"nights,omitempty"`
+	Access           string      `json:"access"`
+	RequiredAt       *time.Time  `json:"requiredAt,omitempty"`
+	Number           string      `json:"number,omitempty"`
+	Documents        []Document  `json:"documents,omitempty"`
+	PaidCancellation bool        `json:"paidCancellation,omitempty"`
+	Reminders        []time.Time `json:"reminders,omitempty"`
 }
 
 type Segment struct {
@@ -141,7 +148,7 @@ func (b Booking) checkFirstIssue(version uint64) error {
 		return errChanged
 	}
 	for _, s := range b.Services {
-		if s.Status != "reserved" {
+		if s.Status != "reserved" && !(s.Status == "cancelled" && s.PaidCancellation) {
 			return errState
 		}
 	}
@@ -178,7 +185,14 @@ func (b *Booking) apply(c Command, now time.Time, version uint64) error {
 			continue
 		}
 		switch c.Action {
-		case "cancel":
+		case "cancel", "cancelPaid":
+			if c.Action == "cancelPaid" && c.Version != b.Version {
+				return errChanged
+			}
+			// Повтор не превращает потерю резерва до оплаты в отмену после нее.
+			if s.Status == "cancelled" {
+				return nil
+			}
 			if s.Status == "used" || s.Status == "expired" {
 				return errState
 			}
@@ -187,6 +201,7 @@ func (b *Booking) apply(c Command, now time.Time, version uint64) error {
 					return errState
 				}
 			}
+			s.PaidCancellation = c.Action == "cancelPaid"
 			s.status("cancelled")
 			s.Documents = nil
 		case "remind":

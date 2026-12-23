@@ -8,8 +8,9 @@ import (
 )
 
 type Event struct {
-	Status string    `json:"status"`
-	Time   time.Time `json:"occurredAt"`
+	ServiceID string    `json:"serviceId,omitempty"`
+	Status    string    `json:"status"`
+	Time      time.Time `json:"occurredAt"`
 }
 
 type Quote struct {
@@ -32,6 +33,9 @@ type ServiceState struct {
 func (s Snapshot) View(tripID, status string, history []Event, state ServiceState) map[string]any {
 	t := s.Trip
 	quote := Quote{Quote: t.Quote, Changes: s.Changes}
+	if quote.Changes == nil {
+		quote.Changes = []string{}
+	}
 	reservation := object{"status": state.Reservation}
 	if state.Reservation == "held" {
 		if time.Now().Before(state.Deadline) {

@@ -12,6 +12,7 @@ import (
 
 	"github.com/duos-space/hackathon/backend/internal/checkout"
 	"github.com/duos-space/hackathon/backend/internal/model"
+	"github.com/duos-space/hackathon/backend/internal/payments"
 	"github.com/duos-space/hackathon/backend/internal/repository"
 	"github.com/duos-space/hackathon/backend/internal/service"
 )
@@ -20,7 +21,8 @@ const accountCookie = "account_session"
 
 type Accounts struct {
 	Supplier checkout.Supplier
-	Payment  repository.PaymentIntent
+	Provider payments.Provider
+	Wake     chan<- struct{}
 	Game     service.Adventure
 	Store    repository.Accounts
 	Events   *AccessEvents
@@ -34,27 +36,36 @@ func (a Accounts) Register(root *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/session/activity", a.session)
 	mux.HandleFunc("DELETE /api/v1/session", a.session)
 	a.registerManagers(mux)
+	mux.HandleFunc("GET /api/v1/staff/cases", a.cases)
+	mux.HandleFunc("POST /api/v1/staff/cases/{caseId}/actions", a.cases)
 	a.registerProfile(mux)
 	mux.HandleFunc("POST /api/v1/trips/{tripId}/orders", a.order)
 	mux.HandleFunc("GET /api/v1/orders/{orderId}", a.order)
 	mux.HandleFunc("GET /api/v1/orders/{orderId}/documents/{documentId}/versions/{version}", a.document)
-	mux.HandleFunc("GET /api/v1/staff/cases", a.boardingCases)
 	mux.HandleFunc("POST /api/v1/orders/{orderId}/refresh", a.order)
+	mux.HandleFunc("POST /api/v1/orders/{orderId}/cancellations", a.order)
 	mux.HandleFunc("POST /api/v1/orders/{orderId}/payments", a.order)
 	root.HandleFunc("GET /api/v1/staff/access-events", a.accessEvents)
+	if a.Provider != nil {
+		root.HandleFunc("POST /api/v1/payments/notifications", a.paymentNotification)
+	}
 	serve := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if r.Method != "GET" && r.Method != "HEAD" && !sameOrigin(r) {
 			accountError(w, model.ErrForbidden)
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		timeout := 5 * time.Second
+		if strings.HasPrefix(r.URL.Path, "/api/v1/staff/cases/") {
+			timeout = 8 * time.Second
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), timeout)
 		defer cancel()
 		mux.ServeHTTP(w, r.WithContext(ctx))
 	})
 	for _, path := range []string{
-		"/api/v1/staff/trips", "/api/v1/staff/cases", "/api/v1/orders/", "/api/v1/checkout", "/api/v1/travellers", "/api/v1/travellers/", "/api/v1/trips", "/api/v1/trips/",
-		"/api/v1/accounts", "/api/v1/session", "/api/v1/session/activity", "/api/v1/staff/managers", "/api/v1/staff/managers/",
+		"/api/v1/staff/trips", "/api/v1/orders/", "/api/v1/checkout", "/api/v1/travellers", "/api/v1/travellers/", "/api/v1/trips", "/api/v1/trips/",
+		"/api/v1/accounts", "/api/v1/session", "/api/v1/session/activity", "/api/v1/staff/managers", "/api/v1/staff/managers/", "/api/v1/staff/cases", "/api/v1/staff/cases/",
 	} {
 		root.Handle(path, serve)
 	}
@@ -147,7 +158,8 @@ func (a Accounts) session(w http.ResponseWriter, r *http.Request) {
 	case "POST":
 		s, err = a.Store.Activity(r.Context(), token)
 	default:
-		s, err = a.Store.Session(r.Context(), token)
+		guest, _ := sessionKey(r)
+		s, err = a.Store.SessionForGame(r.Context(), token, guest)
 	}
 	if err != nil {
 		accountError(w, err)

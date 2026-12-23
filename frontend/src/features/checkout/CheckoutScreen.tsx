@@ -76,6 +76,11 @@ export function CheckoutScreen({ page, generation, envelopeNumber, blocked, onSt
       const next = await operation(controller.signal)
       if (!next || controller.signal.aborted) return
       if (next.owner && expiresAt(next.owner) <= Date.now()) throw new CheckoutError(401, 'Время входа истекло.')
+      // После resume клиент игры должен прочитать новую ревизию до следующей команды.
+      if (next.bound && next.bound.adventure.revision !== selection.revision) {
+        onReload()
+        return
+      }
       replace(next, restoreDraft)
     } catch (error) {
       if (controller.signal.aborted) return
@@ -219,7 +224,7 @@ export function CheckoutScreen({ page, generation, envelopeNumber, blocked, onSt
           {busy ? 'Проверяем данные…' : editing ? 'Сбросить правки и обновить заказ' : 'Обновить заказ'}
         </Button>
       </header>
-      <p>Демонстрационная поездка. Цены, расписание, оплата и документы тестовые.</p>
+      <p>Демонстрационная поездка. Цены, оплата и документы тестовые. Расписание, время посадки и отправления условные.</p>
       {message && <div ref={notice} tabIndex={-1} role="alert" className="order-note">{message}</div>}
       {state && route && (
         <fieldset className="checkout-grid" disabled={disabled} data-order={order?.status}>
