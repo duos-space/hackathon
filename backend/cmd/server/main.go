@@ -14,8 +14,10 @@ import (
 
 	"github.com/duos-space/hackathon/backend/internal/catalog"
 	"github.com/duos-space/hackathon/backend/internal/config"
+	"github.com/duos-space/hackathon/backend/internal/gateway"
 	"github.com/duos-space/hackathon/backend/internal/handler"
 	"github.com/duos-space/hackathon/backend/internal/inventory"
+	"github.com/duos-space/hackathon/backend/internal/notification"
 	"github.com/duos-space/hackathon/backend/internal/repository"
 	"github.com/duos-space/hackathon/backend/internal/service"
 	"github.com/go-sql-driver/mysql"
@@ -37,6 +39,17 @@ func run() error {
 		return err
 	}
 	defer db.Close()
+	if len(os.Args) == 2 && os.Args[1] == "create-supervisor" {
+		if err := createSupervisor(context.Background(), db, os.Stdin); err != nil {
+			return errors.New("не удалось создать супервайзера, проверьте входной JSON, уникальность логина и миграции")
+		}
+		return nil
+	}
+
+	provider, err := notification.TestTwilio(os.Getenv("TWILIO_TEST_ACCOUNT_SID"), os.Getenv("TWILIO_TEST_AUTH_TOKEN"))
+	if err != nil {
+		log.Print("Тестовая телефония отключена: проверьте настройки")
+	}
 
 	source, err := inventory.NewSource(os.Getenv("SUPPLIER_URL"), os.Getenv("SUPPLIER_TOKEN"))
 	if err != nil {
@@ -46,7 +59,11 @@ func run() error {
 	if err != nil {
 		log.Printf("Каталог недоступен: %v", err)
 	}
-	h := routesWithInventory(db, routesCatalog, source)
+	limits, err := config.LoadLimits()
+	if err != nil {
+		return err
+	}
+	h := routesWithLimits(db, routesCatalog, source, limits)
 	dist, err := os.OpenRoot("../frontend/dist")
 	if err == nil {
 		defer dist.Close()
@@ -56,12 +73,25 @@ func run() error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	key := os.Getenv("TRIP_GATEWAY_KEY")
+	if key != "" && len(key) < 32 {
+		return errors.New("TRIP_GATEWAY_KEY должен содержать не менее 32 байт")
+	}
+	h = withTripEvents(ctx, h, db, routesCatalog, key)
 	listener, err := net.Listen("tcp", ":"+cfg.Port)
 	if err != nil {
 		return err
 	}
 	log.Printf("HTTP-сервер слушает порт %s", cfg.Port)
-	return serve(ctx, listener, h)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		notification.Worker{DB: db, Provider: provider}.Run(ctx)
+	}()
+	err = serve(ctx, listener, h)
+	stop()
+	<-done
+	return err
 }
 
 func loadCatalog() (*catalog.Catalog, error) {
@@ -90,6 +120,10 @@ func routes(db *sql.DB, versions *catalog.Catalog) http.Handler {
 }
 
 func routesWithInventory(db *sql.DB, versions *catalog.Catalog, source inventory.Source) http.Handler {
+	return routesWithLimits(db, versions, source, config.DefaultLimits())
+}
+
+func routesWithLimits(db *sql.DB, versions *catalog.Catalog, source inventory.Source, limits config.SessionLimits) http.Handler {
 	if versions == nil {
 		versions = &catalog.Catalog{}
 	}
@@ -103,13 +137,29 @@ func routesWithInventory(db *sql.DB, versions *catalog.Catalog, source inventory
 	}
 	mux.Handle("GET /health", handler.Health(checkSchema, versions.Ready))
 	game := service.Adventure{Catalog: versions, Inventory: source}
-	adventure := handler.Adventure{
-		Store: repository.Sessions{
-			DB: db, CatalogVersion: versions.CurrentVersion(), ValidState: game.ValidState,
-		},
-		Game: game,
-	}
+	sessions := repository.Sessions{DB: db, CatalogVersion: versions.CurrentVersion(), ValidState: game.ValidState}
+	accounts := handler.Accounts{Game: game, Store: repository.Accounts{DB: db, Limits: limits, Games: sessions}, Events: &handler.AccessEvents{}}
+	accounts.Register(mux)
+	adventure := handler.Adventure{Store: sessions, Game: game}
 	mux.Handle("/api/v1/", adventure.Handler())
+	return mux
+}
+
+func withTripEvents(ctx context.Context, app http.Handler, db *sql.DB, versions *catalog.Catalog, key string) http.Handler {
+	if versions == nil {
+		versions = &catalog.Catalog{}
+	}
+	mux := http.NewServeMux()
+	mux.Handle("/", app)
+	positions := handler.Positions{Store: repository.Positions{DB: db}, Game: service.Adventure{Catalog: versions}}
+	mux.HandleFunc("GET /api/v1/trips/{tripId}/position", positions.Snapshot)
+	if key == "" {
+		mux.HandleFunc("GET /api/v1/trip-events", positions.Socket)
+	} else {
+		stream := handler.TripGateway{Positions: positions, Connections: repository.Connections{DB: db}, Client: gateway.New(), Secret: key}
+		mux.Handle("POST /api/internal/trip-events", stream)
+		go stream.Run(ctx)
+	}
 	return mux
 }
 

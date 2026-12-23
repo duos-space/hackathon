@@ -8,6 +8,8 @@ const generationHeader = 'X-Adventure-Generation'
 type Pending = 'read' | Command['action'] | null
 type Snapshot = {
   adventure?: Adventure
+  generation?: string
+  envelopeNumber?: number
   tracking?: Tracking
   positionTime?: string
   pending: Pending
@@ -85,7 +87,6 @@ function failureMessage(action?: Command['action']) {
 export function createAdventureClient() {
   let state: Snapshot = { pending: null, warning: '', sessionVersion: 0, tripVersion: 0, readVersion: 0, paused: true }
   let active: AbortController | undefined
-  let generation: string | undefined
   let stream: ReturnType<typeof openEvents> | undefined
   let owner: OwnerAccess | undefined
   let expiry: number | undefined
@@ -117,7 +118,7 @@ export function createAdventureClient() {
     setOwner()
     active?.abort()
     active = undefined
-    publish({ adventure: undefined, tracking: undefined, positionTime: undefined, pending: null,
+    publish({ adventure: undefined, generation: undefined, envelopeNumber: undefined, tracking: undefined, positionTime: undefined, pending: null,
       sessionVersion: state.sessionVersion + 1, warning: 'Доступ к поездке завершен. Проверьте сессию.' })
   }
 
@@ -153,10 +154,15 @@ export function createAdventureClient() {
 
   async function request(command?: Command): Promise<Errors | undefined> {
     const previous = state.adventure
+    const generation = state.generation
     const controller = new AbortController()
     active = controller
     const action = command?.action
-    publish({ pending: action ?? 'read' })
+    // Номер относится только к этому выбору. После GET маршрут показывается сразу.
+    const envelopeNumber = command?.action === 'reveal' && previous
+      ? previous.offers.findIndex(offer => offer.offerId === command.data.offerId) + 1
+      : undefined
+    publish({ pending: action ?? 'read', envelopeNumber })
     const timeout = window.setTimeout(() => {
       if (active !== controller) return
       active = undefined
@@ -182,7 +188,7 @@ export function createAdventureClient() {
       if (active !== controller) return
       if (response.status === 401 || response.status === 403) {
         if (owner) return revoke()
-        publish({ adventure: undefined, warning: command
+        publish({ adventure: undefined, generation: undefined, envelopeNumber: undefined, warning: command
           ? 'Не удалось подтвердить сессию. Обновите данные.'
           : 'Не удалось восстановить сессию. Проверьте cookie сайта.' })
         return
@@ -212,7 +218,7 @@ export function createAdventureClient() {
       if (replaced && previous) {
         // Другая вкладка могла заменить cookie, пока текущая показывала прежнюю поездку.
         setOwner()
-        publish({ adventure: undefined, tracking: undefined, positionTime: undefined,
+        publish({ adventure: undefined, generation: undefined, envelopeNumber: undefined, tracking: undefined, positionTime: undefined,
           warning: '', sessionVersion: state.sessionVersion + 1 })
       }
       if (!validGeneration) throw new Error()
@@ -237,8 +243,22 @@ export function createAdventureClient() {
         setOwner()
       } else if (!command || action === 'start') {
         if (!navigator.onLine) throw new Error()
-        const access = await readOwner(controller.signal, owner)
+        const access = await readOwner(controller.signal, owner, command ? undefined : async () => {
+          // Между чтением игры и 401 у владельца могла истечь сессия.
+          // В этом случае Go при повторном GET создает новую гостевую игру.
+          const check = await readAdventure(controller.signal)
+          if (check.status !== 200 || check.headers.get(generationHeader) !== nextGeneration ||
+              check.headers.get('X-Adventure-Session-Created') === 'true') throw new AccessLost()
+          const guest = parseAdventure(await check.json())
+          if (guest.stage !== next.stage || guest.revision !== next.revision) throw new AccessLost()
+        })
         if (active !== controller) return
+        if (command?.action === 'start') {
+          if (!access || access.accountId !== command.accountId ||
+              (access.tripId !== undefined && access.tripId !== command.tripId)) throw new AccessLost()
+          // В GET /session может не быть tripId. Берем его из подтвержденного заказа.
+          access.tripId = command.tripId
+        }
         setOwner(access)
       }
       if (owner && owner.expires <= Date.now()) return revoke()
@@ -256,11 +276,10 @@ export function createAdventureClient() {
       } else if (action === 'advance') {
         positionTime = new Date().toISOString()
       }
-      generation = nextGeneration
       const restarted = !command && !replaced && previous?.stage === 'travelling' &&
         next.stage === 'travelling' && !continuesTrip(previous, next)
       publish({
-        adventure: next, tracking, positionTime, warning: '',
+        adventure: next, generation: nextGeneration, tracking, positionTime, warning: '',
         readVersion: state.readVersion + (command ? 0 : 1),
         tripVersion: restarted ? state.tripVersion + 1 : state.tripVersion,
       })

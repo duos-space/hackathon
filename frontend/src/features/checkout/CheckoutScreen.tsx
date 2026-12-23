@@ -1,0 +1,276 @@
+import { useEffect, useEffectEvent, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
+import { ArrowRight, BedDouble, RefreshCw } from 'lucide-react'
+import {
+  agree, changeOrder, CheckoutError, download, pay, readCheckout,
+  type CheckoutState, type Selection,
+} from '@/api/checkout'
+import type { Journey } from '@/api/adventure'
+import { RoutePreview } from '@/features/envelopes/RoutePreview'
+import { Button } from '@/components/ui/button'
+import { Passengers, type PassengerChoice } from './Passengers'
+import { Services } from './Services'
+import { Summary } from './Summary'
+import { canPay, date, paymentUrl, price } from './rules'
+import './checkout.css'
+
+type Props = {
+  page: Extract<Journey, { stage: 'revealed' }>
+  generation: string
+  envelopeNumber?: number
+  blocked: boolean
+  onStart: (accountId: string, tripId: string) => void
+  onRestart: () => void
+  onReload: () => void
+}
+
+type Operation = (signal: AbortSignal) => Promise<CheckoutState | void>
+
+function expiresAt(owner: NonNullable<CheckoutState['owner']>) {
+  return Math.min(Date.parse(owner.idleExpiresAt), Date.parse(owner.expiresAt))
+}
+
+function sameDraftContext(before: CheckoutState | undefined, after: CheckoutState) {
+  return !!before?.owner && !!before.order && !!after.options &&
+    before.owner.accountId === after.owner?.accountId &&
+    before.order.tripId === after.order?.tripId && before.order.orderId === after.order.orderId &&
+    before.order.quote.version === after.order.quote.version &&
+    before.route.adults === after.route.adults && before.route.children === after.route.children &&
+    JSON.stringify(before.options) === JSON.stringify(after.options)
+}
+
+export function CheckoutScreen({ page, generation, envelopeNumber, blocked, onStart, onRestart, onReload }: Props) {
+  const selection: Selection = { generation, revision: page.revision, destination: page.route.destination }
+  const [opening, setOpening] = useState(envelopeNumber)
+  const [state, setState] = useState<CheckoutState>()
+  const [busy, setBusy] = useState(false)
+  const [stale, setStale] = useState(false)
+  const [draft, setDraft] = useState<PassengerChoice[]>()
+  const editing = !!draft
+  const [suspended, setSuspended] = useState(false)
+  const [message, setMessage] = useState('')
+  const [snapshot, setSnapshot] = useState(0)
+  const summary = useRef<HTMLDivElement>(null)
+  const active = useRef<AbortController | null>(null)
+  const notice = useRef<HTMLDivElement>(null)
+  const order = state?.order
+
+  function replace(next: CheckoutState, restoreDraft = false) {
+    setState(next)
+    setDraft(restoreDraft && draft && sameDraftContext(state, next) ? draft : undefined)
+    setSuspended(false)
+    setStale(false)
+    setSnapshot(n => n + 1)
+  }
+
+  async function run(operation: Operation, restoreDraft = false) {
+    if (active.current || blocked || !navigator.onLine) return
+    const controller = new AbortController()
+    active.current = controller
+    setBusy(true)
+    setMessage('')
+    try {
+      const next = await operation(controller.signal)
+      if (!next || controller.signal.aborted) return
+      if (next.owner && expiresAt(next.owner) <= Date.now()) throw new CheckoutError(401, 'Время входа истекло.')
+      replace(next, restoreDraft)
+    } catch (error) {
+      if (controller.signal.aborted) return
+      if (error instanceof CheckoutError && error.status === 422) {
+        setMessage(error.message)
+      } else if (error instanceof CheckoutError && [401, 403].includes(error.status)) {
+        setState(undefined)
+        setDraft(undefined)
+        setStale(error.status === 401)
+        setMessage('Доступ к поездке закрыт. Проверьте вход и обновите данные.')
+      } else if (error instanceof CheckoutError && error.status === 409) {
+        setState(undefined)
+        setDraft(undefined)
+        setMessage(error.message + ' Проверьте актуальные условия.')
+        setStale(true)
+      } else {
+        setStale(true)
+        setMessage('Не удалось подтвердить результат. Обновите заказ, чтобы проверить его состояние.')
+      }
+    } finally {
+      if (active.current === controller) {
+        active.current = null
+        setBusy(false)
+      }
+    }
+  }
+
+  function refresh() {
+    if (stale) return onReload()
+    void run(signal => readCheckout(selection, signal, state))
+  }
+  const restore = useEffectEvent(() => {
+    if (!editing || stale) refresh()
+  })
+
+  const cacheTransition = useEffectEvent((event: PageTransitionEvent) => {
+    if (!event.persisted) return
+    active.current?.abort()
+    active.current = null
+    const returning = event.type === 'pageshow'
+    // Убираем личные данные из DOM до заморозки страницы и до первого кадра после возврата.
+    flushSync(() => {
+      setOpening(undefined)
+      setSuspended(true)
+      setBusy(false)
+      setMessage('')
+      if (returning) {
+        setState(undefined)
+        setDraft(undefined)
+      }
+    })
+    if (!returning) return
+    if (!navigator.onLine) {
+      setStale(true)
+      setMessage('Нет связи. Обновим заказ при подключении.')
+    } else if (stale || blocked) {
+      onReload()
+    } else {
+      void run(signal => readCheckout(selection, signal, state), true)
+    }
+  })
+
+  useEffect(() => {
+    function offline() {
+      active.current?.abort()
+      active.current = null
+      setBusy(false)
+      setStale(true)
+      setMessage('Нет связи. Обновим заказ при подключении.')
+    }
+    function online() { restore() }
+    function transition(event: PageTransitionEvent) { cacheTransition(event) }
+    let mounted = true
+    queueMicrotask(() => {
+      if (!mounted) return
+      if (navigator.onLine) restore()
+      else offline()
+    })
+    window.addEventListener('offline', offline)
+    window.addEventListener('online', online)
+    window.addEventListener('pagehide', transition)
+    window.addEventListener('pageshow', transition)
+    return () => {
+      mounted = false
+      active.current?.abort()
+      active.current = null
+      window.removeEventListener('offline', offline)
+      window.removeEventListener('online', online)
+      window.removeEventListener('pagehide', transition)
+      window.removeEventListener('pageshow', transition)
+    }
+  }, [])
+
+  useEffect(() => {
+    // При первом чтении заказа фокус остается на подтвержденном городе.
+    if (message && (snapshot > 0 || suspended)) notice.current?.focus()
+  }, [message, snapshot, suspended])
+
+  useEffect(() => {
+    if (order && snapshot > 1) summary.current?.focus()
+  }, [order, snapshot])
+
+  const owner = state?.owner
+  useEffect(() => {
+    if (!owner) return
+    const expires = expiresAt(owner)
+    const timeout = window.setTimeout(() => {
+      active.current?.abort()
+      active.current = null
+      setBusy(false)
+      setState(undefined)
+      setDraft(undefined)
+      setMessage('Время входа истекло. Войдите снова и обновите данные.')
+    }, Math.max(0, expires - Date.now()))
+    return () => window.clearTimeout(timeout)
+  }, [owner])
+
+  async function payment(signal: AbortSignal) {
+    if (editing || !order || !state || !canPay(order, state.route, Date.now())) throw new Error()
+    const result = await pay(order, signal)
+    signal.throwIfAborted()
+    const url = paymentUrl(order, result)
+    if (url && canPay(order, state.route, Date.now())) {
+      setStale(true)
+      window.location.assign(url)
+      return
+    }
+    return readCheckout(selection, signal, state)
+  }
+
+  const disabled = busy || blocked || stale
+  const route = !suspended && state?.route
+  return (
+    <div className="checkout">
+      {!suspended && <RoutePreview route={page.route} envelopeNumber={opening} />}
+      <header>
+        <h2>Оформление поездки</h2>
+        <Button variant="outline" size="sm" disabled={busy || blocked}
+          onClick={refresh}>
+          <RefreshCw size={17} aria-hidden />
+          {busy ? 'Проверяем данные…' : editing ? 'Сбросить правки и обновить заказ' : 'Обновить заказ'}
+        </Button>
+      </header>
+      <p>Демонстрационная поездка. Цены, расписание, оплата и документы тестовые.</p>
+      {message && <div ref={notice} tabIndex={-1} role="alert" className="order-note">{message}</div>}
+      {state && route && (
+        <fieldset className="checkout-grid" disabled={disabled} data-order={order?.status}>
+          <div>
+            <section className="order-panel">
+              <h2>Маршрут и проживание</h2>
+              <p>Взрослых {route.adults} · детей {route.children} · время местное</p>
+              {route.legs.map((leg, i) => (
+                <article key={i}>
+                  <h3>{leg.from} <ArrowRight size={18} aria-hidden /> {leg.to}</h3>
+                  <p>№ {leg.number} · отправление {date(leg.departure)}</p>
+                  <p>Прибытие {date(leg.arrival)}</p>
+                </article>
+              ))}
+              <article>
+                <h3><BedDouble aria-hidden /> {route.hotel}</h3>
+                <p>Заезд {date(route.checkIn)} · выезд {date(route.checkOut)}</p>
+              </article>
+              <strong>При выборе {price(route.totalKopecks)} за группу</strong>
+              <p>{route.cancellationTerms}</p>
+              {route.earlyDisclosure && <p className="order-note">Оригинал может понадобиться до посадки и раскрыть направление.</p>}
+            </section>
+            {order && <Services key={snapshot} order={order}
+              onCancel={serviceIds => void run(signal => changeOrder(state, 'cancellations', { serviceIds }, signal))}
+              onDownload={doc => void run(signal => download(order, doc, signal))} />}
+          </div>
+          <div ref={summary} tabIndex={-1}>
+            {order ? <>
+              <Summary key={[snapshot, editing].join(':')} order={order} route={route} onPay={() => void run(payment)}
+                onStart={() => { if (owner) onStart(owner.accountId, order.tripId) }}
+                onDiscard={editing ? () => { setMessage(''); replace(state) } : undefined} />
+              {state.options && <Passengers route={route} options={state.options} draft={draft} onEdit={setDraft}
+                onRefresh={consents => void run(signal => changeOrder(state, 'refresh', { consents }, signal))} />}
+            </> : <section className="order-panel">
+              <h2>Оформление в Туту</h2>
+              {owner ? <>
+                <p>Покупатель · {owner.displayName}</p>
+                <Button onClick={() => void run(signal => agree(state, selection, 'checkout', signal))}>
+                  Согласовать маршрут
+                </Button>
+                <Button size="sm" variant="outline" onClick={() => void run(signal => agree(state, selection, 'prepaid', signal))}>
+                  Открыть оплаченный демозаказ
+                </Button>
+              </> : <p>Войдите в аккаунт для оформления и обновите заказ. Маршрут уже выбран.</p>}
+            </section>}
+            <div className="order-panel order-actions">
+              <Button size="sm" variant="outline" onClick={onRestart}>
+                {order?.payment ? 'Начать новую игру' : 'Вернуться к подбору'}
+              </Button>
+              {order && <p>Новая игра не отменяет заказ.</p>}
+            </div>
+          </div>
+        </fieldset>
+      )}
+    </div>
+  )
+}

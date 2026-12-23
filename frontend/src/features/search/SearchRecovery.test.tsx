@@ -2,20 +2,28 @@ import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 import { App } from '@/App'
-import { empty, form, generation, guestApi, journey, newSessionResponse, readResponse } from '@/test/adventure'
+import { empty, form, generation, journey, newSessionResponse, readResponse } from '@/test/adventure'
 import single from '../../../../docs/api/fixtures/offers-1.json'
 import offers from '../../../../docs/api/fixtures/offers-3.json'
 import search from '../../../../docs/api/fixtures/search.json'
+import itinerary from '../../../../docs/api/fixtures/mvp/itinerary.json'
 
 afterEach(() => window.history.replaceState(null, '', '/'))
 
 async function editOffers(status: number, restored: Response, budget?: string) {
   const user = userEvent.setup()
+  const confirmed = restored.clone()
   const request = vi.fn<typeof fetch>()
     .mockResolvedValueOnce(readResponse(empty))
     .mockResolvedValueOnce(new Response(null, { status }))
     .mockResolvedValueOnce(restored)
-  vi.stubGlobal('fetch', guestApi(request))
+    .mockImplementation(async url => {
+      if (url === '/api/v1/adventure/itinerary?revision=2') return Response.json(itinerary)
+      if (url === '/api/v1/session') return Response.json({ code: 'login_required' }, { status: 401 })
+      if (url === '/api/v1/adventure') return confirmed
+      throw new Error('Неожиданный запрос ' + url)
+    })
+  vi.stubGlobal('fetch', request)
   window.history.replaceState(null, '', '/?search')
   render(<App />)
   await user.click(await screen.findByRole('button', { name: 'Изменить условия' }))
@@ -102,7 +110,7 @@ it.each([empty, { ...form, revision: 1 }])('не принимает неверн
 })
 
 it.each([
-  [journey('revealed'), 'Направление открыто'],
+  [journey('revealed'), 'Ярославль'],
   [journey('travelling', 3), 'Поездка идет'],
   [journey('finished', 5), 'Поездка завершена'],
 ] as const)('после 409 переходит на этап из другой вкладки без повтора поиска, случай %#', async (next, title) => {
@@ -112,7 +120,13 @@ it.each([
   expect(screen.queryByRole('alert')).toBeNull()
   expect(screen.queryByRole('button', { name: 'Обновить данные' })).toBeNull()
   expect(screen.queryByRole('button', { name: 'Найти направления' })).toBeNull()
-  expect(request.mock.calls.map(([, options]) => options?.method ?? 'GET')).toEqual(['GET', 'PUT', 'GET'])
+  if (next.stage === 'revealed') {
+    expect(await screen.findByText(/Войдите в аккаунт/)).toBeVisible()
+    expect(request.mock.calls.slice(3).map(([url]) => url)).toEqual(['/api/v1/adventure/itinerary?revision=2', '/api/v1/session'])
+  } else {
+    expect(request.mock.calls.slice(3).map(([url]) => url)).toEqual(['/api/v1/session', '/api/v1/adventure'])
+  }
+  expect(request.mock.calls.map(([, options]) => options?.method ?? 'GET')).toEqual(['GET', 'PUT', 'GET', 'GET', 'GET'])
 })
 
 it('после 409 заменяет черновик выдачей другой сессии с такой же ревизией', async () => {

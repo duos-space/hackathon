@@ -47,7 +47,8 @@ export type Command =
   | { action: 'search'; data: Search }
   | { action: 'reveal'; data: { offerId: string } }
   | { action: 'answer'; data: { pointId: string; answerIds: string[] } }
-  | { action: 'start' | 'advance' | 'finish' | 'restart' }
+  | { action: 'start'; accountId: string; tripId: string }
+  | { action: 'advance' | 'finish' | 'restart' }
 
 export const resultStage = {
   search: 'offers', reveal: 'revealed', start: 'travelling', advance: 'travelling',

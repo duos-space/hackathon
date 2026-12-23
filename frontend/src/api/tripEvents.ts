@@ -33,10 +33,14 @@ function validMap(map: Geometry, game: Travelling) {
     map.points.every((p, i) => coordinate(p) && p.pointId === game.route.points[i]?.pointId)
 }
 
-async function get(path: string, signal: AbortSignal, allowGuest = false) {
+async function get(path: string, signal: AbortSignal, confirmGuest?: () => Promise<void>) {
   const response = await fetch('/api/v1/' + path, { signal, cache: 'no-store', credentials: 'same-origin' })
   // Игровой сервер без API аккаунтов возвращает 404 на /session.
-  if (allowGuest && response.status === 404) return
+  if (confirmGuest && response.status === 404) return
+  if (confirmGuest && response.status === 401 && (await response.json().catch(() => null))?.code === 'login_required') {
+    await confirmGuest()
+    return
+  }
   if ([401, 403, 404].includes(response.status)) throw new AccessLost()
   if (response.status !== 200) throw new Error()
   return response.json()
@@ -63,8 +67,8 @@ async function currentTrip(destination: string, signal: AbortSignal) {
   }
 }
 
-export async function readOwner(signal: AbortSignal, previous?: OwnerAccess): Promise<OwnerAccess | undefined> {
-  const session = await get('session', signal, !previous)
+export async function readOwner(signal: AbortSignal, previous?: OwnerAccess, confirmGuest?: () => Promise<void>): Promise<OwnerAccess | undefined> {
+  const session = await get('session', signal, previous ? undefined : confirmGuest)
   if (session === undefined) return
   const { accountId, offlineBinding, expiresAt, idleExpiresAt } = session
   const expires = Math.min(time(expiresAt), time(idleExpiresAt))

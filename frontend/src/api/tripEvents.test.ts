@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { createAdventureClient } from './client'
-import { journey, readResponse } from '@/test/adventure'
+import { journey, newSessionResponse, readResponse } from '@/test/adventure'
 import trip from '../../../docs/api/fixtures/mvp/trip.json'
 import event from '../../../docs/api/fixtures/mvp/position.json'
 import session from '../../../docs/api/fixtures/mvp/session.json'
@@ -127,6 +127,18 @@ it('после обрыва сохраняет время и позицию, с�
   await vi.advanceTimersByTimeAsync(60000)
   expect(state().adventure).toBeUndefined()
   expect(Socket.all).toHaveLength(2)
+})
+
+it('не раскрывает личную карту как гостевую при истечении сессии между двумя чтениями', async () => {
+  const { client, state } = setup(2)
+  vi.mocked(fetch).mockResolvedValueOnce(readResponse(journey('travelling', 2)))
+    .mockResolvedValueOnce(Response.json({ code: 'login_required' }, { status: 401 }))
+    .mockResolvedValueOnce(newSessionResponse())
+  await client.load()
+  expect(fetch).toHaveBeenCalledTimes(3)
+  expect(state().adventure).toBeUndefined()
+  expect(state().generation).toBeUndefined()
+  expect(Socket.all).toHaveLength(0)
 })
 
 it.each(['binding', 'account', '401', '403', '404', 'expiry'])('закрывает прежнюю поездку после потери доступа (%s)', async reason => {
