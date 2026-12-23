@@ -329,15 +329,19 @@ func (a Accounts) applyManagerChange(ctx context.Context, tx *sql.Tx, c ManagerC
 				break
 			}
 		}
+		revoked := func(right string) bool {
+			return slices.Contains(m.Permissions, right) && !slices.Contains(c.Permissions, right)
+		}
+		releaseCases := revoked("view") || revoked("edit")
 		m.Permissions = c.Permissions
 		m.Version++
 		rights, _ := json.Marshal(m.Permissions)
 		_, err = tx.ExecContext(ctx, `UPDATE accounts SET permissions=?, permissions_version=? WHERE id=?`, rights, m.Version, c.ID)
 		// Назначение и права меняются под одной блокировкой аккаунта.
-		if err == nil && !Allowed(model.AccountSession{Role: "manager", Permissions: m.Permissions}, "edit") {
+		if err == nil && releaseCases {
 			_, err = tx.ExecContext(ctx, `UPDATE manager_case_assignments m
  JOIN payment_events e ON e.event_id=m.case_id AND e.kind='support'
- SET m.manager_id=NULL WHERE m.manager_id=? AND m.closed_at IS NULL`, c.ID)
+ SET m.manager_id=NULL, m.refund_by_assignee=FALSE WHERE m.manager_id=? AND m.closed_at IS NULL`, c.ID)
 		}
 	case "remove":
 		if _, err = tx.ExecContext(ctx, `UPDATE accounts SET deleted_at=UTC_TIMESTAMP(6),permissions=JSON_ARRAY()
@@ -347,7 +351,7 @@ func (a Accounts) applyManagerChange(ctx context.Context, tx *sql.Tx, c ManagerC
 		if _, err = tx.ExecContext(ctx, `DELETE FROM account_sessions WHERE account_id=?`, c.ID); err != nil {
 			return Manager{}, err
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE manager_case_assignments SET manager_id=NULL
+		_, err = tx.ExecContext(ctx, `UPDATE manager_case_assignments SET manager_id=NULL, refund_by_assignee=FALSE
             WHERE manager_id=? AND closed_at IS NULL`, c.ID)
 	default:
 		return Manager{}, model.ErrInvalidInput

@@ -39,9 +39,10 @@ func (c *caseCommand) recheckRefund(ctx context.Context, tx *sql.Tx, actor strin
 	res, err := tx.ExecContext(ctx, `UPDATE payment_refunds r
  JOIN payment_events e ON e.payment_id=r.payment_id AND e.operation_id=r.refund_id
  JOIN manager_case_assignments m ON m.case_id=e.event_id
- SET r.next_check=UTC_TIMESTAMP(6), r.status='checking', m.manager_id=COALESCE(m.manager_id,?)
+ SET r.next_check=UTC_TIMESTAMP(6), r.status='checking',
+ m.refund_by_assignee=(m.manager_id IS NULL OR m.manager_id=?), m.manager_id=COALESCE(m.manager_id,?)
  WHERE e.event_id=? AND e.kind='support' AND m.closed_at IS NULL
- AND r.provider_id<>'' AND r.status='failed' AND r.next_check IS NULL`, actor, c.id)
+ AND r.provider_id<>'' AND r.status='failed' AND r.next_check IS NULL`, actor, actor, c.id)
 	if err != nil {
 		return err
 	}

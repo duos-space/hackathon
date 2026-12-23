@@ -207,6 +207,9 @@ func TestMySQLPrepaid(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if result["canCancel"] != false {
+				t.Error("синтетический заказ должен запрещать отмену")
+			}
 			data, err := json.Marshal(result)
 			if err != nil {
 				t.Fatal(err)

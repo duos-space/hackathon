@@ -144,7 +144,7 @@ func (a Accounts) HandlePaymentCase(ctx context.Context, token [32]byte, key, id
 		if err = item.apply(action); err != nil {
 			return err
 		}
-		if _, err = tx.ExecContext(ctx, `UPDATE manager_case_assignments SET manager_id=?,
+		if _, err = tx.ExecContext(ctx, `UPDATE manager_case_assignments SET manager_id=?, refund_by_assignee=FALSE,
  closed_at=IF(?='close', UTC_TIMESTAMP(6), NULL) WHERE case_id=?`, actor.AccountID, action, id); err != nil {
 			return err
 		}

@@ -1443,6 +1443,9 @@ components:
         documents: { type: array, uniqueItems: true, items: { $ref: '#/components/schemas/Document' } }
         payment: { $ref: '#/components/schemas/Payment' }
         refunds: { type: array, uniqueItems: true, items: { $ref: '#/components/schemas/Refund' } }
+        canCancel:
+          type: boolean
+          description: Допуск к отмене на уровне оплаченного заказа. Для синтетической оплаты всегда false. Для каждой услуги дополнительно проверяются ее статус и использование.
         paidKopecks: { $ref: '#/components/schemas/Money' }
         refundedKopecks: { $ref: '#/components/schemas/Money' }
         balanceKopecks: { $ref: '#/components/schemas/Money' }

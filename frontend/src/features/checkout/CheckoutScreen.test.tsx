@@ -744,7 +744,7 @@ it('не заменяет отсутствующий оплаченный зак
   expect(writes).toHaveLength(2)
 })
 
-const originalPrepaid = { ...ready, tripId: 'original-trip' }
+const originalPrepaid = { ...ready, tripId: 'original-trip', canCancel: false }
 const resumedTrip = { ...trip, tripId: originalPrepaid.tripId, orderId: originalPrepaid.orderId, adventure: { ...revealed, revision: 7 } }
 const originalResumePath = '/trips/original-trip/resume'
 
@@ -777,6 +777,11 @@ it('после нового раскрытия продолжает исходн
   fireEvent.click(open)
   fireEvent.click(open)
   expect(await screen.findByText('Оплата подтверждена')).toBeVisible()
+  expect(screen.getByText('Отмена для этого заказа недоступна.')).toBeVisible()
+  expect(screen.queryByLabelText(/Отменить услугу/)).toBeNull()
+  expect(screen.queryByText('Выбрать все для отмены')).toBeNull()
+  expect(screen.queryAllByText(/без штрафа|к возврату/i)).toHaveLength(0)
+  expect(button('Начать поездку')).toBeEnabled()
   expect(writes.map(w => w.url)).toEqual(['/trips', '/trips/trip-01/orders', originalResumePath])
   expect(writes[2]?.body).toEqual({ expectedAccountId: session.accountId, revision: 2 })
   expect(writes[2]?.headers.get('X-Adventure-Generation')).toBe(generation)
@@ -820,7 +825,7 @@ it('при обычном согласовании не переносит за�
 })
 
 it('не предлагает отмену во время сверки оплаченной брони до начала выписки', async () => {
-  const { replies, writes } = setup({ ...paying, payment: ready.payment, paidKopecks: ready.paidKopecks })
+  const { replies, writes } = setup({ ...paying, canCancel: true, payment: ready.payment, paidKopecks: ready.paidKopecks })
   expect(await screen.findByText('Оплата подтверждена')).toBeVisible()
   expect(screen.getByText('Проверяем брони перед выпиской')).toBeVisible()
   expect(screen.queryByText('Выбрать все для отмены')).toBeNull()
@@ -831,8 +836,8 @@ it('не предлагает отмену во время сверки опла
   expect(writes).toHaveLength(0)
 })
 
-it('при полной отмене отправляет все услуги один раз и ждет подтверждения возврата', async () => {
-  const { writes } = setup(ready, {
+it.each([undefined, true])('отменяет услуги один раз и ждет подтверждения возврата при canCancel=%s', async canCancel => {
+  const { writes } = setup({ ...ready, canCancel }, {
     [base + '/cancellations']: {
       ...ready, status: 'cancelled', payment: { ...ready.payment, status: 'refund_pending' },
       services: ready.services.map(s => ({ ...s, status: 'cancelled' })),

@@ -93,6 +93,13 @@ it('с view скрывает данные и команды, находит об
   ])
 })
 
+it('показывает сотруднику ограничение отмены вместо условий возврата по тарифу', async () => {
+  const { open } = await setup(['view'])
+  await open(trip, { ...order, canCancel: false })
+  expect(screen.getByText('Отмена для этого заказа недоступна.')).toBeVisible()
+  expect(screen.queryAllByText(/без штрафа/i)).toHaveLength(0)
+})
+
 const refundCase = {
   caseId: 'payment-case', orderId: order.orderId, status: 'open', attempts: [], replacements: [],
   refund: { refundId: 'r1', paymentId: 'p1', serviceIds: ['s4'], amountKopecks: 299333, status: 'failed' },

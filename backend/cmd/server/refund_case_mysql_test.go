@@ -7,7 +7,7 @@ import (
 	"github.com/duos-space/hackathon/backend/internal/repository"
 )
 
-func checkRefundCase(t *testing.T, b repository.Billing, provider *testProvider, id string, request func(string, string, string, string, int, any), advance func(), cancel func(string, int, ...string) cancellationOrder, run func()) {
+func checkRefundCase(t *testing.T, b repository.Billing, provider *testProvider, id string, request func(string, string, string, string, int, any), advance func(), cancel func(string, int, ...string) cancellationOrder, run func(), reassign bool) {
 	t.Helper()
 	exec := func(query string, args ...any) {
 		t.Helper()
@@ -78,9 +78,47 @@ func checkRefundCase(t *testing.T, b repository.Billing, provider *testProvider,
 	// Повторный отказ освобождает обращение даже для сотрудника без edit.
 	exec("UPDATE accounts SET permissions=JSON_ARRAY('view','refund') WHERE id=?", actor)
 	request("POST", path, body, "declined", 200, nil)
+	supervisor := paymentSupervisor(t, b.Accounts)
+	if !reassign {
+		// У исполнителя не было edit. Повторное сохранение прав не является отзывом.
+		change := repository.ManagerChange{Action: "permissions", ID: actor, Grants: repository.Grants{Version: 1, Permissions: []string{"view", "refund"}}}
+		if _, _, err := b.ChangeManager(t.Context(), supervisor, "same-rights", change); err != nil {
+			t.Fatal(err)
+		}
+		if got := list(""); len(got) != 1 || got[0].Status != "in_progress" {
+			t.Error("сохранение прежних прав сняло назначение")
+		}
+	}
 	advance()
 	if got := list(""); len(got) != 1 || got[0].Status != "open" || got[0].Refund.Status != "failed" || len(provider.calls) != calls+1 || provider.calls[calls].ProviderID != "test-"+failed.Key {
 		t.Fatal("отказ при сверке заблокировал назначение")
+	}
+	if reassign {
+		// У первого исполнителя уже есть неудачная сверка того же возврата.
+		// На этот раз он только берет обращение, сверку запускает супервайзер.
+		exec("UPDATE accounts SET permissions=JSON_ARRAY('view','edit','refund') WHERE id=?", actor)
+		actions := "/staff/payment-cases/" + item.ID + "/actions"
+		request("POST", actions, `{"action":"claim"}`, "take-again", 200, nil)
+		queue := repository.Issuance{Accounts: b.Accounts}
+		for _, result := range []string{"canceled", "succeeded"} {
+			calls = len(provider.calls)
+			if _, err := queue.HandleCase(t.Context(), supervisor, "check-"+result, item.ID, "refund"); err != nil {
+				t.Fatal(err)
+			}
+			request("POST", path, body, "declined", 200, nil)
+			provider.status = result
+			advance()
+			if len(provider.calls) != calls+1 || provider.calls[calls].ProviderID != "test-"+failed.Key {
+				t.Fatal("повторная выплата вместо сверки")
+			}
+			var page repository.PaymentCases
+			request("GET", "/staff/payment-cases", "", "", 200, &page)
+			if len(page.Items) != 1 || page.Items[0].ID != item.ID || !page.Items[0].Mine || page.Items[0].Status != "in_progress" || page.Items[0].Resolved != (result == "succeeded") {
+				t.Errorf("чужая сверка %s изменила назначение или потеряла результат: %+v", result, page.Items)
+			}
+		}
+		request("POST", actions, `{"action":"close"}`, "finish", 200, nil)
+		return
 	}
 	calls = len(provider.calls)
 	for range 2 {

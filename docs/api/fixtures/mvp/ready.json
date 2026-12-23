@@ -233,6 +233,7 @@
   ],
   "payment": {"paymentId":"payment-01","quoteVersion":2,"amountKopecks":900000,"currency":"RUB","status":"confirmed"},
   "refunds": [],
+  "canCancel": true,
   "paidKopecks": 900000,
   "refundedKopecks": 0,
   "balanceKopecks": 900000,

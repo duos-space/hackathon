@@ -73,7 +73,7 @@ export const payment = z.object({
   checkoutUrl: text.optional(),
 })
 export const order = z.object({
-  orderId: id, tripId: id, quote, acceptedVersion: version.optional(),
+  orderId: id, tripId: id, quote, acceptedVersion: version.optional(), canCancel: z.boolean().optional(),
   status: z.enum(['draft', 'reserved', 'paying', 'issuing', 'partial', 'complete', 'cancelling', 'cancelled']),
   passengers: z.array(z.object({ passengerId: id, displayName: text, category })),
   consents: z.array(z.object({ passengerId: id, travellerId: id, demoProfileId: id, policyVersion: version })),
