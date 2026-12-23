@@ -95,7 +95,7 @@ jobs:
             cd backend
             TEST_MYSQL_SCHEMA="$1" go test -count=1 -v -run '^TestMySQLHealth$' ./cmd/server
             if [ "${2:-}" = sessions ]; then
-              TEST_MYSQL_SCHEMA=ready go test -race -count=1 -v -run '^TestMySQL(Sessions|Offers)$' ./cmd/server
+              TEST_MYSQL_SCHEMA=ready go test -race -count=1 -v -run '^TestMySQL(Sessions|Offers|Order)$' ./cmd/server ./internal/repository
             fi
           )
           trap 'docker compose down -v' EXIT
@@ -104,6 +104,7 @@ jobs:
           docker compose run --rm migrate
           docker compose run --rm migrate
           health ready sessions
+          sh scripts/check-order-access.sh
           query() {
             docker compose exec -T db sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" mysql --protocol=TCP -h 127.0.0.1 -u "$MYSQL_USER" "$MYSQL_DATABASE" -BN'
           }
@@ -144,7 +145,9 @@ jobs:
           SQL
           )
           test "$result" = $'0\t1\t1'
-          docker compose run --rm migrate down
+          # Откат всех миграций только на одноразовой БД CI.
+          docker compose run --rm migrate down-to 0
+          health absent
           docker compose run --rm migrate
           # Только на пустой одноразовой БД CI после повторной миграции.
           query <<< 'ALTER TABLE adventures DROP PRIMARY KEY'

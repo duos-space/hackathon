@@ -1,8 +1,8 @@
 openapi: 3.0.3
 info:
   title: Туту Приключение
-  version: 0.3.0
-  description: Реализованы проверка готовности, чтение сессии, подбор конвертов, раскрытие маршрута и перезапуск. Остальные операции описаны как проект контракта MVP.
+  version: 0.4.0
+  description: Реализованы проверка готовности, чтение сессии, подбор конвертов, раскрытие маршрута, старт, продвижение, завершение и перезапуск. Для приема ответов описан проект контракта MVP.
 servers:
   - url: /
 paths:
@@ -274,7 +274,7 @@ components:
       description: Сессия отсутствует или получено несколько cookie adventure_session. Прочитать состояние через GET. Не повторять команду автоматически.
       headers:
         Set-Cookie:
-          description: При дубликатах и подтвержденном источнике команда удаляет cookie перекрывающих путей, сохраняя /api/v1.
+          description: При дубликатах и подтвержденном источнике PUT и POST удаляют cookie на перекрывающих путях, включая /api/v1/adventure/ и путь текущей команды. Основная cookie на /api/v1 сохраняется. При неподтвержденном источнике очистки нет.
           schema: { type: string }
       content:
         application/json:
@@ -511,7 +511,11 @@ components:
           offerId: { $ref: '#/components/schemas/Id' }
           atmosphere: { type: string }
           travelMinutes: { type: integer, minimum: 1 }
-          priceRub: { type: integer, minimum: 1 }
+          priceRub:
+            description: Цена поездки на всю группу в рублях. От 70368744177664.00 до 90071992547409.91 включительно передается десятичной строкой для сохранения копеек.
+            oneOf:
+              - { type: number, minimum: 0.01, maximum: 70368744177664, exclusiveMaximum: true, multipleOf: 0.01 }
+              - { type: string, pattern: '^[1-9][0-9]{13}\.[0-9]{2}$' }
           hints:
             type: array
             minItems: 1
