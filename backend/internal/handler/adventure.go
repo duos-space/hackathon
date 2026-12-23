@@ -28,6 +28,7 @@ func generation(key [32]byte) string {
 type SessionStore interface {
 	Create(context.Context, [32]byte) (model.Session, error)
 	Read(context.Context, [32]byte, [32]byte) (model.Session, error)
+	ReadTrip(context.Context, [32]byte, [32]byte) (model.SavedTrip, error)
 	Change(context.Context, [32]byte, [32]byte, uint64, model.Command) (model.Session, error)
 }
 

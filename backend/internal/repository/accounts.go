@@ -194,11 +194,12 @@ func (a Accounts) Login(ctx context.Context, in Login) (s model.AccountSession, 
 	if err != nil {
 		return s, err
 	}
+	s.OfflineBinding = newID()
 	if in.Revision != nil {
 		if s.Role != "user" {
 			return s, model.ErrForbidden
 		}
-		s.TripID, err = a.Games.Bind(ctx, tx, in.Guest, *in.Revision, id)
+		s.TripID, err = a.Games.Bind(ctx, tx, in.Guest, *in.Revision, id, s.OfflineBinding, in.Previous)
 		if err != nil {
 			return s, err
 		}
@@ -212,7 +213,7 @@ func (a Accounts) Login(ctx context.Context, in Login) (s model.AccountSession, 
 	limits := a.limits(s.Role)
 	s.ExpiresAt = now.Add(limits.Absolute)
 	s.Extend(now, limits.Idle)
-	s.OfflineBinding = newID()
+
 	_, err = tx.ExecContext(ctx, `INSERT INTO account_sessions
  (token_hash,account_id,offline_binding,expires_at,idle_expires_at) VALUES (?,?,?,?,?)`,
 		in.Token[:], id, s.OfflineBinding, s.ExpiresAt, s.IdleExpiresAt)

@@ -182,11 +182,43 @@ func (c Checkout) release(ctx context.Context, orderID string) error {
 		if err != nil {
 			return err
 		}
-		if err = c.Supplier.Release(ctx, route, id); err != nil {
+		slots, err := c.orderSlots(ctx, orderID)
+		if err != nil {
+			return err
+		}
+		if err = c.Supplier.Release(ctx, route, id, slots); err != nil {
 			return err
 		}
 		if _, err = c.DB.ExecContext(ctx, "UPDATE checkout_holds SET state='released' WHERE booking_id=? AND state='releasing'", id); err != nil {
 			return err
 		}
 	}
+}
+
+func (c Checkout) orderSlots(ctx context.Context, orderID string) ([]model.Slot, error) {
+	rows, err := c.DB.QueryContext(ctx, "SELECT slot_id,category FROM order_slots WHERE order_id=? ORDER BY slot_id", orderID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var slots []model.Slot
+	for rows.Next() {
+		var slot model.Slot
+		var category string
+		if err = rows.Scan(&slot.ID, &category); err != nil {
+			return nil, err
+		}
+		if category != "adult" && category != "child" {
+			return nil, model.ErrInvalidState
+		}
+		slot.Child = category == "child"
+		slots = append(slots, slot)
+	}
+	if err = rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(slots) == 0 {
+		return nil, model.ErrInvalidState
+	}
+	return slots, nil
 }

@@ -77,7 +77,11 @@ func TestValidateBooking(t *testing.T) {
 		{"seat", func(b *Booking) { b.Services[1].Segments[1].Seat = "2" }, model.ErrQuoteChanged},
 		{"schedule", func(b *Booking) { l := &b.Services[0].Segments[1]; l.Arrival = l.Arrival.UTC() }, model.ErrQuoteChanged},
 		{"access", func(b *Booking) { b.Services[0].RequiredAt = nil }, ErrUnavailable},
-		{"guest", func(b *Booking) { b.Services[2].Guests[1] = "a2" }, ErrUnavailable},
+		{"changed access time", func(b *Booking) { v := b.Services[0].RequiredAt.Add(time.Minute); b.Services[0].RequiredAt = &v }, model.ErrQuoteChanged},
+		{"missing guests", func(b *Booking) { b.Services[2].Guests = nil }, ErrUnavailable},
+		{"incomplete guests", func(b *Booking) { b.Services[2].Guests = []string{"a1"} }, ErrUnavailable},
+		{"empty guest", func(b *Booking) { b.Services[2].Guests[1] = "" }, ErrUnavailable},
+		{"guest", func(b *Booking) { b.Services[2].Guests[1] = "a2" }, model.ErrQuoteChanged},
 		{"room", func(b *Booking) { b.Services[2].Nights[1].Room = "102" }, model.ErrQuoteChanged},
 		{"night", func(b *Booking) { b.Services[2].Nights[0].Price = nil }, ErrUnavailable},
 	} {
@@ -153,7 +157,7 @@ func TestReleaseAfterLostReply(t *testing.T) {
 		t.Fatal("сверка", err)
 	}
 	for _, key := range []string{b.ID, b.ID, "missing"} {
-		if err := client.Release(t.Context(), trip.RouteID, key); err != nil {
+		if err := client.Release(t.Context(), trip.RouteID, key, trip.Slots); err != nil {
 			t.Fatal("отмена", err)
 		}
 	}
@@ -172,5 +176,54 @@ func TestReservationsWithoutSupplier(t *testing.T) {
 	trip, b := demoReservation(t, "rail-east")
 	if _, err := c.Reserve(t.Context(), b.ID, trip); err != ErrUnavailable {
 		t.Fatal("оплата без поставщика", err)
+	}
+}
+
+func TestReleaseRequiresAllServices(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		first, last []ReservedService
+		cancel      string
+	}{
+		{"partial cancellation", []ReservedService{{ID: "ticket-a1", Status: "cancelled"}}, nil, ""},
+		{"partial reservation", []ReservedService{{ID: "ticket-a3", Status: "reserved"}}, []ReservedService{{ID: "ticket-a3", Status: "cancelled"}}, "ticket-a3"},
+		{"duplicate", []ReservedService{{ID: "ticket-a1", Status: "cancelled"}, {ID: "hotel", Status: "expired"}, {ID: "hotel", Status: "expired"}}, nil, ""},
+		{"other passenger", []ReservedService{{ID: "ticket-a1", Status: "cancelled"}, {ID: "ticket-a2", Status: "reserved"}, {ID: "hotel", Status: "expired"}}, nil, ""},
+		{"incomplete verification", []ReservedService{{ID: "ticket-a1", Status: "expired"}, {ID: "ticket-a3", Status: "cancelled"}, {ID: "hotel", Status: "reserved"}}, []ReservedService{{ID: "hotel", Status: "cancelled"}}, "hotel"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			trip, b := demoReservation(t, "rail-south")
+			var mu sync.Mutex
+			services := tc.first
+			var cancelled []string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				if r.Method == http.MethodPost {
+					var cmd bookingCommand
+					if json.NewDecoder(r.Body).Decode(&cmd) != nil || cmd.Action != "cancel" || cmd.BookingID != b.ID {
+						t.Error("неверная отмена")
+					}
+					cancelled = append(cancelled, cmd.ServiceID)
+					services = tc.last
+				}
+				reply := b
+				reply.Services = services
+				json.NewEncoder(w).Encode(reply)
+			}))
+			defer server.Close()
+			client, err := NewReservations(server.URL, strings.Repeat("x", 32))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := client.Release(t.Context(), trip.RouteID, b.ID, trip.Slots); err != ErrUnavailable {
+				t.Fatalf("ожидалась повторная сверка, получено %v", err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if tc.cancel == "" && len(cancelled) != 0 || tc.cancel != "" && !slices.Equal(cancelled, []string{tc.cancel}) {
+				t.Errorf("ошибочный состав отмены %v", cancelled)
+			}
+		})
 	}
 }

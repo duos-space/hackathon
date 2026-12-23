@@ -23,11 +23,12 @@ func (a Adventure) itinerary(w http.ResponseWriter, r *http.Request) {
 		accountError(w, model.ErrInvalidInput)
 		return
 	}
-	s, err := a.Store.Read(r.Context(), key, accountToken(r))
+	trip, err := a.Store.ReadTrip(r.Context(), key, accountToken(r))
 	if err != nil {
 		accountError(w, err)
 		return
 	}
+	s := trip.Session
 	if len(r.Header.Values(generationHeader)) != 1 || r.Header.Get(generationHeader) != generation(key) || revision != s.Revision {
 		accountError(w, model.ErrRevisionConflict)
 		return
@@ -36,7 +37,7 @@ func (a Adventure) itinerary(w http.ResponseWriter, r *http.Request) {
 		accountError(w, model.ErrActionUnavailable)
 		return
 	}
-	view, err := a.Game.TripSnapshot(model.SavedTrip{Session: s})
+	view, err := a.Game.TripSnapshot(trip)
 	if err != nil {
 		accountError(w, err)
 		return

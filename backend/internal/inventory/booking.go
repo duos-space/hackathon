@@ -144,9 +144,38 @@ func (c *Reservations) Lookup(ctx context.Context, route, key string) (Booking, 
 	return b, err
 }
 
+// При частичном ответе можно снимать известные резервы, но завершать
+// обработку можно только после сверки всего состава заказа.
+func (b Booking) pendingRelease(expected map[string]bool) (pending []string, complete bool) {
+	seen := map[string]bool{}
+	for _, s := range b.Services {
+		if !expected[s.ID] || seen[s.ID] {
+			return nil, false
+		}
+		seen[s.ID] = true
+		switch s.Status {
+		case "cancelled", "expired":
+		case "reserved":
+			pending = append(pending, s.ID)
+		default:
+			// Не отменяем уже выписанный заказ.
+			return nil, false
+		}
+	}
+	return pending, len(seen) == len(expected)
+}
+
 // Release сверяет именно операцию reserve. Потеря ответа отмены не мешает
 // освободить остальные услуги и проверить результат по исходному ключу.
-func (c *Reservations) Release(ctx context.Context, route, key string) error {
+func (c *Reservations) Release(ctx context.Context, route, key string, slots []model.Slot) error {
+	ids, err := supplierPassengers(slots)
+	if err != nil {
+		return err
+	}
+	expected := map[string]bool{"hotel": true}
+	for _, id := range ids {
+		expected["ticket-"+id] = true
+	}
 	b, err := c.operation(ctx, route, key, nil)
 	if errors.Is(err, errMissingReservation) {
 		return nil
@@ -154,38 +183,19 @@ func (c *Reservations) Release(ctx context.Context, route, key string) error {
 	if err != nil {
 		return err
 	}
-	pending := map[string]bool{}
-	for _, s := range b.Services {
-		if !supplierID.MatchString(s.ID) {
-			return ErrUnavailable
-		}
-		switch s.Status {
-		case "cancelled", "expired":
-		case "reserved":
-			pending[s.ID] = true
-		default:
-			// Не отменяем уже выписанный заказ.
-			return ErrUnavailable
-		}
-	}
-	if len(pending) == 0 {
-		return nil
-	}
-	for id := range pending {
-		cancelKey := fmt.Sprintf("%x", sha256.Sum256([]byte("cancel:"+key+":"+id)))
-		_, _ = c.operation(ctx, route, cancelKey, &bookingCommand{Action: "cancel", BookingID: key, ServiceID: id})
-	}
-	b, err = c.Lookup(ctx, route, key)
-	if err != nil {
-		return err
-	}
-	for _, s := range b.Services {
-		if s.Status != "cancelled" && s.Status != "expired" {
-			return ErrUnavailable
-		}
-		delete(pending, s.ID)
-	}
+	pending, complete := b.pendingRelease(expected)
 	if len(pending) > 0 {
+		for _, id := range pending {
+			cancelKey := fmt.Sprintf("%x", sha256.Sum256([]byte("cancel:"+key+":"+id)))
+			_, _ = c.operation(ctx, route, cancelKey, &bookingCommand{Action: "cancel", BookingID: key, ServiceID: id})
+		}
+		b, err = c.Lookup(ctx, route, key)
+		if err != nil {
+			return err
+		}
+		pending, complete = b.pendingRelease(expected)
+	}
+	if !complete || len(pending) != 0 {
 		return ErrUnavailable
 	}
 	return nil

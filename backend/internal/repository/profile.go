@@ -19,10 +19,10 @@ const profilePageSize = 20
 
 // Profile существует только внутри транзакции авторизованного пользователя.
 type Profile struct {
-	ctx   context.Context
-	tx    *sql.Tx
-	owner string
-	games Sessions
+	ctx            context.Context
+	tx             *sql.Tx
+	owner, binding string
+	games          Sessions
 }
 
 func (a Accounts) WithProfile(ctx context.Context, token [32]byte, run func(Profile) error) error {
@@ -30,7 +30,7 @@ func (a Accounts) WithProfile(ctx context.Context, token [32]byte, run func(Prof
 		if s.Role != "user" {
 			return model.ErrForbidden
 		}
-		if err := run(Profile{ctx, tx, s.AccountID, a.Games}); err != nil {
+		if err := run(Profile{ctx: ctx, tx: tx, owner: s.AccountID, binding: s.OfflineBinding, games: a.Games}); err != nil {
 			return err
 		}
 		// Срок мог закончиться во время ожидания блокировки поездки.

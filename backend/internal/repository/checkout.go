@@ -80,20 +80,44 @@ func (p Profile) loadOrder(id string) (order, error) {
 		return o, err
 	}
 	o.SavedTrip = t
-	var raw []byte
-	var version uint64
-	var total int64
-	err = p.tx.QueryRowContext(p.ctx, `SELECT q.quote_version,q.total_kopecks,v.snapshot FROM quotes q
- LEFT JOIN checkout_versions v USING(order_id,quote_version)
- WHERE q.order_id=? ORDER BY q.quote_version DESC LIMIT 1 FOR SHARE`, id).Scan(&version, &total, &raw)
+	snapshot, err := latestSnapshot(p.ctx, p.tx, id, true)
 	if err != nil {
 		return o, err
 	}
-	if json.Unmarshal(raw, &o.Snapshot) != nil || o.Trip.OrderID != id || o.Trip.Quote.Version != version ||
-		o.Trip.Quote.TotalKopecks != total || !o.Trip.ValidQuote() || len(o.Trip.Segments) < 2 || len(o.Trip.Slots) == 0 {
+	if snapshot == nil {
 		return o, model.ErrInvalidState
 	}
+	o.Snapshot = *snapshot
 	return o, nil
+}
+
+func latestSnapshot(ctx context.Context, tx *sql.Tx, id string, lock bool) (*checkout.Snapshot, error) {
+	var snapshot checkout.Snapshot
+	var raw []byte
+	var version uint64
+	var total int64
+	query := `SELECT q.quote_version,q.total_kopecks,v.snapshot FROM quotes q
+ LEFT JOIN checkout_versions v USING(order_id,quote_version)
+ WHERE q.order_id=? ORDER BY q.quote_version DESC LIMIT 1`
+	if lock {
+		query += " FOR SHARE"
+	}
+	err := tx.QueryRowContext(ctx, query, id).Scan(&version, &total, &raw)
+	if err != nil {
+		return nil, err
+	}
+	// У черновиков, созданных до checkout_versions, есть только исходный расчет.
+	if version == 1 && raw == nil {
+		return nil, nil
+	}
+	if json.Unmarshal(raw, &snapshot) != nil {
+		return nil, model.ErrInvalidState
+	}
+	t := snapshot.Trip
+	if t.OrderID != id || t.Quote.Version != version || t.Quote.TotalKopecks != total || !t.ValidQuote() || len(t.Segments) < 2 || len(t.Slots) == 0 {
+		return nil, model.ErrInvalidState
+	}
+	return &snapshot, nil
 }
 
 func (p Profile) Order(id string) (any, error) {

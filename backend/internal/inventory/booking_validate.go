@@ -107,10 +107,11 @@ func (b Booking) Validate(t model.Trip, now time.Time) error {
 }
 
 func (s ReservedService) checkHotel(t model.Trip, ids []string) error {
-	if s.Access != "voucher" || s.Property == "" || len(s.Nights) != len(t.Nights) || len(s.Segments) != 0 || !slices.Equal(s.Guests, ids) {
+	if s.Access != "voucher" || s.Property == "" || len(s.Nights) != len(t.Nights) || len(s.Segments) != 0 ||
+		len(s.Guests) < len(ids) || slices.Contains(s.Guests, "") {
 		return ErrUnavailable
 	}
-	if s.Property != t.Hotel {
+	if s.Property != t.Hotel || !slices.Equal(s.Guests, ids) {
 		return model.ErrQuoteChanged
 	}
 	for i, n := range s.Nights {
@@ -132,8 +133,13 @@ func (s ReservedService) checkTicket(t model.Trip, slot string) error {
 	if s.Carrier != "Демо-перевозчик" || (t.Access != "" && s.Access != t.Access) || t.EarlyDisclosure != (s.Access != "boarding") {
 		return model.ErrQuoteChanged
 	}
-	if s.Access == "early" && (s.RequiredAt == nil || !s.RequiredAt.Equal(t.Segments[0].Departure.Add(-30*time.Minute))) {
-		return ErrUnavailable
+	if s.Access == "early" {
+		if s.RequiredAt == nil || s.RequiredAt.IsZero() {
+			return ErrUnavailable
+		}
+		if !s.RequiredAt.Equal(t.Segments[0].Departure.Add(-30 * time.Minute)) {
+			return model.ErrQuoteChanged
+		}
 	}
 	for i, l := range s.Segments {
 		if err := reservationStatus(l.Status); err != nil {

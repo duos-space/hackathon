@@ -604,6 +604,13 @@ class MVPContract(unittest.TestCase):
         trip = dict(sample("trip"), adventure=revealed, updatedAt="2026-12-23T10:05:00+03:00")
         schema = media(PATHS[trips + "/{tripId}"]["get"]["responses"]["200"])["schema"]
         check_mvp(schema, trip)
+        legacy = {k: v for k, v in trip.items() if k not in ("orderId", "itinerary")}
+        check_mvp(schema, dict(legacy, gameOnly=True))
+        for bad in (legacy, dict(legacy, gameOnly=False),
+                    dict(legacy, gameOnly=True, orderId=trip["orderId"]),
+                    dict(legacy, gameOnly=True, itinerary=trip["itinerary"])):
+            with self.assertRaises(ValidationError):
+                check_mvp(schema, bad)
         del trip["orderId"]
         check_mvp(schema, trip)
         self.assertNotIn("search", revealed)

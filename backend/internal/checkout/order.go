@@ -15,7 +15,7 @@ import (
 type Supplier interface {
 	Reserve(context.Context, string, model.Trip) (inventory.Booking, error)
 	Lookup(context.Context, string, string) (inventory.Booking, error)
-	Release(context.Context, string, string) error
+	Release(context.Context, string, string, []model.Slot) error
 }
 
 type Snapshot struct {

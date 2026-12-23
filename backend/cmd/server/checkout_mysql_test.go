@@ -100,7 +100,10 @@ func (h *testHolds) Reserve(_ context.Context, id string, t model.Trip) (invento
 	}
 	return b, nil
 }
-func (h *testHolds) Release(_ context.Context, route, id string) error {
+func (h *testHolds) Release(_ context.Context, route, id string, slots []model.Slot) error {
+	if len(slots) != 3 || slots[0].Child || slots[1].Child || !slots[2].Child {
+		return model.ErrInvalidState
+	}
 	if h.scenario == "lost" {
 		return inventory.ErrUnavailable
 	}
@@ -123,7 +126,7 @@ func TestMySQLCheckout(t *testing.T) {
 	if os.Getenv("TEST_MYSQL_SCHEMA") != "ready" {
 		t.Skip("нужна тестовая MySQL")
 	}
-	for _, outcome := range []string{"issue", "expired", "cancelled"} {
+	for _, outcome := range []string{"issue", "expired", "cancelled", "guest"} {
 		t.Run(outcome, func(t *testing.T) { checkCheckout(t, outcome) })
 	}
 }
@@ -204,7 +207,8 @@ func checkCheckout(t *testing.T, outcome string) {
 	if len(plan.Legs) != 2 || plan.CheckIn == "" || plan.CheckOut == "" || plan.Hotel == "" || plan.Total == 0 || plan.Cancellation == "" {
 		t.Fatal("неполный маршрут")
 	}
-	request("POST", "/accounts", fmt.Sprintf(`{"login":%q,"password":%q,"guestRevision":2}`, rand.Text(), rand.Text()), "", 200, &account)
+	name, password := rand.Text(), rand.Text()
+	request("POST", "/accounts", fmt.Sprintf(`{"login":%q,"password":%q,"guestRevision":2}`, name, password), "", 200, &account)
 	var trip service.TripView
 	path := "/trips/" + account.TripID
 	request("GET", path, "", "", 200, &trip)
@@ -277,6 +281,40 @@ func checkCheckout(t *testing.T, outcome string) {
 	request("POST", "/trips/"+account.TripID+"/resume", fmt.Sprintf(`{"revision":3,"expectedAccountId":%q}`, account.AccountID), "resume", 200, nil)
 	holds.scenario = "price"
 	refresh(1, "refresh", 200)
+	tripPath := "/trips/" + account.TripID
+	request("GET", tripPath, "", "", 200, &trip)
+	var latest service.DemoItinerary
+	request("GET", "/adventure/itinerary?revision=4", "", "", 200, &latest)
+	if trip.Itinerary.Total != order.Quote.TotalKopecks || latest.Total != order.Quote.TotalKopecks {
+		t.Errorf("расходятся суммы поездки %d, маршрута %d и заказа %d", trip.Itinerary.Total, latest.Total, order.Quote.TotalKopecks)
+	}
+	if outcome == "issue" {
+		oldGen := gen
+		request("DELETE", "/session", "", "", 204, nil)
+		cookies = cookies[:1]
+		gen = ""
+		request("POST", "/session", fmt.Sprintf(`{"login":%q,"password":%q}`, name, password), "", 200, nil)
+		token = sha256.Sum256([]byte(cookies[1].Value))
+		gen = oldGen
+		request("POST", "/session", fmt.Sprintf(`{"login":%q,"password":%q,"guestRevision":4}`, name, password), "", 409, nil)
+		request("POST", "/adventure/restart", `{"revision":4}`, "", 401, nil)
+		request("GET", path, "", "", 200, &order)
+		if order.Status != "reserved" || !holds.held {
+			t.Fatal("старая вкладка сняла бронь")
+		}
+		request("GET", "/adventure", "", "", 200, nil)
+		if gen == oldGen || len(cookies) != 3 {
+			t.Fatal("повторный вход восстановил старую игру")
+		}
+		cookies = cookies[1:]
+		fresh := sha256.Sum256([]byte(cookies[1].Value))
+		defer db.Exec("DELETE FROM adventures WHERE session_hash=?", fresh[:])
+		var resumed service.TripView
+		request("POST", tripPath+"/resume", fmt.Sprintf(`{"revision":0,"expectedAccountId":%q}`, account.AccountID), "after-login", 200, &resumed)
+		if resumed.Itinerary.Total != order.Quote.TotalKopecks || resumed.OrderID != id {
+			t.Fatal("восстановлены старые условия")
+		}
+	}
 	calls := holds.calls
 	refresh(1, "refresh", 200)
 	refresh(2, "refresh", 409)
@@ -335,9 +373,12 @@ func checkCheckout(t *testing.T, outcome string) {
 	}
 	holds.scenario = ""
 	if outcome != "issue" {
-		if outcome == "expired" {
+		switch outcome {
+		case "guest":
+			holds.Services[len(holds.Services)-1].Guests[2] = "a4"
+		case "expired":
 			holds.ExpiresAt = time.Now()
-		} else {
+		default:
 			holds.Services[1].Status = "cancelled"
 		}
 		if err = c.BeforeIssue(ctx, id, approved, record); !errors.Is(err, model.ErrQuoteChanged) || decisions != 1 || holds.held {
@@ -348,5 +389,9 @@ func checkCheckout(t *testing.T, outcome string) {
 	}
 	if err = c.BeforeIssue(ctx, id, approved, record); !errors.Is(err, model.ErrQuoteChanged) || decisions != 1 {
 		t.Fatal("повтор выписки", err)
+	}
+	request("GET", path, "", "", 200, &order)
+	if outcome != "issue" && order.Status != "cancelled" {
+		t.Fatal("заказ остался в оплате")
 	}
 }

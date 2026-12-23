@@ -49,14 +49,15 @@ type TripSummary struct {
 }
 
 type TripView struct {
-	ID        string        `json:"tripId"`
-	Version   string        `json:"routeVersion"`
-	OrderID   string        `json:"orderId,omitempty"`
-	Adventure View          `json:"adventure"`
-	Itinerary DemoItinerary `json:"itinerary"`
-	Map       RouteMap      `json:"map"`
-	Sequence  int           `json:"sequence"`
-	UpdatedAt string        `json:"updatedAt"`
+	ID        string         `json:"tripId"`
+	Version   string         `json:"routeVersion"`
+	OrderID   string         `json:"orderId,omitempty"`
+	Adventure View           `json:"adventure"`
+	Itinerary *DemoItinerary `json:"itinerary,omitempty"`
+	GameOnly  bool           `json:"gameOnly,omitempty"`
+	Map       RouteMap       `json:"map"`
+	Sequence  int            `json:"sequence"`
+	UpdatedAt string         `json:"updatedAt"`
 }
 
 type Coordinate struct {
@@ -108,11 +109,6 @@ func (a Adventure) TripSnapshot(t model.SavedTrip) (TripView, error) {
 	if err != nil || v.Route == nil {
 		return TripView{}, model.ErrInvalidState
 	}
-	c := s.State.Chosen
-	if c == nil {
-		return TripView{}, model.ErrActionUnavailable
-	}
-	trip := c.Envelopes[0].Trip
 	route := RouteMap{Line: []Coordinate{{55.77, 37.65}}}
 	for _, p := range v.Route.Points {
 		coord, ok := demoPoints[p.PointID]
@@ -121,6 +117,19 @@ func (a Adventure) TripSnapshot(t model.SavedTrip) (TripView, error) {
 		}
 		route.Points = append(route.Points, MapPoint{p.PointID, coord})
 		route.Line = append(route.Line, coord)
+	}
+	view := TripView{ID: t.ID, Version: s.CatalogVersion, Adventure: v, OrderID: t.OrderID, Map: route, Sequence: v.Position, UpdatedAt: t.UpdatedAt}
+	c := s.State.Chosen
+	if c == nil {
+		if t.OrderID != "" {
+			return TripView{}, model.ErrInvalidState
+		}
+		view.GameOnly = true
+		return view, nil
+	}
+	trip := t.CurrentTrip
+	if trip == nil {
+		trip = c.Envelopes[0].Trip
 	}
 	plan := DemoItinerary{Adults: c.Search.Adults, Children: c.Search.Children, Hotel: trip.Hotel,
 		CheckIn: trip.Nights[0].Date, Cancellation: trip.Cancellation, Early: trip.EarlyDisclosure,
@@ -131,6 +140,6 @@ func (a Adventure) TripSnapshot(t model.SavedTrip) (TripView, error) {
 		}
 		plan.Legs = append(plan.Legs, DemoLeg{leg.From, leg.To, leg.Departure, leg.Arrival, leg.Number})
 	}
-	return TripView{ID: t.ID, Version: s.CatalogVersion, Adventure: v, OrderID: t.OrderID,
-		Itinerary: plan, Map: route, Sequence: v.Position, UpdatedAt: t.UpdatedAt}, nil
+	view.Itinerary = &plan
+	return view, nil
 }

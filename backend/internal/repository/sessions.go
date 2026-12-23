@@ -37,10 +37,39 @@ const selectSession = `SELECT revision, schema_version, catalog_version, state
 	FROM adventures WHERE session_hash = ?`
 
 func (s Sessions) Read(ctx context.Context, key, token [32]byte) (model.Session, error) {
-	return s.scan(s.DB.QueryRowContext(ctx, selectSession+` AND (
+	return s.read(ctx, s.DB, key, token)
+}
+
+type rowReader interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func (s Sessions) read(ctx context.Context, db rowReader, key, token [32]byte) (model.Session, error) {
+	return s.scan(db.QueryRowContext(ctx, selectSession+` AND (
  NOT EXISTS (SELECT 1 FROM account_trips WHERE session_hash=?)
- OR EXISTS (SELECT 1 FROM account_trips t JOIN account_sessions a ON a.account_id=t.account_id
+ OR EXISTS (SELECT 1 FROM account_trips t JOIN account_sessions a ON a.account_id=t.account_id AND a.offline_binding=t.game_binding
  WHERE t.session_hash=? AND a.token_hash=? AND a.expires_at>UTC_TIMESTAMP(6) AND a.idle_expires_at>UTC_TIMESTAMP(6)))`, key[:], key[:], key[:], token[:]))
+}
+
+// Читаем привязку, игру и версию расчета из одного снимка MySQL.
+func (s Sessions) ReadTrip(ctx context.Context, key, token [32]byte) (t model.SavedTrip, err error) {
+	tx, err := s.DB.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return t, err
+	}
+	defer tx.Rollback()
+	t.Session, err = s.read(ctx, tx, key, token)
+	if err != nil {
+		return t, err
+	}
+	err = tx.QueryRowContext(ctx, "SELECT COALESCE(order_id,'') FROM account_trips WHERE session_hash=?", key[:]).Scan(&t.OrderID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return t, nil
+	}
+	if err != nil {
+		return t, err
+	}
+	return hydrateItinerary(ctx, tx, t)
 }
 
 func (s Sessions) scan(row *sql.Row) (model.Session, error) {
@@ -142,7 +171,7 @@ func (s Sessions) Change(ctx context.Context, key, token [32]byte, revision uint
 			if err != nil {
 				return model.Session{}, err
 			}
-			_, err = tx.ExecContext(ctx, "UPDATE account_trips SET session_hash=NULL WHERE id=?", tripID)
+			_, err = tx.ExecContext(ctx, "UPDATE account_trips SET session_hash=NULL,game_binding=NULL WHERE id=?", tripID)
 		} else {
 			_, err = tx.ExecContext(ctx, "UPDATE account_trips SET revision=?,state=? WHERE id=?", revision+1, data, tripID)
 		}

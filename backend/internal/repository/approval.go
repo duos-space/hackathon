@@ -122,7 +122,7 @@ func (c Checkout) BeforeIssue(ctx context.Context, id string, paid checkout.Appr
 		return err
 	}
 	load := func(tx *sql.Tx) (order, error) {
-		p := Profile{ctx, tx, owner, c.Games}
+		p := Profile{ctx: ctx, tx: tx, owner: owner, games: c.Games}
 		o, err := p.loadOrder(id)
 		if err != nil {
 			return o, err
@@ -154,7 +154,7 @@ func (c Checkout) BeforeIssue(ctx context.Context, id string, paid checkout.Appr
 	if current.BookingID != o.BookingID {
 		return model.ErrQuoteChanged
 	}
-	p := Profile{ctx, tx, owner, c.Games}
+	p := Profile{ctx: ctx, tx: tx, owner: owner, games: c.Games}
 	if err = p.lockHolds(current); err != nil {
 		if !errors.Is(err, model.ErrQuoteChanged) {
 			return err

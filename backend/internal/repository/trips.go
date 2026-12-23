@@ -1,6 +1,7 @@
 package repository
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -39,6 +40,41 @@ func (p Profile) Trip(id string) (model.SavedTrip, error) {
 		return model.SavedTrip{}, model.ErrForbidden
 	}
 	return p.scanTrip(p.tx.QueryRowContext(p.ctx, tripFields+"AND id=? FOR UPDATE", p.owner, id))
+}
+
+// Подставляем условия только при чтении. Снимок раскрытия остается неизменным.
+func hydrateItinerary(ctx context.Context, tx *sql.Tx, t model.SavedTrip) (model.SavedTrip, error) {
+	if t.OrderID == "" {
+		return t, nil
+	}
+	snapshot, err := latestSnapshot(ctx, tx, t.OrderID, false)
+	if err != nil {
+		return t, err
+	}
+	c := t.Session.State.Chosen
+	if c == nil {
+		return t, model.ErrInvalidState
+	}
+	if snapshot != nil {
+		trip := snapshot.Trip
+		if trip.RouteID != t.Session.State.RouteID || trip.OfferID != c.Envelopes[0].Trip.OfferID {
+			return t, model.ErrInvalidState
+		}
+		t.CurrentTrip = &trip
+	}
+	return t, nil
+}
+
+func (p Profile) TripView(id string, game service.Adventure) (service.TripView, error) {
+	t, err := p.Trip(id)
+	if err != nil {
+		return service.TripView{}, err
+	}
+	t, err = hydrateItinerary(p.ctx, p.tx, t)
+	if err != nil {
+		return service.TripView{}, err
+	}
+	return game.TripSnapshot(t)
 }
 
 func (p Profile) Trips(period, cursor string, game service.Adventure) (model.Page[service.TripSummary], error) {
@@ -88,13 +124,16 @@ func (p Profile) SelectTrip(key string, guest [32]byte, in SelectionRequest, gam
 	if in.ExpectedAccountID != p.owner || in.Generation == "" {
 		return nil, model.ErrRevisionConflict
 	}
-	var owner string
-	err = p.tx.QueryRowContext(p.ctx, "SELECT account_id FROM account_trips WHERE session_hash=? FOR UPDATE", guest[:]).Scan(&owner)
+	var owner, binding string
+	err = p.tx.QueryRowContext(p.ctx, "SELECT account_id,COALESCE(game_binding,'') FROM account_trips WHERE session_hash=? FOR UPDATE", guest[:]).Scan(&owner, &binding)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
 	if owner != "" && owner != p.owner {
 		return nil, model.ErrForbidden
+	}
+	if owner != "" && binding != p.binding {
+		return nil, model.ErrSessionRequired
 	}
 	return p.Once(key, in, func() (any, error) {
 		if current.Revision != in.Revision {
@@ -102,18 +141,14 @@ func (p Profile) SelectTrip(key string, guest [32]byte, in SelectionRequest, gam
 		}
 		id := in.TripID
 		if id == "" {
-			id, err = p.games.Bind(p.ctx, p.tx, guest, in.Revision, p.owner)
+			id, err = p.games.Bind(p.ctx, p.tx, guest, in.Revision, p.owner, p.binding, [32]byte{})
 		} else {
 			err = p.resume(guest, current.Revision, id)
 		}
 		if err != nil {
 			return nil, err
 		}
-		t, err := p.Trip(id)
-		if err != nil {
-			return nil, err
-		}
-		return game.TripSnapshot(t)
+		return p.TripView(id, game)
 	})
 }
 
@@ -156,7 +191,7 @@ func (p Profile) resume(guest [32]byte, revision uint64, id string) error {
  WHERE t.id=? AND t.account_id=? AND a.session_hash<>?`, id, p.owner, guest[:]); err != nil {
 		return err
 	}
-	if _, err = p.tx.ExecContext(p.ctx, `UPDATE account_trips SET session_hash=NULL
+	if _, err = p.tx.ExecContext(p.ctx, `UPDATE account_trips SET session_hash=NULL,game_binding=NULL
  WHERE session_hash=? AND account_id=?`, guest[:], p.owner); err != nil {
 		return err
 	}
@@ -165,6 +200,6 @@ func (p Profile) resume(guest [32]byte, revision uint64, id string) error {
  WHERE a.session_hash=?`, id, p.owner, next, guest[:]); err != nil {
 		return err
 	}
-	_, err = p.tx.ExecContext(p.ctx, "UPDATE account_trips SET session_hash=?,revision=? WHERE id=? AND account_id=?", guest[:], next, id, p.owner)
+	_, err = p.tx.ExecContext(p.ctx, "UPDATE account_trips SET session_hash=?,game_binding=?,revision=? WHERE id=? AND account_id=?", guest[:], p.binding, next, id, p.owner)
 	return err
 }
