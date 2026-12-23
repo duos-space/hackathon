@@ -116,6 +116,13 @@ func TestSyncPaymentAndRefund(t *testing.T) {
 				return response(tc.get), nil
 			})
 			res, err := p.Sync(t.Context(), o)
+			if tc.get != "" {
+				if err != nil || res != (Result{ID: tc.want.ID, Status: "checking"}) || calls != 1 {
+					t.Fatal("окончательный статус до сверки или потеря идентификатора")
+				}
+				o.ProviderID = res.ID
+				res, err = p.Sync(t.Context(), o)
+			}
 			if err != nil || res != tc.want || (calls == 2) != (tc.get != "") {
 				t.Fatalf("unexpected sync result %v, %v, calls=%d", res, err, calls)
 			}
@@ -174,11 +181,15 @@ func TestSyncUncertainAndCanceled(t *testing.T) {
 			return response(strings.Replace(pending, "pending", "canceled", 1)), nil
 		}
 	})
+	created, err := p.Sync(t.Context(), o)
+	if err != nil || created != (Result{ID: "pay-1", Status: "checking"}) {
+		t.Fatal("идентификатор создания потерян")
+	}
+	o.ProviderID = created.ID
 	for i := 0; i < 3; i++ {
 		if got, err := p.Sync(t.Context(), o); err == nil || got != (Result{}) || strings.Contains(err.Error(), testSecret) {
 			t.Fatal("unverified success or leaked secret")
 		}
-		o.ProviderID = "pay-1"
 	}
 	if got, err := p.Sync(t.Context(), o); err != nil || got != (Result{"pay-1", "canceled", ""}) || calls != 5 {
 		t.Fatal("expected cancellation")

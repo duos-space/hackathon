@@ -18,11 +18,18 @@ type Agreement struct {
 
 var ErrDemoMissing = errors.New("нет подходящего предоплаченного заказа")
 
+// Сохраняем только привязку. URL формы и статусы перечитываем при повторе.
+type orderRef struct {
+	OrderID string `json:"orderId"`
+}
+
 func (p Profile) Agree(key string, in Agreement) (any, error) {
 	if in.Mode != "checkout" && in.Mode != "prepaid" || in.RouteVersion == "" {
 		return nil, model.ErrInvalidInput
 	}
+	replay := true
 	raw, err := p.Once(key, in, func() (any, error) {
+		replay = false
 		t, err := p.Trip(in.TripID)
 		if err != nil {
 			return nil, err
@@ -31,6 +38,9 @@ func (p Profile) Agree(key string, in Agreement) (any, error) {
 			return nil, model.ErrRevisionConflict
 		}
 		if t.Session.CatalogVersion != in.RouteVersion {
+			if in.Mode == "prepaid" {
+				return nil, ErrDemoMissing
+			}
 			return nil, model.ErrQuoteChanged
 		}
 		if t.Session.State.Stage != "revealed" || t.Session.State.Chosen == nil {
@@ -40,10 +50,7 @@ func (p Profile) Agree(key string, in Agreement) (any, error) {
 			return p.prepaid(t)
 		}
 		if t.OrderID != "" {
-			if t.OrderStatus == "draft" || t.OrderStatus == "reserved" {
-				return p.Order(t.OrderID)
-			}
-			return t.OrderID, nil
+			return orderRef{OrderID: t.OrderID}, nil
 		}
 		id := newID()
 		if err = p.CreateDraft(t.ID, id, in.Revision); err != nil {
@@ -55,30 +62,30 @@ func (p Profile) Agree(key string, in Agreement) (any, error) {
 		if err = p.appendSnapshot(draft); err != nil {
 			return nil, err
 		}
-		return p.Order(id)
+		return orderRef{OrderID: id}, nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	// Для оформленного заказа сохраняем только ссылку. В прежних записях
-	// журнала мог остаться снимок с уже отозванным номером билета.
-	var id string
-	if json.Unmarshal(raw, &id) != nil {
-		var saved struct{ OrderID, Status string }
-		if json.Unmarshal(raw, &saved) != nil {
-			return nil, model.ErrInvalidState
-		}
-		if saved.Status == "draft" || saved.Status == "reserved" {
-			return raw, nil
-		}
-		id = saved.OrderID
+	var ref orderRef
+	// У ранее записанных команд orderId есть в полном снимке заказа.
+	if json.Unmarshal(raw, &ref) != nil || !validProfileID(ref.OrderID) {
+		return nil, model.ErrInvalidState
 	}
-	view, err := p.Order(id)
-	if err != nil {
-		return nil, err
+	if replay && in.Mode == "prepaid" {
+		t, err := p.Trip(in.TripID)
+		if err != nil {
+			return nil, err
+		}
+		if t.Session.State.Chosen == nil || t.Session.CatalogVersion != in.RouteVersion || t.OrderID != "" && t.OrderID != ref.OrderID {
+			return nil, ErrDemoMissing
+		}
+		t.OrderID = ref.OrderID
+		if _, err = p.prepaid(t); err != nil {
+			return nil, err
+		}
 	}
-	data, err := json.Marshal(view)
-	return json.RawMessage(data), err
+	return p.Order(ref.OrderID)
 }
 
 func (p Profile) appendSnapshot(s checkout.Snapshot) error {

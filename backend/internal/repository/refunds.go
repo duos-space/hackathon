@@ -129,7 +129,7 @@ func (b Billing) saveRefund(ctx context.Context, op operation, r payments.Result
 		if err = event(ctx, tx, op, "refund", "confirmed", "open_order"); err != nil {
 			return err
 		}
-	} else if status != "pending" || op.expired {
+	} else if r.Status != "checking" && (status != "pending" || op.expired) {
 		if err = event(ctx, tx, op, "support", "refund_unconfirmed", "open_order"); err != nil {
 			return err
 		}

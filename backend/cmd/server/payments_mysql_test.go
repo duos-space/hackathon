@@ -100,7 +100,7 @@ type paidOrder struct {
 	Notifications []struct{ Kind, Status string }
 }
 
-func checkPayment(t *testing.T, b repository.Billing, provider *testProvider, holds *testHolds, token [32]byte, id string, total int64, outcome string, request func(string, string, string, string, int, any)) {
+func checkPayment(t *testing.T, b repository.Billing, provider *testProvider, holds *testHolds, token [32]byte, id string, total int64, outcome string, request func(string, string, string, string, int, any), replayAgreement func()) {
 	t.Helper()
 	ctx := t.Context()
 	db := b.DB
@@ -161,6 +161,7 @@ func checkPayment(t *testing.T, b repository.Billing, provider *testProvider, ho
 		t.Fatal("потеря ответа или дубли", first, len(provider.calls))
 	}
 	request("POST", path+"/payments", body, "second", 409, nil)
+	request("POST", path+"/payments", fmt.Sprintf(`{"quoteVersion":2,"totalKopecks":%d,"currency":"RUB"}`, total+1), "pay", 409, nil)
 	if outcome == "payment-window" {
 		exec("UPDATE payments SET created_at=UTC_TIMESTAMP(6)-INTERVAL 24 HOUR WHERE order_id=?", id)
 		advance()
@@ -207,12 +208,22 @@ func checkPayment(t *testing.T, b repository.Billing, provider *testProvider, ho
  SELECT order_id,3,supplier_version,currency,total_kopecks,valid_until FROM quotes WHERE order_id=? AND quote_version=2`, id)
 		exec(`INSERT INTO checkout_versions(order_id,quote_version,snapshot)
  SELECT order_id,3,JSON_SET(snapshot,'$.Trip.Quote.version',3) FROM checkout_versions WHERE order_id=? AND quote_version=2`, id)
+		if read().Payment.URL != "" {
+			t.Fatal("ссылка на оплату старой версии")
+		}
 	}
 	advance()
 	o := read()
 	if outcome == "payment-failed" {
 		if o.Payment.Status != "failed" || o.PaidKopecks != 0 || o.Status != "draft" || holds.held {
 			t.Fatal("неверный отказ", o)
+		}
+		// Снятие другой брони этого заказа не относится к старому отказу.
+		exec(`INSERT INTO checkout_holds(booking_id,order_id,state,deadline)
+ VALUES(REPLACE(UUID(),'-',''),?,'releasing',UTC_TIMESTAMP(6))`, id)
+		advance()
+		if len(o.Notifications) != 2 || len(read().Notifications) != len(o.Notifications) {
+			t.Fatal("лишнее обращение по другой брони")
 		}
 		return
 	}
@@ -271,6 +282,7 @@ func checkPayment(t *testing.T, b repository.Billing, provider *testProvider, ho
 		if full.Payment.Status != "refunded" || full.BalanceKopecks != 0 || len(full.Refunds) != 2 || full.RefundedKopecks != total {
 			t.Fatal("остаток", full)
 		}
+		replayAgreement()
 		return
 	}
 	checkJobCount(t, db, id, 0)
