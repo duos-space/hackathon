@@ -266,7 +266,7 @@ func (q Issuance) HandleCase(ctx context.Context, token [32]byte, key, id, actio
 	if !time.Now().Before(j.deadline) {
 		mode = "check"
 	}
-	number, result := q.contact(ctx, *j, mode, fmt.Sprintf("staff-%s-%x", j.id, c.hash[:10]))
+	ticket, result := q.contact(ctx, *j, mode, fmt.Sprintf("staff-%s-%x", j.id, c.hash[:10]))
 	// Отзыв прав и удаление сотрудника во время сверки вступают в силу
 	// до записи. Следующий сотрудник сверит тот же ключ у поставщика.
 	err = q.WithStaffAccess(ctx, token, permission, func(tx *sql.Tx, user *model.AccountSession) error {
@@ -281,7 +281,7 @@ func (q Issuance) HandleCase(ctx context.Context, token [32]byte, key, id, actio
 			return model.ErrActionUnavailable
 		}
 		if result == "confirmed" {
-			err = j.confirm(ctx, tx, number)
+			err = j.confirm(ctx, tx, ticket)
 		} else {
 			_, err = tx.ExecContext(ctx, "UPDATE issuance_jobs SET lease_until=NULL WHERE id=?", j.id)
 		}

@@ -390,6 +390,17 @@ it('не заменяет отсутствующий оплаченный зак
   expect(writes).toHaveLength(2)
 })
 
+it('не предлагает отмену во время сверки оплаченной брони до начала выписки', async () => {
+  const { replies, writes } = setup({ ...paying, payment: ready.payment, paidKopecks: ready.paidKopecks })
+  expect(await screen.findByText('Оплата подтверждена')).toBeVisible()
+  expect(screen.queryByText('Выбрать все для отмены')).toBeNull()
+  expect(screen.queryByLabelText(/Отменить услугу/)).toBeNull()
+  replies[base] = partial
+  click('Обновить заказ')
+  expect(await screen.findByText('Выбрать все для отмены')).toBeVisible()
+  expect(writes).toHaveLength(0)
+})
+
 it('при полной отмене отправляет все услуги один раз и ждет подтверждения возврата', async () => {
   const { writes } = setup(ready, {
     [base + '/cancellations']: {

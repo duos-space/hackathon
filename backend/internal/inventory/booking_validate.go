@@ -142,6 +142,26 @@ func (s ReservedService) checkTicket(t model.Trip, slot string) error {
 	return nil
 }
 
+// У выписанного билета использованные участки идут подряд с начала
+// маршрута. После последнего участка вся услуга переходит в used.
+func (s ReservedService) usedSegments() (int, error) {
+	used := 0
+	for i, leg := range s.Segments {
+		if leg.Status == "used" {
+			if used != i || (s.Status != "issued" && s.Status != "used") {
+				return 0, ErrUnavailable
+			}
+			used++
+		} else if leg.Status != s.Status {
+			return 0, ErrUnavailable
+		}
+	}
+	if len(s.Segments) == 0 || (used == len(s.Segments)) != (s.Status == "used") {
+		return 0, ErrUnavailable
+	}
+	return used, nil
+}
+
 func (s ReservedService) checkRoute(t model.Trip, slot string) error {
 	if s.Carrier == "" || len(s.Segments) != len(t.Segments) || len(s.Nights) != 0 ||
 		(s.Access != "early" && s.Access != "immediate" && s.Access != "boarding") {

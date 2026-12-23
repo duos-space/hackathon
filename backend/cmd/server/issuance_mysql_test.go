@@ -15,12 +15,13 @@ import (
 )
 
 type issuanceProbe struct {
-	mu          sync.Mutex
-	hotelKey    string
-	hotelCalls  int
-	issued      map[string]string
-	crash       context.CancelFunc
-	duringIssue func()
+	mu             sync.Mutex
+	hotelKey       string
+	partialOnRetry string
+	hotelCalls     int
+	issued         map[string]string
+	crash          context.CancelFunc
+	duringIssue    func()
 }
 
 func (h *testHolds) IssueService(ctx context.Context, trip model.Trip, booking, service, key, reminder, mode string) (string, error) {
@@ -35,6 +36,9 @@ func (h *testHolds) IssueService(ctx context.Context, trip model.Trip, booking, 
 	if h.issued[service] != "" {
 		if mode == "first" || h.issued[service] != key {
 			return "", model.ErrInvalidState
+		}
+		if h.partialOnRetry == service {
+			return "", &inventory.PartialUse{Number: "confirmed-" + service, Used: 1}
 		}
 		return "confirmed-" + service, nil
 	}

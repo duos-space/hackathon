@@ -178,24 +178,34 @@ func (q Issuance) ProcessOne(ctx context.Context) (bool, error) {
 	if j.attempt > 0 && j.urgent(now) || !now.Before(j.deadline) {
 		mode = "check"
 	}
-	number, result := q.contact(ctx, j, mode, fmt.Sprintf("remind-%s-%d", j.id, j.attempt))
-	return true, q.finish(ctx, j, number, result, mode == "check")
+	ticket, result := q.contact(ctx, j, mode, fmt.Sprintf("remind-%s-%d", j.id, j.attempt))
+	return true, q.finish(ctx, j, ticket, result, mode == "check")
 }
 
-func (q Issuance) contact(ctx context.Context, j issueJob, mode, reminder string) (string, string) {
+type issuedService struct {
+	number string
+	used   int
+}
+
+func (q Issuance) contact(ctx context.Context, j issueJob, mode, reminder string) (issuedService, string) {
 	if q.Supplier == nil {
-		return "", "unknown"
+		return issuedService{}, "unknown"
 	}
 	attempt, cancel := context.WithTimeout(ctx, attemptTimeout)
 	defer cancel()
 	number, err := q.Supplier.IssueService(attempt, j.snapshot.Trip, j.snapshot.BookingID, j.service, j.id, reminder, mode)
 	if err == nil && number != "" && len(number) <= 64 {
-		return number, "confirmed"
+		return issuedService{number: number}, "confirmed"
+	}
+	var partial *inventory.PartialUse
+	if errors.As(err, &partial) && j.service != "hotel" && partial.Used > 0 && partial.Used < len(j.snapshot.Trip.Segments) &&
+		partial.Number != "" && len(partial.Number) <= 64 {
+		return issuedService{number: partial.Number, used: partial.Used}, "confirmed"
 	}
 	if errors.Is(err, inventory.ErrNotIssued) {
-		return "", "failed"
+		return issuedService{}, "failed"
 	}
-	return "", "unknown"
+	return issuedService{}, "unknown"
 }
 
 func (j issueJob) lockResult(ctx context.Context, tx *sql.Tx, phase string) (bool, error) {
@@ -220,7 +230,7 @@ func (j issueJob) lockResult(ctx context.Context, tx *sql.Tx, phase string) (boo
 	return true, nil
 }
 
-func (q Issuance) finish(ctx context.Context, j issueJob, number, result string, stop bool) error {
+func (q Issuance) finish(ctx context.Context, j issueJob, ticket issuedService, result string, stop bool) error {
 	tx, err := q.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -241,7 +251,7 @@ func (q Issuance) finish(ctx context.Context, j issueJob, number, result string,
 		}
 	}
 	if result == "confirmed" {
-		err = j.confirm(ctx, tx, number)
+		err = j.confirm(ctx, tx, ticket)
 	} else {
 		err = j.wait(ctx, tx, now, stop)
 	}
@@ -280,19 +290,25 @@ func (j issueJob) wait(ctx context.Context, tx *sql.Tx, now time.Time, stop bool
 	return j.notify(ctx, tx, "support", now)
 }
 
-func (j issueJob) confirm(ctx context.Context, tx *sql.Tx, number string) error {
+func (j issueJob) confirm(ctx context.Context, tx *sql.Tx, ticket issuedService) error {
 	status := "issued"
 	query := "UPDATE tickets SET ticket_number=? WHERE order_id=? AND service_id=?"
 	if j.service == "hotel" {
 		status = "booked"
 		query = "UPDATE hotel_stays SET booking_number=? WHERE order_id=? AND service_id=?"
 	}
-	r, err := tx.ExecContext(ctx, query, number, j.order, j.service)
+	r, err := tx.ExecContext(ctx, query, ticket.number, j.order, j.service)
 	if err != nil {
 		return err
 	}
 	if n, err := r.RowsAffected(); err != nil || n != 1 {
 		return model.ErrInvalidState
+	}
+	if ticket.used > 0 {
+		if _, err = tx.ExecContext(ctx, `UPDATE ticket_segments SET status=IF(position<=?,'used','issued')
+ WHERE order_id=? AND service_id=?`, ticket.used, j.order, j.service); err != nil {
+			return err
+		}
 	}
 	if _, err = tx.ExecContext(ctx, "UPDATE services SET status=? WHERE order_id=? AND service_id=?", status, j.order, j.service); err != nil {
 		return err

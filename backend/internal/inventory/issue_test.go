@@ -39,6 +39,11 @@ func TestIssueService(t *testing.T) {
 		{"retry", "retry", "", []string{"issue", "hold-1", "remind", "issue"}, nil},
 		{"lost reply", "retry", "already", []string{"issue"}, nil},
 		{"lost reply after boarding", "retry", "boarding", []string{"issue"}, nil},
+		{"partial retry", "retry", "partial", []string{"issue"}, nil},
+		{"partial clarify", "clarify", "partial", []string{"issue"}, nil},
+		{"partial check", "check", "partial", []string{"issue"}, nil},
+		{"partial invalid document", "retry", "partial-invalid", []string{"issue"}, ErrUnavailable},
+		{"out of order use", "retry", "out-of-order", []string{"issue"}, ErrUnavailable},
 		{"issued by manager", "retry", "manual", []string{"issue", "hold-1"}, nil},
 		{"manual reminder", "clarify", "", []string{"issue", "hold-1", "remind"}, ErrNotIssued},
 		{"manual verification", "check", "", []string{"issue", "hold-1"}, ErrNotIssued},
@@ -68,6 +73,18 @@ func TestIssueService(t *testing.T) {
 				}
 				if r.Method == http.MethodGet && k == "issue" {
 					switch tc.scenario {
+					case "partial", "partial-invalid", "out-of-order":
+						issueReply(b, 1)
+						segment := 0
+						if tc.scenario == "out-of-order" {
+							segment = 1
+						}
+						now := time.Now().UTC()
+						b.Services[1].Segments[segment].BoardingAt = &now
+						b.Services[1].Segments[segment].Status = "used"
+						if tc.scenario == "partial-invalid" {
+							b.Services[1].Documents[0].Content = "ДЕМО\n{}"
+						}
 					case "boarding":
 						issueReply(b, 1)
 						now := time.Now().UTC()
@@ -123,6 +140,13 @@ func TestIssueService(t *testing.T) {
 			number, err := c.IssueService(t.Context(), trip, "hold-1", "ticket-slot-3", "issue", "remind", tc.mode)
 			mu.Lock()
 			defer mu.Unlock()
+			if tc.scenario == "partial" {
+				partial, ok := err.(*PartialUse)
+				if !ok || partial.Number != "DEMO-rail-south-hold-1-ticket-a3" || partial.Used != 1 || number != "" || !slices.Equal(calls, tc.want) {
+					t.Fatalf("сверка частично использованного билета: %v, %q, %v", calls, number, err)
+				}
+				return
+			}
 			if !slices.Equal(calls, tc.want) || err != tc.err || err == nil && number != "DEMO-rail-south-hold-1-ticket-a3" || err != nil && number != "" {
 				t.Fatalf("запросы %v, номер %q, ошибка %v", calls, number, err)
 			}

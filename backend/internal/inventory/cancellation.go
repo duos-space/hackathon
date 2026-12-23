@@ -9,7 +9,7 @@ import (
 	"github.com/duos-space/hackathon/backend/internal/model"
 )
 
-// PartialUse означает отказ в отмене билета с действующим продолжением.
+// PartialUse сообщает о частичном использовании при сверке выписки или отмены.
 // У симулятора участки используются строго по порядку.
 type PartialUse struct {
 	Number string
@@ -83,37 +83,31 @@ func (s ReservedService) cancellationState(t model.Trip, ids []string, slot stri
 			return false, ErrUnavailable
 		}
 	} else {
-		if s.Passenger == "" || s.ID != "ticket-"+s.Passenger || len(s.Segments) == 0 || s.checkRoute(t, slot) != nil || s.Status == "booked" {
+		if s.Passenger == "" || s.ID != "ticket-"+s.Passenger || s.checkRoute(t, slot) != nil || s.Status == "booked" {
 			return false, ErrUnavailable
 		}
-		for i, leg := range s.Segments {
-			if leg.Status == "used" {
-				if used != i || (s.Status != "issued" && s.Status != "used") {
-					return false, ErrUnavailable
-				}
-				used++
-			} else if leg.Status != s.Status {
-				return false, ErrUnavailable
-			}
+		var err error
+		used, err = s.usedSegments()
+		if err != nil {
+			return false, err
 		}
 	}
 	if s.Status == "used" {
-		if used != len(s.Segments) {
-			return false, ErrUnavailable
-		}
 		return false, model.ErrActionUnavailable
 	}
 	if used > 0 {
-		if used == len(s.Segments) || s.Number == "" || len(s.Number) > 64 {
+		if s.Number == "" || len(s.Number) > 64 {
 			return false, ErrUnavailable
 		}
 		return false, &PartialUse{Number: s.Number, Used: used}
 	}
-	if s.Status == "expired" && s.Number != "" {
-		return false, ErrUnavailable
-	}
 	switch s.Status {
 	case "cancelled", "expired":
+		// Симулятор сохраняет номер отмененной услуги в истории, но
+		// действующие документы должен отозвать до начала возврата.
+		if len(s.Documents) != 0 || (s.Status == "expired" && s.Number != "") {
+			return false, ErrUnavailable
+		}
 		return true, nil
 	case "reserved", "issued", "booked":
 		return false, nil

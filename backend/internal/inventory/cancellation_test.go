@@ -89,6 +89,14 @@ func TestCancelServiceVerification(t *testing.T) {
 		{"inconsistent", "ticket-slot-1", func(b *Booking) { b.Services[0].Status = "cancelled" }, ErrUnavailable},
 		{"unknown", "hotel", func(b *Booking) { b.Services[2].Status = "unknown" }, ErrUnavailable},
 		{"expired", "hotel", func(b *Booking) { b.Services[2].Status = "expired"; b.Services = b.Services[2:] }, nil},
+		{"cancelled with active voucher", "hotel", func(b *Booking) {
+			issueReply(*b, 2)
+			b.Services[2].Status = "cancelled"
+		}, ErrUnavailable},
+		{"expired with document", "hotel", func(b *Booking) {
+			b.Services[2].Status = "expired"
+			b.Services[2].Documents = []ServiceDocument{{ID: "voucher"}}
+		}, ErrUnavailable},
 		{"already cancelled", "hotel", func(b *Booking) { b.Services[2].Status = "cancelled" }, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

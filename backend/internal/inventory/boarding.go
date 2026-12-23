@@ -48,18 +48,8 @@ func (b Booking) Boarding(t model.Trip, booking string, numbers map[string]strin
 		if s.Status != "issued" || s.checkRoute(t, slot) != nil {
 			return "closed", "verification_failed"
 		}
-		remaining := false
-		for _, leg := range s.Segments {
-			switch leg.Status {
-			case "used":
-				if remaining {
-					return "closed", "verification_failed"
-				}
-			case "issued":
-				remaining = true
-			default:
-				return "closed", "verification_failed"
-			}
+		if _, err := s.usedSegments(); err != nil {
+			return "closed", "verification_failed"
 		}
 		if id != game {
 			continue

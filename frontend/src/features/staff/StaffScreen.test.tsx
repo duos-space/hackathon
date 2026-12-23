@@ -93,6 +93,32 @@ it('с view скрывает данные и команды, находит об
   ])
 })
 
+const refundCase = {
+  caseId: 'payment-case', orderId: order.orderId, status: 'open', attempts: [], replacements: [],
+  refund: { refundId: 'r1', paymentId: 'p1', serviceIds: ['s4'], amountKopecks: 299333, status: 'failed' },
+}
+
+it('находит обращение по выписке среди финансовых обращений на разных страницах', async () => {
+  const { respond, open, api } = await setup(['view'])
+  await open()
+  respond({ items: [refundCase], nextCursor: 'next' },
+    { items: [{ ...refundCase, caseId: 'closed', status: 'closed' }, ...cases.items] })
+  await click('Обращение case-01')
+  expect(screen.getByText(/В работе/)).toBeVisible()
+  expect(api.mock.lastCall?.[0]).toBe('/staff/cases?cursor=next')
+})
+
+it.each([
+  { ...refundCase, serviceId: 's4', deadline: cases.items[0]!.deadline },
+  { ...refundCase, refund: { ...refundCase.refund, serviceIds: [] } },
+])('отклоняет страницу с противоречивым или неполным обращением', async invalid => {
+  const { respond, open } = await setup(['view'])
+  await open()
+  respond({ items: [invalid, ...cases.items] })
+  await click('Обращение case-01')
+  expect(screen.getByRole('alert')).toHaveTextContent('Не удалось подтвердить результат')
+})
+
 it('после отзыва убирает защищенные данные, закрывает документ и освобождает URL', async () => {
   const createObjectURL = vi.fn(() => 'blob:demo')
   const revokeObjectURL = vi.fn()

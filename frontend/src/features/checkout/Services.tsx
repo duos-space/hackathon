@@ -27,8 +27,9 @@ export function Services({ order, onCancel, onDownload }: Props) {
   const [confirm, setConfirm] = useState(false)
   const { services, quote, passengers, documents } = order
   const name = (id: string) => passengers.find(p => p.passengerId === id)?.displayName
-  const cancellable = services.filter(s => order.paidKopecks > 0 &&
-    ['waiting', 'issued', 'booked', 'issuing', 'reserved'].includes(s.status) &&
+  const canCancel = order.paidKopecks > 0 && ['issuing', 'partial', 'complete'].includes(order.status)
+  const cancellable = services.filter(s => canCancel &&
+    ['waiting', 'issued', 'booked', 'issuing'].includes(s.status) &&
     !('segments' in s.details && s.details.segments.some(segment => segment.status === 'used')))
   const amount = quote.lines.reduce((sum, line) => sum + (cancel.includes(line.serviceId) ? line.totalKopecks : 0), 0)
   function choose(ids: string[]) {

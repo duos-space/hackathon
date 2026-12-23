@@ -125,14 +125,22 @@ func (r issueRef) inspect(b Booking) (string, error) {
 			return "", ErrUnavailable
 		}
 	}
+	used := 0
 	state, kind := "issued", "receipt"
 	if r.remote == "hotel" {
 		state, kind = "booked", "voucher"
 		if s.checkHotel(t, r.guests) != nil {
 			return "", ErrUnavailable
 		}
-	} else if "ticket-"+s.Passenger != r.remote || s.checkTicket(t, r.slot) != nil {
-		return "", ErrUnavailable
+	} else {
+		if "ticket-"+s.Passenger != r.remote || s.checkRoute(t, r.slot) != nil {
+			return "", ErrUnavailable
+		}
+		var err error
+		used, err = s.usedSegments()
+		if err != nil {
+			return "", err
+		}
 	}
 	if s.Status == "reserved" && s.Number == "" && len(s.Documents) == 0 {
 		return "", ErrNotIssued
@@ -140,6 +148,9 @@ func (r issueRef) inspect(b Booking) (string, error) {
 	want := "DEMO-" + b.RouteID + "-" + b.ID + "-" + r.remote
 	if s.Status != state || s.Number != want || !s.validDocuments(kind) {
 		return "", ErrUnavailable
+	}
+	if used > 0 {
+		return "", &PartialUse{Number: s.Number, Used: used}
 	}
 	return s.Number, nil
 }
@@ -149,10 +160,11 @@ func (r issueRef) inspect(b Booking) (string, error) {
 func (s ReservedService) validDocuments(kind string) bool {
 	docs := s.Documents
 	s.Documents = nil
-	// Событие посадки могло прийти после формирования оригинала.
+	// Посадка и использование участков могли произойти после формирования оригинала.
 	s.Segments = slices.Clone(s.Segments)
 	for i := range s.Segments {
 		s.Segments[i].BoardingAt = nil
+		s.Segments[i].Status = "issued"
 	}
 	if s.Access == "boarding" {
 		if len(docs) != 2 || docs[1] != (ServiceDocument{s.Number + "-admission", "admission", 1, "ДЕМО. Допуск " + s.Number}) {

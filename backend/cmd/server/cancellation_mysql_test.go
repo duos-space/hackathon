@@ -40,7 +40,7 @@ func TestMySQLCancellation(t *testing.T) {
 	if os.Getenv("TEST_MYSQL_SCHEMA") != "ready" {
 		t.Skip("нужна изолированная MySQL")
 	}
-	for _, scenario := range []string{"payment-cancel", "payment-cancel-all", "payment-cancel-late", "payment-cancel-manual", "payment-cancel-zero-first", "payment-cancel-zero-last", "payment-cancel-segment", "payment-cancel-declined", "payment-cancel-usedcase", "payment-cancel-free-game"} {
+	for _, scenario := range []string{"payment-cancel", "payment-cancel-all", "payment-cancel-late", "payment-cancel-manual", "payment-cancel-zero-first", "payment-cancel-zero-last", "payment-cancel-segment", "payment-cancel-recovered", "payment-cancel-declined", "payment-cancel-usedcase", "payment-cancel-free-game"} {
 		t.Run(scenario, func(t *testing.T) { checkCheckout(t, scenario) })
 	}
 }
@@ -125,6 +125,19 @@ func checkCancellation(t *testing.T, b repository.Billing, provider *testProvide
 		}
 	}
 	exec("UPDATE issuance_jobs SET deadline=UTC_TIMESTAMP(6)+INTERVAL 5 MINUTE WHERE order_id=?", id)
+	if outcome == "payment-cancel-recovered" {
+		// Первая выписка удалась у поставщика. Ответ потерян, а при
+		// восстановлении по тому же ключу первый участок уже использован.
+		h.partialOnRetry = "ticket-slot-2"
+		exec("UPDATE issuance_jobs SET run_at=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND WHERE order_id=? AND service_id=?", id, h.partialOnRetry)
+		step, abort := context.WithCancel(ctx)
+		defer abort()
+		h.crash = abort
+		if ok, err := q.ProcessOne(step); !ok || !errors.Is(err, context.Canceled) {
+			t.Fatal("не воспроизведен обрыв выписки", ok, err)
+		}
+		exec("UPDATE issuance_jobs SET lease_until=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND WHERE order_id=? AND phase='running'", id)
+	}
 	if outcome == "payment-cancel-late" {
 		// Поставщик уже выписал билет, ответ еще в пути.
 		exec("UPDATE issuance_jobs SET run_at=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND WHERE order_id=? AND service_id=?", id, game)
@@ -159,26 +172,28 @@ func checkCancellation(t *testing.T, b repository.Billing, provider *testProvide
 		}
 		return
 	}
-	if outcome == "payment-cancel-segment" {
+	if outcome == "payment-cancel-segment" || outcome == "payment-cancel-recovered" {
 		ticket := &h.Booking.Services[1]
 		ticket.Number = "confirmed-ticket-slot-2"
 		ticket.Status = "issued"
 		ticket.Segments[0].Status = "used"
 		ticket.Segments[1].Status = "issued"
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Method != "GET" {
-				t.Error("лишний запрос отмены использованного билета")
+		if outcome == "payment-cancel-segment" {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != "GET" {
+					t.Error("лишний запрос отмены использованного билета")
+				}
+				json.NewEncoder(w).Encode(h.Booking)
+			}))
+			defer server.Close()
+			remote, err := inventory.NewReservations(server.URL, strings.Repeat("x", 32))
+			if err != nil {
+				t.Fatal(err)
 			}
-			json.NewEncoder(w).Encode(h.Booking)
-		}))
-		defer server.Close()
-		remote, err := inventory.NewReservations(server.URL, strings.Repeat("x", 32))
-		if err != nil {
-			t.Fatal(err)
+			worker.Supplier = remote
+			cancel("attempt", 200, "ticket-slot-2")
+			run()
 		}
-		worker.Supplier = remote
-		cancel("attempt", 200, "ticket-slot-2")
-		run()
 		order := read()
 		for _, s := range order.Services {
 			if s.ServiceID == "ticket-slot-2" {
