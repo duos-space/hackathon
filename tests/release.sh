@@ -143,14 +143,38 @@ reserve_password=$(sed -n 's/^DB_PASSWORD=//p' "$tmp/reserve.env")
 query <<SQL
 CREATE DATABASE reserve;
 CREATE USER 'reader26'@'%' IDENTIFIED BY '$reserve_password' REQUIRE SSL;
-GRANT SELECT, INSERT, UPDATE ON reserve.* TO 'reader26'@'%';
+GRANT SELECT ON reserve.* TO 'reader26'@'%';
 GRANT ALL ON reserve.* TO 'tester'@'%';
 SQL
 select_database reserve
 compose run --rm --no-deps migrate up
-compose up -d reserve
+# Схема уже готова. Проверяем отсутствие каждого права записи по отдельности.
+expect_write_refusal() {
+  compose up -d --force-recreate reserve
+  local id
+  id=$(compose ps -aq reserve)
+  for attempt in {1..12}; do
+    if [[ $(docker inspect -f '{{.State.Status}}' "$id") == exited ]]; then
+      [[ $(docker inspect -f '{{.State.ExitCode}}' "$id") == 1 ]]
+      docker logs "$id" 2>&1 | grep -q 'недостаточно прав'
+      [[ $(query <<< 'SELECT COUNT(*) FROM reserve.adventures') == 0 ]]
+      return 0
+    fi
+    sleep 1
+  done
+  echo "Сервер не остановился без права $1" >&2
+  exit 1
+}
+query <<< "GRANT UPDATE ON reserve.* TO 'reader26'@'%'"
+expect_write_refusal INSERT
+query <<< "REVOKE UPDATE ON reserve.* FROM 'reader26'@'%'; GRANT INSERT ON reserve.* TO 'reader26'@'%'"
+expect_write_refusal UPDATE
+query <<< "GRANT UPDATE ON reserve.* TO 'reader26'@'%'"
+compose up -d --force-recreate reserve
 reserve_url=http://$(compose port reserve 8080)/api/v1/adventure
-curl -fsS --retry 5 --retry-connrefused --retry-delay 1 -H 'X-Forwarded-Proto: https' \
+curl -fsS --retry 5 --retry-connrefused --retry-delay 1 "${reserve_url%/api/v1/adventure}/health" | jq -e '.status == "ok"'
+[[ $(query <<< 'SELECT COUNT(*) FROM reserve.adventures') == 0 ]]
+curl -fsS -H 'X-Forwarded-Proto: https' \
   -D "$tmp/reserve-headers" "$reserve_url" | jq -e '.stage == "form" and .revision == 0'
 grep -i '^X-Adventure-Generation:' "$tmp/reserve-headers" > "$tmp/second"
 if cmp -s "$tmp/second" "$tmp/generation"; then exit 1; fi

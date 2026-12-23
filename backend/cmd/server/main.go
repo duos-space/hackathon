@@ -91,6 +91,10 @@ func checkRelease(db *sql.DB, versions *catalog.Catalog) error {
 		logDatabaseFailure(err)
 		return errors.New("БД не готова к запуску")
 	}
+	if err := repository.CheckSessionWrites(ctx, db, catalogID); err != nil {
+		logDatabaseFailure(err)
+		return errors.New("не удалось проверить запись сессии")
+	}
 	return nil
 }
 

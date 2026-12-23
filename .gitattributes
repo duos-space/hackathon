@@ -1,2 +1,4 @@
 supplier/.env.example text eol=lf
 supplier/**/*.sh text eol=lf
+deploy/*.sh text eol=lf
+tests/release.sh text eol=lf

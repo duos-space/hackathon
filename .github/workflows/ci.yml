@@ -65,6 +65,16 @@ jobs:
           sh scripts/init-env.sh
           docker compose --profile tools config --quiet
           python3 scripts/check-docs.py
+          python3 tests/test_northflank.py
+          checkout=$(mktemp -d)
+          git ls-files -z -- 'deploy/*.sh' tests/release.sh | git -c core.autocrlf=true checkout-index --prefix="$checkout/" -z --stdin
+          for script in "$checkout"/deploy/*.sh "$checkout"/tests/release.sh; do
+            if grep -q $'\r' "$script"; then
+              echo "Use LF for $script"
+              exit 1
+            fi
+            bash -n "$script"
+          done
 
       - name: Check demo routes and postcard files
         run: |
