@@ -40,6 +40,7 @@
   "consents": [
     {
       "travellerId": "traveller-1",
+      "demoProfileId": "profile-1",
       "policyVersion": 1,
       "authority": "self",
       "passengerId": "a1",
@@ -49,6 +50,7 @@
     },
     {
       "travellerId": "traveller-2",
+      "demoProfileId": "profile-2",
       "policyVersion": 1,
       "authority": "representative",
       "passengerId": "a2",
@@ -58,6 +60,7 @@
     },
     {
       "travellerId": "traveller-3",
+      "demoProfileId": "profile-3",
       "policyVersion": 1,
       "authority": "representative",
       "passengerId": "a3",
@@ -246,6 +249,24 @@
       "kind": "payment",
       "status": "Оплачено",
       "action": "Проверить заказ",
+      "urgent": false,
+      "deliveries": []
+    },
+    {
+      "eventId": "event-issue",
+      "occurredAt": "2026-12-23T10:12:30+03:00",
+      "kind": "issue",
+      "status": "Билеты выписаны",
+      "action": "Проверить услуги",
+      "urgent": false,
+      "deliveries": []
+    },
+    {
+      "eventId": "event-document",
+      "occurredAt": "2026-12-23T10:14:00+03:00",
+      "kind": "document",
+      "status": "Документы готовы",
+      "action": "Открыть документы",
       "urgent": false,
       "deliveries": []
     },

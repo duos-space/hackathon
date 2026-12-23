@@ -40,6 +40,7 @@
   "consents": [
     {
       "travellerId": "traveller-1",
+      "demoProfileId": "profile-1",
       "policyVersion": 1,
       "authority": "self",
       "passengerId": "a1",
@@ -49,6 +50,7 @@
     },
     {
       "travellerId": "traveller-2",
+      "demoProfileId": "profile-2",
       "policyVersion": 1,
       "authority": "representative",
       "passengerId": "a2",
@@ -58,6 +60,7 @@
     },
     {
       "travellerId": "traveller-3",
+      "demoProfileId": "profile-3",
       "policyVersion": 1,
       "authority": "representative",
       "passengerId": "a3",
@@ -236,6 +239,7 @@
   "history": [
     {"occurredAt":"2026-12-23T10:11:00+03:00","status":"reserved"},
     {"occurredAt":"2026-12-23T10:12:00+03:00","status":"issuing"},
+    {"occurredAt":"2026-12-23T10:13:00+03:00","status":"waiting","serviceId":"s4"},
     {"occurredAt":"2026-12-23T10:13:00+03:00","status":"partial"}
   ],
   "notifications": [
@@ -249,20 +253,47 @@
       "deliveries": []
     },
     {
-      "eventId": "event-2",
-      "occurredAt": "2026-12-24T07:40:00+03:00",
-      "kind": "boarding",
-      "status": "Посадка открыта",
-      "action": "Открыть билет",
+      "eventId": "event-issue",
+      "occurredAt": "2026-12-23T10:12:30+03:00",
+      "kind": "issue",
+      "status": "Билеты выписаны",
+      "action": "Проверить услуги",
+      "urgent": false,
+      "deliveries": []
+    },
+    {
+      "eventId": "event-waiting",
+      "occurredAt": "2026-12-23T10:13:00+03:00",
+      "kind": "waiting",
+      "status": "Бронь отеля в ожидании",
+      "action": "Следить за статусом",
       "urgent": false,
       "deliveries": []
     },
     {
       "eventId": "event-3",
-      "occurredAt": "2026-12-24T07:40:00+03:00",
+      "occurredAt": "2026-12-23T10:13:56+03:00",
       "kind": "support",
-      "status": "В ожидании",
+      "status": "Передано менеджеру",
       "action": "Открыть обращение",
+      "urgent": false,
+      "deliveries": []
+    },
+    {
+      "eventId": "event-document",
+      "occurredAt": "2026-12-23T10:14:00+03:00",
+      "kind": "document",
+      "status": "Билеты готовы",
+      "action": "Открыть документы",
+      "urgent": false,
+      "deliveries": []
+    },
+    {
+      "eventId": "event-2",
+      "occurredAt": "2026-12-24T07:40:00+03:00",
+      "kind": "boarding",
+      "status": "Посадка открыта",
+      "action": "Открыть билет",
       "urgent": false,
       "deliveries": []
     }

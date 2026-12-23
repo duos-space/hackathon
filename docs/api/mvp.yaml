@@ -38,6 +38,30 @@ x-websocket:
           position: { type: integer, minimum: 1, maximum: 5 }
           pointId: { $ref: '#/components/schemas/Id' }
           coordinates: { $ref: '#/components/schemas/Coordinate' }
+x-staff-websocket:
+  path: /api/v1/staff/access-events
+  security: [{ account: [] }]
+  handshake: 101
+  description: Каждая служебная вкладка до показа данных открывает отдельный канал сессии без подписки на поездку. При отзыве или потере связи закрыть доступ.
+  heartbeatSeconds: 5
+  timeoutSeconds: 10
+  messages:
+    active:
+      schema:
+        type: object
+        additionalProperties: false
+        required: [type, accountId, offlineBinding]
+        properties:
+          type: { type: string, enum: [active] }
+          accountId: { $ref: '#/components/schemas/Id' }
+          offlineBinding: { $ref: '#/components/schemas/Id' }
+    revoked:
+      schema:
+        type: object
+        additionalProperties: false
+        required: [type]
+        properties:
+          type: { type: string, enum: [revoked] }
 paths:
   /api/v1/adventure:
     get:
@@ -385,6 +409,7 @@ paths:
         '503': { $ref: './openapi.yaml#/components/responses/Unavailable' }
     post:
       operationId: bindSelection
+      description: В одной транзакции сверить expectedAccountId с владельцем сессии, поколение и ревизию с игрой. При смене аккаунта вернуть 409 revision_conflict без привязки.
       summary: Закрепить раскрытую игру за вошедшим владельцем или вернуть существующую поездку
       security: [{ account: [], guest: [] }]
       parameters:
@@ -427,6 +452,7 @@ paths:
   /api/v1/trips/{tripId}/resume:
     post:
       operationId: resumeTrip
+      description: Сверить expectedAccountId с владельцем сессии до восстановления. При смене аккаунта вернуть 409 revision_conflict.
       summary: Восстановить выбранную поездку владельца в текущей игровой сессии
       security: [{ account: [], guest: [] }]
       parameters:
@@ -475,6 +501,7 @@ paths:
   /api/v1/orders/{orderId}:
     get:
       operationId: getOrder
+      description: Для сотрудника без protected вернуть обезличенных пассажиров, пустые consents и documents. Исключить ticketNumber, bookingNumber и checkoutUrl.
       summary: Восстановить заказ, статусы, историю и готовность
       parameters:
         - { name: orderId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
@@ -495,6 +522,7 @@ paths:
   /api/v1/orders/{orderId}/refresh:
     post:
       operationId: refreshOrder
+      description: При фиксации пассажиров проверить пары travellerId и demoProfileId. При замене или удалении профиля вернуть 409 revision_conflict без сохранения согласий и резервирования.
       summary: Проверить согласия и обновить все резервы одной версии
       parameters:
         - { name: orderId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
@@ -633,6 +661,7 @@ paths:
   /api/v1/staff/cases:
     get:
       operationId: listCases
+      description: Возвращать согласованные replacements для открытых обращений только при наличии view и reissue. В остальных случаях массив пуст.
       summary: Получить очередь обращений поддержки
       parameters:
         - { $ref: '#/components/parameters/Cursor' }
@@ -642,6 +671,8 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Cases' }
+              examples:
+                cases: { externalValue: ./fixtures/mvp/cases.json }
         '401': { $ref: '#/components/responses/Authentication' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '422': { $ref: './openapi.yaml#/components/responses/Invalid' }
@@ -649,6 +680,7 @@ paths:
   /api/v1/staff/cases/{caseId}/actions:
     post:
       operationId: handleCase
+      description: Для replace повторно проверить права, обращение, услугу, согласование и срок replacementId. Чужая или утратившая силу замена дает 409 action_unavailable без изменения заказа.
       summary: Выполнить разрешенное действие по обращению
       parameters:
         - { name: caseId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
@@ -658,6 +690,8 @@ paths:
         content:
           application/json:
             schema: { $ref: '#/components/schemas/CaseCommand' }
+            examples:
+              replace: { externalValue: ./fixtures/mvp/replace.json }
       responses:
         '200':
           description: Актуальное состояние
@@ -954,8 +988,9 @@ components:
     Selection:
       type: object
       additionalProperties: false
-      required: [revision]
+      required: [revision, expectedAccountId]
       properties:
+        expectedAccountId: { $ref: '#/components/schemas/Id' }
         revision: { $ref: '#/components/schemas/Revision' }
     TripSummary:
       type: object
@@ -990,8 +1025,10 @@ components:
     Itinerary:
       type: object
       additionalProperties: false
-      required: [legs, hotel, checkIn, checkOut, totalKopecks, cancellationTerms, earlyDisclosure]
+      required: [adults, children, legs, hotel, checkIn, checkOut, totalKopecks, cancellationTerms, earlyDisclosure]
       properties:
+        adults: { $ref: './openapi.yaml#/components/schemas/SearchFields/properties/adults' }
+        children: { $ref: './openapi.yaml#/components/schemas/SearchFields/properties/children' }
         legs: { type: array, minItems: 1, uniqueItems: true, items: { $ref: '#/components/schemas/Leg' } }
         hotel: { $ref: '#/components/schemas/Id' }
         checkIn: { type: string, format: date }
@@ -1042,9 +1079,10 @@ components:
     Consent:
       type: object
       additionalProperties: false
-      required: [travellerId, policyVersion, authority, accepted]
+      required: [travellerId, demoProfileId, policyVersion, authority, accepted]
       properties:
         travellerId: { $ref: '#/components/schemas/Id' }
+        demoProfileId: { $ref: '#/components/schemas/Id' }
         policyVersion: { $ref: '#/components/schemas/Version' }
         authority: { type: string, enum: [self, representative] }
         accepted: { type: boolean, enum: [true] }
@@ -1066,10 +1104,11 @@ components:
     ConsentRecord:
       type: object
       additionalProperties: false
-      required: [passengerId, travellerId, policyVersion, purpose, grantedAt, grantedBy, authority]
+      required: [passengerId, travellerId, demoProfileId, policyVersion, purpose, grantedAt, grantedBy, authority]
       properties:
         passengerId: { $ref: '#/components/schemas/Id' }
         travellerId: { $ref: '#/components/schemas/Id' }
+        demoProfileId: { $ref: '#/components/schemas/Id' }
         policyVersion: { $ref: '#/components/schemas/Version' }
         purpose: { $ref: '#/components/schemas/Id' }
         grantedAt: { $ref: '#/components/schemas/Time' }
@@ -1305,16 +1344,25 @@ components:
         occurredAt: { $ref: '#/components/schemas/Time' }
         result: { type: string, enum: [failed, unknown, confirmed] }
         providerReply: { $ref: '#/components/schemas/Id' }
+    Replacement:
+      type: object
+      additionalProperties: false
+      required: [replacementId, description, validUntil]
+      properties:
+        replacementId: { $ref: '#/components/schemas/Id' }
+        description: { $ref: '#/components/schemas/Id' }
+        validUntil: { $ref: '#/components/schemas/Time' }
     Case:
       type: object
       additionalProperties: false
-      required: [caseId, orderId, serviceId, deadline, status, attempts]
+      required: [caseId, orderId, serviceId, deadline, status, attempts, replacements]
       properties:
         caseId: { $ref: '#/components/schemas/Id' }
         orderId: { $ref: '#/components/schemas/Id' }
         serviceId: { $ref: '#/components/schemas/Id' }
         deadline: { $ref: '#/components/schemas/Time' }
         status: { type: string, enum: [open, in_progress, closed] }
+        replacements: { type: array, uniqueItems: true, items: { $ref: '#/components/schemas/Replacement' } }
         attempts: { type: array, uniqueItems: true, items: { $ref: '#/components/schemas/Attempt' } }
     Cases:
       type: object

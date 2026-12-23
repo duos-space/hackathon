@@ -20,6 +20,8 @@
     }
   },
   "itinerary": {
+    "adults": 2,
+    "children": 1,
     "legs": [
       {
         "from": "Москва",

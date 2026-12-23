@@ -1,8 +1,8 @@
 {
   "quoteVersion": 1,
   "consents": [
-    {"travellerId":"traveller-1","policyVersion":1,"authority":"self","accepted":true},
-    {"travellerId":"traveller-2","policyVersion":1,"authority":"representative","accepted":true},
-    {"travellerId":"traveller-3","policyVersion":1,"authority":"representative","accepted":true}
+    {"travellerId":"traveller-1","demoProfileId":"profile-1","policyVersion":1,"authority":"self","accepted":true},
+    {"travellerId":"traveller-2","demoProfileId":"profile-2","policyVersion":1,"authority":"representative","accepted":true},
+    {"travellerId":"traveller-3","demoProfileId":"profile-3","policyVersion":1,"authority":"representative","accepted":true}
   ]
 }
