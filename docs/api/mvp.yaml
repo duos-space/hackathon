@@ -1286,10 +1286,19 @@ components:
       type: object
       additionalProperties: false
       required: [eventId, occurredAt, kind, status, action, urgent, deliveries]
+      oneOf:
+        - properties:
+            kind: { type: string, enum: [waiting] }
+            serviceId: { $ref: '#/components/schemas/Id' }
+          required: [serviceId]
+        - properties:
+            kind: { type: string, enum: [payment, issue, support, document, change, boarding, cancellation, refund, delay] }
+            serviceId: { not: {} }
       properties:
         eventId: { $ref: '#/components/schemas/Id' }
         occurredAt: { $ref: '#/components/schemas/Time' }
-        kind: { type: string, enum: [payment, issue, waiting, support, document, change, boarding, cancellation, refund, delay] }
+        kind: { type: string }
+        serviceId: { type: string, description: Идентификатор услуги только для уведомления waiting }
         status: { $ref: '#/components/schemas/Id' }
         action: { $ref: '#/components/schemas/Id' }
         urgent: { type: boolean }

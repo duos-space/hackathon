@@ -366,14 +366,15 @@ def check_notifications(order):
     if Counter(recorded) != Counter(waited):
         raise ValueError("Неполная или неверная история ожидания услуг")
     expected = Counter(["payment", "issue", "document", "boarding"])
-    expected["waiting"] = len(waited)
     if any(s.get("caseId") for s in order["services"]):
         expected["support"] = 1
     if order["refunds"]:
         expected.update(("cancellation", "refund"))
     events = order["notifications"]
+    notified = Counter(e.get("serviceId") for e in events if e["kind"] == "waiting")
     if (len({e["eventId"] for e in events}) != len(events)
-            or Counter(e["kind"] for e in events) != expected):
+            or notified != Counter(waited)
+            or Counter(e["kind"] for e in events if e["kind"] != "waiting") != expected):
         raise ValueError("Неполная история уведомлений или повтор события")
 
 
@@ -786,6 +787,32 @@ class MVPContract(unittest.TestCase):
         change["serviceId"] = "s1"
         with self.assertRaisesRegex(ValueError, "история ожидания"):
             check_notifications(first_failure)
+
+    def test_waiting_per_service(self):
+        order = sample("partial")
+        hotel_event = next(e for e in order["notifications"] if e["kind"] == "waiting")
+        ticket = order["services"][0]
+        # Билет уже выписан после повтора. Отель все еще в ожидании.
+        ticket["retries"] = 1
+        order["history"].insert(2, dict(status="waiting", serviceId=ticket["serviceId"],
+                                        occurredAt="2026-12-23T10:12:10+03:00"))
+        ticket_event = dict(hotel_event, eventId="waiting-ticket", serviceId=ticket["serviceId"],
+                            occurredAt="2026-12-23T10:12:10+03:00", status="Билет в ожидании")
+        order["notifications"].insert(1, ticket_event)
+        check_mvp({"$ref": "#/components/schemas/Order"}, order)
+        check_paid_order(order)
+
+        for service_id in (hotel_event["serviceId"], "unknown"):
+            ticket_event["serviceId"] = service_id
+            with self.subTest(service_id=service_id), self.assertRaisesRegex(ValueError, "уведомлений"):
+                check_paid_order(order)
+        del ticket_event["serviceId"]
+        with self.assertRaisesRegex(ValueError, "уведомлений"):
+            check_notifications(order)
+        with self.assertRaises(ValidationError):
+            check_mvp({"$ref": "#/components/schemas/Notification"}, ticket_event)
+        with self.assertRaises(ValidationError):
+            check_mvp({"$ref": "#/components/schemas/Notification"}, dict(hotel_event, kind="payment"))
 
     def test_missing_notifications(self):
         for name in ("ready", "partial", "cancelled"):

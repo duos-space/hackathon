@@ -265,6 +265,7 @@
       "eventId": "event-waiting",
       "occurredAt": "2026-12-23T10:13:00+03:00",
       "kind": "waiting",
+      "serviceId": "s4",
       "status": "Бронь отеля в ожидании",
       "action": "Следить за статусом",
       "urgent": false,
