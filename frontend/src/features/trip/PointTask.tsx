@@ -2,16 +2,17 @@ import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { ArrowDown, ArrowUp, MailCheck, RotateCcw } from 'lucide-react'
 import { Dialog } from 'radix-ui'
 import type { Postcard, Task } from '@/api/adventure'
-import type { Pending } from '@/api/client'
-import type { Errors } from '@/api/search'
 import { Button } from '@/components/ui/button'
 
 type Props = {
   task: Task
   card?: Postcard
-  pending: Pending
+  blocked: boolean
+  answering: boolean
+  error?: string
+  onEdit: () => void
   recovery: ReactNode
-  onAnswer: (ids: string[]) => Promise<Errors | undefined>
+  onAnswer: (ids: string[]) => void
 }
 
 const instructions = {
@@ -61,23 +62,24 @@ function OrderOptions({ options, onChange }: {
   )
 }
 
-export function PointTask({ task, card, pending, recovery, onAnswer }: Props) {
+export function PointTask({ task, card, blocked, answering, error, onEdit, recovery, onAnswer }: Props) {
   const { type, question, options, attempts, result } = task
   const [selection, setSelection] = useState(() => type === 'order' ? options : [])
-  const [error, setError] = useState('')
-  const blocked = !!pending || !!recovery
-  const answering = pending === 'answer'
+  const lastSubmit = useRef(-Infinity)
 
   function change(next: Task['options']) {
-    setError('')
+    lastSubmit.current = -Infinity
+    if (error) onEdit()
     setSelection(next)
   }
 
-  async function submit() {
+  function submit() {
     if (blocked || !selection.length) return
-    setError('')
-    const errors = await onAnswer(selection.map(option => option.id))
-    if (errors) setError(Object.values(errors).join(' '))
+    // Клавиатура и сенсорный ввод могут прислать два click с detail = 0.
+    const now = performance.now()
+    if (now - lastSubmit.current < 400) return
+    lastSubmit.current = now
+    onAnswer(selection.map(option => option.id))
   }
 
   return (
@@ -130,7 +132,10 @@ export function PointTask({ task, card, pending, recovery, onAnswer }: Props) {
       <div className="mt-5 flex flex-wrap gap-2">
         {!card && (
           <Button size="sm" disabled={blocked || !selection.length} className="grow"
-            onClick={event => { if (event.detail < 2) void submit() }}>
+            onKeyDown={event => {
+              if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault()
+            }}
+            onClick={event => { if (event.detail < 2) submit() }}>
             {answering ? 'Проверяем ответ…' : 'Проверить ответ'}
           </Button>
         )}

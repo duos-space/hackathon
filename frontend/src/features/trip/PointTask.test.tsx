@@ -1,6 +1,6 @@
 import { act, fireEvent, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { newSessionResponse } from '@/test/adventure'
 import { openTrip, tripResponse } from '@/test/trip'
 import travelling from '../../../../docs/api/fixtures/travelling.json'
@@ -171,6 +171,94 @@ it.each(['чужая точка', 'лишняя попытка', 'смена м�
   expect(button('Обновить данные')).toBeVisible()
   expect(screen.queryByText(/Открытка в паспорте/)).toBeNull()
   expect(screen.getByText('Попыток: 0')).toBeVisible()
+})
+
+it('не расходует вторую попытку при двух быстрых активациях без счетчика кликов', async () => {
+  const request = await open(travelling, 'Снежный мост')
+  const wrong = answered(travelling, 2, 'incorrect')
+  request.mockResolvedValueOnce(Response.json(wrong))
+    .mockResolvedValueOnce(Response.json(answered(wrong, 2, 'correct')))
+  const time = vi.spyOn(performance, 'now').mockReturnValue(1000)
+  try {
+    await act(async () => { fireEvent.click(submit(), { detail: 0 }) })
+    time.mockReturnValue(1050)
+    await act(async () => { fireEvent.click(submit(), { detail: 0 }) })
+    expect(request).toHaveBeenCalledTimes(2)
+    fireEvent.click(button('Тишина, переместить вниз'))
+    await act(async () => { fireEvent.click(submit(), { detail: 0 }) })
+    expect(request).toHaveBeenCalledTimes(3)
+    expect(screen.getByText(/Открытка в паспорте/)).toBeVisible()
+  } finally {
+    time.mockRestore()
+  }
+})
+
+it('относит ожидание и запоздалую ошибку 422 к точке отправки после смены истории', async () => {
+  const request = await open(travelling, 'Снежный мост')
+  const pending = Promise.withResolvers<Response>()
+  request.mockReturnValueOnce(pending.promise)
+  fireEvent.click(submit())
+  fireEvent.click(button('К маршруту'))
+  fireEvent.click(button(/На карте, Зимний лес/))
+  expect(screen.queryByText('Проверяем ответ…')).toBeNull()
+  expect(screen.getByRole('checkbox', { name: 'Зайца' })).toBeDisabled()
+  await act(async () => pending.resolve(Response.json({ fields: { answerIds: 'Неверный порядок.' } }, { status: 422 })))
+  expect(screen.queryByRole('alert')).toBeNull()
+  fireEvent.click(button('К маршруту'))
+  expect(screen.getByRole('alert')).toHaveTextContent(/Снежный мост.*Неверный порядок/)
+  fireEvent.click(button(/На карте, Снежный мост/))
+  expect(screen.getByRole('alert')).toHaveTextContent('Неверный порядок.')
+  fireEvent.click(button('Тишина, переместить вниз'))
+  expect(screen.queryByRole('alert')).toBeNull()
+})
+
+it('не показывает старую ошибку 422 рядом с восстановленной наградой', async () => {
+  const request = await open(travelling, 'Снежный мост')
+  request.mockResolvedValueOnce(Response.json({ fields: { answerIds: 'Проверьте варианты.' } }, { status: 422 }))
+    .mockResolvedValueOnce(tripResponse(answered(travelling, 2, 'correct')))
+  await act(async () => { fireEvent.click(submit()) })
+  expect(screen.getByRole('alert')).toHaveTextContent('Проверьте варианты.')
+  fireEvent(window, new Event('offline'))
+  await act(async () => { fireEvent.click(button('Обновить данные')) })
+  expect(screen.getByText(/Открытка в паспорте/)).toBeVisible()
+  expect(screen.queryByRole('alert')).toBeNull()
+})
+
+it('не принимает новую награду при восстановлении той же ревизии', async () => {
+  const request = await open(travelling, 'Снежный мост')
+  const next = answered(travelling, 2, 'correct')
+  request.mockRejectedValueOnce(new TypeError('offline'))
+    .mockResolvedValueOnce(tripResponse({ ...next, revision: travelling.revision }))
+    .mockResolvedValueOnce(tripResponse(next))
+  await act(async () => { fireEvent.click(submit()) })
+  await act(async () => { fireEvent.click(button('Обновить данные')) })
+  expect(screen.queryByText(/Открытка в паспорте/)).toBeNull()
+  await act(async () => { fireEvent.click(button('Обновить данные')) })
+  expect(screen.getByText(/Открытка в паспорте/)).toBeVisible()
+  expect(request.mock.calls.map(([url]) => url)).toEqual([endpoint, endpoint + '/answer', endpoint, endpoint])
+})
+
+it('не подтверждает попытку при подмене уже полученной открытки', async () => {
+  const request = await open(travelling, 'Снежный мост')
+  const next = answered(travelling, 2, 'correct')
+  next.passport[0]!.title = 'Другое место'
+  request.mockResolvedValueOnce(Response.json(next))
+  await act(async () => { fireEvent.click(submit()) })
+  expect(screen.queryByText(/Открытка в паспорте/)).toBeNull()
+  expect(button('Обновить данные')).toBeVisible()
+})
+
+it('принимает награду за пропущенную точку перед уже полученной открыткой', async () => {
+  const page = answered(initial(), 2, 'correct')
+  const request = await open(page, 'Утренний перрон')
+  const next = answered(page, 0, 'correct')
+  next.passport.reverse()
+  request.mockResolvedValueOnce(Response.json(next))
+  fireEvent.click(screen.getByRole('radio', { name: 'Синий' }))
+  await act(async () => { fireEvent.click(submit()) })
+  expect(screen.getByText(/Открытка в паспорте/)).toBeVisible()
+  fireEvent.click(button('К маршруту'))
+  expect(screen.getByText('2 открытки')).toBeVisible()
 })
 
 it('после истечения сессии закрывает прежнюю историю и возвращает анкету', async () => {

@@ -37,6 +37,9 @@ export function TripScreen({ page, paused, pending, recovery, onAnswer, onAdvanc
   const [error, setError] = useState('')
   const [selectedId, setSelectedId] = useState<string>()
   const selected = points.find((point, i) => i < position && point.pointId === selectedId)
+  const [answer, setAnswer] = useState<{ page: Props['page']; pointId: string; error?: string }>()
+  const currentAnswer = answer?.page === page ? answer : undefined
+  const selectedAnswer = currentAnswer?.pointId === selectedId ? currentAnswer : undefined
   const blocked = paused || !!selected || arrived
   const playing = running && !blocked
 
@@ -77,6 +80,12 @@ export function TripScreen({ page, paused, pending, recovery, onAnswer, onAdvanc
     setSelectedId(pointId)
   }
 
+  async function submitAnswer(pointId: string, ids: string[]) {
+    setAnswer({ page, pointId })
+    const errors = await onAnswer(pointId, ids)
+    if (errors) setAnswer({ page, pointId, error: Object.values(errors).join(' ') })
+  }
+
   const status = pending === 'advance' ? 'Едем дальше…' :
     paused || selected ? 'Движение приостановлено' : running ? 'В пути' :
     position ? 'На паузе' : 'На старте'
@@ -86,6 +95,11 @@ export function TripScreen({ page, paused, pending, recovery, onAnswer, onAdvanc
   return (
     <section className="journey" aria-labelledby="journey-heading">
       {!selected && recovery}
+      {!selected && !recovery && currentAnswer?.error && (
+        <p className="trip-recovery" role="alert">
+          {points.find(point => point.pointId === currentAnswer.pointId)?.name}. Ошибка формата. {currentAnswer.error}
+        </p>
+      )}
       <div className="journey-title">
         <h1 tabIndex={-1} ref={heading} id="journey-heading">{arrived ? 'Поезд прибыл' : 'Поездка идет'}</h1>
         <div className="journey-city"><MapPin aria-hidden="true" />{route.destination}</div>
@@ -179,8 +193,10 @@ export function TripScreen({ page, paused, pending, recovery, onAnswer, onAdvanc
                 key={JSON.stringify([selected.pointId, selected.task.type, selected.task.question, selected.task.options])}
                 task={selected.task}
                 card={passport.find(card => card.pointId === selected.pointId)}
-                pending={pending} recovery={recovery}
-                onAnswer={ids => onAnswer(selected.pointId, ids)} />
+                blocked={!!pending || !!recovery} recovery={recovery}
+                answering={pending === 'answer' && !!selectedAnswer}
+                error={selectedAnswer?.error} onEdit={() => setAnswer(undefined)}
+                onAnswer={ids => void submitAnswer(selected.pointId, ids)} />
             )}
             <Dialog.Close asChild>
               <Button className="absolute top-4 right-4" size="icon" variant="ghost" aria-label="Закрыть">
