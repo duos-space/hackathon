@@ -152,7 +152,7 @@ func (s Sessions) Change(ctx context.Context, key, token [32]byte, revision uint
 	if tripID != "" {
 		if session.State.Stage == "revealed" && next.Stage == "travelling" {
 			var blocked bool
-			if err = tx.QueryRowContext(ctx, "SELECT order_id IS NOT NULL AND order_status NOT IN ('complete','partial') FROM account_trips WHERE id=? FOR UPDATE", tripID).Scan(&blocked); err != nil {
+			if err = tx.QueryRowContext(ctx, "SELECT order_id IS NOT NULL AND order_status <> 'complete' FROM account_trips WHERE id=? FOR UPDATE", tripID).Scan(&blocked); err != nil {
 				return model.Session{}, err
 			}
 			if blocked {

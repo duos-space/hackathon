@@ -145,7 +145,7 @@ func (p Profile) Order(id string) (any, error) {
 	if err = rows.Err(); err != nil {
 		return nil, err
 	}
-	return o.View(o.ID, o.OrderStatus, history), nil
+	return p.issuanceView(o, history)
 }
 
 func (p Profile) validateGroup(o order, consents []checkout.Consent) (checkout.Snapshot, error) {

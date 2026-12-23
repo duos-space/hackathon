@@ -31,6 +31,7 @@ type ReservedService struct {
 	Nights     []ReservedNight   `json:"nights,omitempty"`
 	RequiredAt *time.Time        `json:"requiredAt,omitempty"`
 	Number     string            `json:"number,omitempty"`
+	Documents  []ServiceDocument `json:"documents,omitempty"`
 }
 
 type ReservedSegment struct {
@@ -142,8 +143,11 @@ func (s ReservedService) checkTicket(t model.Trip, slot string) error {
 		}
 	}
 	for i, l := range s.Segments {
-		if err := reservationStatus(l.Status); err != nil {
-			return err
+		if l.Status != s.Status {
+			if err := reservationStatus(l.Status); err != nil {
+				return err
+			}
+			return model.ErrQuoteChanged
 		}
 		if l.ID == "" || l.From == "" || l.To == "" || l.Number == "" || l.Seat == "" || l.Departure.IsZero() || l.Arrival.IsZero() {
 			return ErrUnavailable

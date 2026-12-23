@@ -1,0 +1,299 @@
+package repository
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"log"
+	"time"
+
+	"github.com/duos-space/hackathon/backend/internal/checkout"
+	"github.com/duos-space/hackathon/backend/internal/inventory"
+	"github.com/duos-space/hackathon/backend/internal/model"
+)
+
+const (
+	attemptTimeout = 5 * time.Second
+	maxRetry       = 5
+)
+
+type Issuer interface {
+	IssueService(context.Context, model.Trip, string, string, string, string, string) (string, error)
+}
+
+type Issuance struct {
+	Accounts
+	Supplier Issuer
+}
+
+type issueJob struct {
+	id, order, service, phase string
+	version, generation       uint64
+	attempt                   int
+	runAt, deadline           time.Time
+	snapshot                  *checkout.Snapshot
+}
+
+// Только в транзакции успешного решения BeforeIssue. Сумма и резервы
+// проверены для всех строк. При откате платежа нет видимых заданий.
+func enqueueIssuance(ctx context.Context, tx *sql.Tx, s checkout.Snapshot) error {
+	t := s.Trip
+	deadline := t.ExpiresAt
+	for _, leg := range t.Segments {
+		if leg.Departure.Before(deadline) {
+			deadline = leg.Departure
+		}
+	}
+	for _, line := range t.Quote.Lines {
+		_, err := tx.ExecContext(ctx, `INSERT INTO issuance_jobs
+   (id,order_id,service_id,quote_version,run_at,deadline) VALUES (?,?,?,?,UTC_TIMESTAMP(6),?)`,
+			newID(), t.OrderID, line.ServiceID, t.Quote.Version, deadline.UTC())
+		if err != nil {
+			return err
+		}
+	}
+	_, err := tx.ExecContext(ctx, "UPDATE services SET status='issuing' WHERE order_id=? AND status='reserved'", t.OrderID)
+	return err
+}
+
+// attempt - предстоящий повтор. Остаток первой задержки уже заложен в runAt.
+func (j issueJob) urgent(now time.Time) bool {
+	end := now
+	if j.runAt.After(now) {
+		end = j.runAt
+	}
+	for n := j.attempt; n <= maxRetry; n++ {
+		if n > j.attempt {
+			end = end.Add(time.Second << (n - 1))
+		}
+		end = end.Add(attemptTimeout)
+	}
+	return !end.Before(j.deadline)
+}
+
+func (q Issuance) Run(ctx context.Context) {
+	for ctx.Err() == nil {
+		step, cancel := context.WithTimeout(ctx, 9*time.Second)
+		worked, err := q.ProcessOne(step)
+		cancel()
+		if err != nil && ctx.Err() == nil {
+			log.Print("Очередь выписки временно недоступна")
+		}
+		if worked && err == nil {
+			continue
+		}
+		delay := 200 * time.Millisecond
+		if err != nil {
+			delay = time.Second
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(delay):
+		}
+	}
+}
+
+const jobFields = `SELECT id,order_id,service_id,quote_version,phase,generation,attempt,run_at,deadline FROM issuance_jobs `
+
+func (j *issueJob) scan(row *sql.Row) error {
+	return row.Scan(&j.id, &j.order, &j.service, &j.version, &j.phase, &j.generation, &j.attempt, &j.runAt, &j.deadline)
+}
+
+func (j *issueJob) load(ctx context.Context, tx *sql.Tx) error {
+	s, err := latestSnapshot(ctx, tx, j.order, false)
+	if err != nil {
+		return err
+	}
+	if s == nil || s.Trip.Quote.Version != j.version || s.BookingID == "" {
+		return model.ErrQuoteChanged
+	}
+	j.snapshot = s
+	return nil
+}
+
+func (j *issueJob) lease(ctx context.Context, tx *sql.Tx, phase string) error {
+	j.generation++
+	_, err := tx.ExecContext(ctx, `UPDATE issuance_jobs SET phase=?,generation=?,lease_until=UTC_TIMESTAMP(6)+INTERVAL 7 SECOND WHERE id=?`, phase, j.generation, j.id)
+	return err
+}
+
+// Не держим блокировки на время HTTP. После потери аренды результат
+// может записать только новое поколение задания.
+func (q Issuance) ProcessOne(ctx context.Context) (bool, error) {
+	tx, err := q.DB.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	var j issueJob
+	// Раздельные диапазоны не требуют сортировки с блокировкой всей очереди.
+	err = j.scan(tx.QueryRowContext(ctx, jobFields+`FORCE INDEX (recovery)
+        WHERE phase='running' AND lease_until<=UTC_TIMESTAMP(6)
+        ORDER BY lease_until,id LIMIT 1 FOR UPDATE SKIP LOCKED`))
+	if errors.Is(err, sql.ErrNoRows) {
+		err = j.scan(tx.QueryRowContext(ctx, jobFields+`FORCE INDEX (ready)
+            WHERE phase='ready' AND run_at<=UTC_TIMESTAMP(6)
+            ORDER BY run_at,id LIMIT 1 FOR UPDATE SKIP LOCKED`))
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var active bool
+	err = tx.QueryRowContext(ctx, `SELECT s.status IN ('issuing','waiting') AND t.order_status IN ('issuing','partial')
+ FROM services s JOIN account_trips t USING(order_id) WHERE s.order_id=? AND s.service_id=?`, j.order, j.service).Scan(&active)
+	if err != nil {
+		return false, err
+	}
+	if active {
+		err = j.load(ctx, tx)
+		if errors.Is(err, model.ErrQuoteChanged) {
+			active = false
+		} else if err != nil {
+			return false, err
+		}
+	}
+	if !active {
+		if _, err = tx.ExecContext(ctx, "UPDATE issuance_jobs SET phase='stopped',lease_until=NULL WHERE id=?", j.id); err != nil {
+			return false, err
+		}
+		return true, tx.Commit()
+	}
+	if err = j.lease(ctx, tx, "running"); err != nil {
+		return false, err
+	}
+	if err = tx.Commit(); err != nil {
+		return false, err
+	}
+	mode := "first"
+	now := time.Now().UTC()
+	if j.attempt > 0 || j.phase == "running" {
+		mode = "retry"
+	}
+	// При восстановлении даже после истечения срока проверяем возможный успех.
+	if j.attempt > 0 && j.urgent(now) || !now.Before(j.deadline) {
+		mode = "check"
+	}
+	number, result := q.contact(ctx, j, mode, fmt.Sprintf("remind-%s-%d", j.id, j.attempt))
+	return true, q.finish(ctx, j, number, result, mode == "check")
+}
+
+func (q Issuance) contact(ctx context.Context, j issueJob, mode, reminder string) (string, string) {
+	if q.Supplier == nil {
+		return "", "unknown"
+	}
+	attempt, cancel := context.WithTimeout(ctx, attemptTimeout)
+	defer cancel()
+	number, err := q.Supplier.IssueService(attempt, j.snapshot.Trip, j.snapshot.BookingID, j.service, j.id, reminder, mode)
+	if err == nil && number != "" && len(number) <= 64 {
+		return number, "confirmed"
+	}
+	if errors.Is(err, inventory.ErrNotIssued) {
+		return "", "failed"
+	}
+	return "", "unknown"
+}
+
+func (j issueJob) lockResult(ctx context.Context, tx *sql.Tx, phase string) (bool, error) {
+	var state, status, actual string
+	var gen uint64
+	err := tx.QueryRowContext(ctx, "SELECT order_status FROM account_trips WHERE order_id=? FOR UPDATE", j.order).Scan(&state)
+	if err != nil {
+		return false, err
+	}
+	err = tx.QueryRowContext(ctx, "SELECT status FROM services WHERE order_id=? AND service_id=? FOR UPDATE", j.order, j.service).Scan(&status)
+	if err != nil {
+		return false, err
+	}
+	err = tx.QueryRowContext(ctx, "SELECT phase,generation FROM issuance_jobs WHERE id=? FOR UPDATE", j.id).Scan(&actual, &gen)
+	if err != nil || actual != phase || gen != j.generation {
+		return false, err
+	}
+	if (state != "issuing" && state != "partial") || (status != "issuing" && status != "waiting") {
+		_, err = tx.ExecContext(ctx, "UPDATE issuance_jobs SET phase='stopped',lease_until=NULL WHERE id=?", j.id)
+		return false, err
+	}
+	return true, nil
+}
+
+func (q Issuance) finish(ctx context.Context, j issueJob, number, result string, stop bool) error {
+	tx, err := q.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	ok, err := j.lockResult(ctx, tx, "running")
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return tx.Commit()
+	}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	if j.attempt == 0 || !stop || result == "confirmed" || j.phase == "running" {
+		_, err = tx.ExecContext(ctx, `INSERT INTO issuance_attempts (job_id,attempt,occurred_at,result) VALUES (?,?,?,?)`, j.id, j.attempt, now, result)
+		if err != nil {
+			return err
+		}
+	}
+	if result == "confirmed" {
+		err = j.confirm(ctx, tx, number)
+	} else {
+		err = j.wait(ctx, tx, now, stop)
+	}
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (j issueJob) wait(ctx context.Context, tx *sql.Tx, now time.Time, stop bool) error {
+	_, err := tx.ExecContext(ctx, "UPDATE services SET status='waiting' WHERE order_id=? AND service_id=?", j.order, j.service)
+	if err != nil {
+		return err
+	}
+	if !stop && j.attempt < maxRetry {
+		j.runAt = now.Add(time.Second << j.attempt)
+		j.attempt++
+		if !j.urgent(now) {
+			_, err = tx.ExecContext(ctx, `UPDATE issuance_jobs SET phase='ready',attempt=?,run_at=?,lease_until=NULL WHERE id=?`, j.attempt, j.runAt, j.id)
+			return err
+		}
+	}
+	id := newID()
+	if _, err = tx.ExecContext(ctx, "INSERT INTO manager_case_assignments (case_id) VALUES (?)", id); err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE issuance_jobs SET phase='manual',case_id=?,opened_at=?,lease_until=NULL WHERE id=?`, id, now, j.id)
+	return err
+}
+
+func (j issueJob) confirm(ctx context.Context, tx *sql.Tx, number string) error {
+	status := "issued"
+	query := "UPDATE tickets SET ticket_number=? WHERE order_id=? AND service_id=?"
+	if j.service == "hotel" {
+		status = "booked"
+		query = "UPDATE hotel_stays SET booking_number=? WHERE order_id=? AND service_id=?"
+	}
+	r, err := tx.ExecContext(ctx, query, number, j.order, j.service)
+	if err != nil {
+		return err
+	}
+	if n, err := r.RowsAffected(); err != nil || n != 1 {
+		return model.ErrInvalidState
+	}
+	if _, err = tx.ExecContext(ctx, "UPDATE services SET status=? WHERE order_id=? AND service_id=?", status, j.order, j.service); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, "UPDATE issuance_jobs SET phase='done',confirmed_at=UTC_TIMESTAMP(6),lease_until=NULL WHERE id=?", j.id); err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE account_trips SET order_status=IF(EXISTS(
+  SELECT 1 FROM services WHERE order_id=? AND status NOT IN ('issued','booked','cancelled','used')
+ ),'partial','complete') WHERE order_id=?`, j.order, j.order)
+	return err
+}

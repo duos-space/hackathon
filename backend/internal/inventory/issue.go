@@ -1,0 +1,163 @@
+package inventory
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"reflect"
+	"strings"
+	"time"
+
+	"github.com/duos-space/hackathon/backend/internal/model"
+)
+
+var ErrNotIssued = errors.New("поставщик не оформил услугу")
+
+type ServiceDocument struct {
+	ID      string `json:"documentId"`
+	Kind    string `json:"kind"`
+	Version int    `json:"version"`
+	Content string `json:"content"`
+}
+
+// IssueService использует один ключ выписки на весь срок обработки услуги.
+// Повтор допускается только после подтверждения отсутствия операции и
+// действующего резерва. Одна граница времени действует на все запросы.
+func (c *Reservations) IssueService(ctx context.Context, t model.Trip, bookingID, serviceID, operationKey, reminderKey, mode string) (string, error) {
+	ids, err := supplierPassengers(t.Slots)
+	if err != nil || !t.ValidQuote() || t.ExpiresAt.IsZero() || len(t.Segments) < 2 ||
+		!supplierID.MatchString(bookingID) || !supplierID.MatchString(operationKey) || bookingID == operationKey {
+		return "", ErrUnavailable
+	}
+	if mode != "first" && mode != "retry" && mode != "clarify" && mode != "check" {
+		return "", ErrUnavailable
+	}
+	if (mode == "retry" || mode == "clarify") && (!supplierID.MatchString(reminderKey) || reminderKey == operationKey || reminderKey == bookingID) {
+		return "", ErrUnavailable
+	}
+	ref := issueRef{trip: t, guests: ids, service: serviceID}
+	if serviceID == "hotel" {
+		ref.remote = serviceID
+	} else {
+		for i, slot := range t.Slots {
+			if serviceID == "ticket-"+slot.ID {
+				ref.remote = "ticket-" + ids[i]
+				ref.slot = slot.ID
+			}
+		}
+		if ref.remote == "" {
+			return "", ErrUnavailable
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	send := func(key, action string) (Booking, error) {
+		b, err := c.operation(ctx, t.RouteID, key, &bookingCommand{Action: action, BookingID: bookingID, ServiceID: ref.remote})
+		if errors.Is(err, model.ErrQuoteChanged) || errors.Is(err, ErrNotIssued) {
+			return Booking{}, ErrNotIssued
+		}
+		if err != nil {
+			return Booking{}, ErrUnavailable
+		}
+		return b, nil
+	}
+	if mode != "first" {
+		b, err := c.bookingOperation(ctx, t.RouteID, operationKey, bookingID, nil)
+		if err == nil {
+			return ref.inspect(b)
+		}
+		if !errors.Is(err, errMissingReservation) {
+			return "", ErrUnavailable
+		}
+		b, err = c.operation(ctx, t.RouteID, bookingID, nil)
+		if err != nil {
+			return "", ErrUnavailable
+		}
+		number, err := ref.inspect(b)
+		if mode == "check" || !errors.Is(err, ErrNotIssued) || !time.Now().Before(t.ExpiresAt) {
+			return number, err
+		}
+		b, err = send(reminderKey, "remind")
+		if err != nil {
+			return "", err
+		}
+		number, err = ref.inspect(b)
+		if mode == "clarify" || !errors.Is(err, ErrNotIssued) {
+			return number, err
+		}
+	}
+	if !time.Now().Before(t.ExpiresAt) {
+		return "", ErrNotIssued
+	}
+	b, err := send(operationKey, "issue")
+	if err != nil {
+		return "", err
+	}
+	return ref.inspect(b)
+}
+
+type issueRef struct {
+	trip                  model.Trip
+	guests                []string
+	service, remote, slot string
+}
+
+func (r issueRef) inspect(b Booking) (string, error) {
+	t := r.trip
+	if b.Version != t.SupplierVersion || !b.ExpiresAt.Truncate(time.Microsecond).Equal(t.ExpiresAt.Truncate(time.Microsecond)) {
+		return "", ErrUnavailable
+	}
+	var s *ReservedService
+	for i := range b.Services {
+		if b.Services[i].ID == r.remote {
+			if s != nil {
+				return "", ErrUnavailable
+			}
+			s = &b.Services[i]
+		}
+	}
+	if s == nil || s.Price == nil {
+		return "", ErrUnavailable
+	}
+	for _, line := range t.Quote.Lines {
+		if line.ServiceID == r.service && *s.Price != line.BaseKopecks {
+			return "", ErrUnavailable
+		}
+	}
+	state, kind := "issued", "receipt"
+	if r.remote == "hotel" {
+		state, kind = "booked", "voucher"
+		if s.checkHotel(t, r.guests) != nil {
+			return "", ErrUnavailable
+		}
+	} else if "ticket-"+s.Passenger != r.remote || s.checkTicket(t, r.slot) != nil {
+		return "", ErrUnavailable
+	}
+	if s.Status == "reserved" && s.Number == "" && len(s.Documents) == 0 {
+		return "", ErrNotIssued
+	}
+	want := "DEMO-" + b.RouteID + "-" + b.ID + "-" + r.remote
+	if s.Status != state || s.Number != want || !s.validDocuments(kind) {
+		return "", ErrUnavailable
+	}
+	return s.Number, nil
+}
+
+// Документ симулятора #53 содержит снимок услуги до добавления файлов.
+// Содержимое проверяется только в памяти и не попадает в очередь.
+func (s ReservedService) validDocuments(kind string) bool {
+	docs := s.Documents
+	s.Documents = nil
+	if s.Access == "boarding" {
+		if len(docs) != 2 || docs[1] != (ServiceDocument{s.Number + "-admission", "admission", 1, "ДЕМО. Допуск " + s.Number}) {
+			return false
+		}
+	} else if len(docs) != 1 {
+		return false
+	}
+	d := docs[0]
+	raw, ok := strings.CutPrefix(d.Content, "ДЕМО\n")
+	var snapshot ReservedService
+	return ok && d.Version == 1 && d.Kind == kind && d.ID == s.Number+"-"+kind &&
+		json.Unmarshal([]byte(raw), &snapshot) == nil && reflect.DeepEqual(snapshot, s)
+}

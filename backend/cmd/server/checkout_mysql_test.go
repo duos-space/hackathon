@@ -25,6 +25,7 @@ import (
 
 type testHolds struct {
 	inventory.Booking
+	issuanceProbe
 	scenario      string
 	beforeReserve func()
 	held          bool
@@ -63,7 +64,7 @@ func (h *testHolds) Reserve(_ context.Context, id string, t model.Trip) (invento
 		return inventory.Booking{}, model.ErrQuoteChanged
 	}
 	h.held = true
-	b := inventory.Booking{Demo: true, ID: id, RouteID: t.RouteID, Version: t.SupplierVersion, ExpiresAt: time.Now().Add(time.Minute)}
+	b := inventory.Booking{Demo: true, ID: id, RouteID: t.RouteID, Version: t.SupplierVersion, ExpiresAt: time.Now().Add(5 * time.Minute)}
 	hotel := inventory.ReservedService{ID: "hotel", Property: t.Hotel, Access: "voucher", Status: "reserved", Price: new(int64)}
 	for i, slot := range t.Slots {
 		passenger := fmt.Sprint("a", i+1)
@@ -183,6 +184,10 @@ func checkCheckout(t *testing.T, outcome string) {
 				t.Error(err)
 			}
 		}
+		cleanup("DELETE a FROM issuance_actions a JOIN issuance_jobs j USING(case_id) WHERE j.order_id=?", order.OrderID)
+		cleanup("DELETE m FROM manager_case_assignments m JOIN issuance_jobs j USING(case_id) WHERE j.order_id=?", order.OrderID)
+		cleanup("DELETE a FROM issuance_attempts a JOIN issuance_jobs j ON j.id=a.job_id WHERE j.order_id=?", order.OrderID)
+		cleanup("DELETE FROM issuance_jobs WHERE order_id=?", order.OrderID)
 		cleanup("DELETE FROM account_trips WHERE account_id=?", account.AccountID)
 		for _, table := range []string{"checkout_holds", "checkout_versions", "passengers", "fee_allocations", "discount_allocations", "fees", "discounts", "fare_lines", "room_nights", "hotel_stays", "ticket_segments", "tickets", "service_slots", "rail_segments", "flight_segments", "segments", "order_slots", "services", "quotes", "orders"} {
 			cleanup("DELETE FROM "+table+" WHERE order_id=?", order.OrderID)
@@ -367,6 +372,10 @@ func checkCheckout(t *testing.T, outcome string) {
 		decisions++
 		return nil
 	}
+	if err = c.BeforeIssue(ctx, id, approved, func(*sql.Tx, checkout.Snapshot, bool) error { return model.ErrInvalidState }); !errors.Is(err, model.ErrInvalidState) {
+		t.Fatal("ошибка фиксации платежа", err)
+	}
+	checkJobCount(t, db, id, 0)
 	holds.scenario = "unknown"
 	if err = c.BeforeIssue(ctx, id, approved, record); !errors.Is(err, inventory.ErrUnavailable) || decisions != 0 {
 		t.Fatal("неизвестный статус", err)
@@ -391,6 +400,12 @@ func checkCheckout(t *testing.T, outcome string) {
 		t.Fatal("повтор выписки", err)
 	}
 	request("GET", path, "", "", 200, &order)
+	if outcome == "issue" {
+		checkJobCount(t, db, id, 4)
+		checkIssuance(t, db, holds, id, account.AccountID, request)
+	} else {
+		checkJobCount(t, db, id, 0)
+	}
 	if outcome != "issue" && order.Status != "cancelled" {
 		t.Fatal("заказ остался в оплате")
 	}
