@@ -16,17 +16,44 @@ import (
 type ids map[string]bool
 
 // В тексте конверта нельзя раскрывать широту с долготой или пару координат карты.
-var coordinatePair = regexp.MustCompile(`(?i)(?:^|[^\d.])\d{1,3}[.,]\d+(?:[\s\p{Z}]*°)?(?:[\s\p{Z}]*[NS])?(?:[\s\p{Z}]*[,;][\s\p{Z}]*|[\s\p{Z}]+)(?:y[\s\p{Z}]*=[\s\p{Z}]*)?[+−-]?\d{1,3}[.,]\d+`)
+var coordinatePair = regexp.MustCompile(`(?i)(?:^|[^\d.])(\d{1,3}[.,]\d+)(?:[\s\p{Z}]*°)?(?:[\s\p{Z}]*[NS])?(?:[\s\p{Z}]*[,;][\s\p{Z}]*|[\s\p{Z}]+)(?:y[\s\p{Z}]*=[\s\p{Z}]*)?[+−-]?\d{1,3}[.,]\d+`)
 
-var labeledCoordinate = regexp.MustCompile(`(?i)(?:широта|долгота)[\s\p{Z}]*[:=]?[\s\p{Z}]*[+−-]?\d{1,3}[.,]\d+|\d{1,3}[.,]\d+[\s\p{Z}]*°?[\s\p{Z}]*(?:[сю]\.?[\s\p{Z}]*ш|[вз]\.?[\s\p{Z}]*д)\.`)
+var labeledCoordinate = regexp.MustCompile(`(?i)(?:широта|долгота|координаты)[\s\p{Z}]*[:=]?[\s\p{Z}]*[+−-]?\d{1,3}[.,]\d+|\d{1,3}[.,]\d+[\s\p{Z}]*°?[\s\p{Z}]*(?:[сю]\.?[\s\p{Z}]*ш|[вз]\.?[\s\p{Z}]*д)(?:[^\p{L}]|$)`)
 
-// Короткие даты без союза «и» можно спутать с парой координат.
-const shortDate = `(?:0?[1-9]|[12]\d|3[01])\.(?:0[1-9]|1[0-2])`
+// Пара чисел без пояснения может быть координатами. Пропускаем только
+// календарные списки с подписью или с союзом «и» перед последней датой.
+const shortDate = `\d{1,2}\.\d{2}\b`
 
-var dateList = regexp.MustCompile(`(?i)(?:^|[^\d.])(?:` + shortDate + `,[\s\p{Z}]+)+` + shortDate + `[\s\p{Z}]+и[\s\p{Z}]+` + shortDate + `(?:\D|$)`)
+var (
+	dateLabel = regexp.MustCompile(`(?i)(?:^|[^\p{L}])(?:(?:даты|дни)(?:[\s\p{Z}]+\p{L}+)?|ярмарка)[\s\p{Z}]*:?[\s\p{Z}]*$`)
+	dateList  = regexp.MustCompile(`(?i)^` + shortDate + `(?:,[\s\p{Z}]*` + shortDate + `)+(?:[\s\p{Z}]+и[\s\p{Z}]+` + shortDate + `)?`)
+	dateItem  = regexp.MustCompile(shortDate)
+)
 
 func hasCoordinates(text string) bool {
-	return labeledCoordinate.MatchString(text) || coordinatePair.MatchString(dateList.ReplaceAllString(text, " "))
+	if labeledCoordinate.MatchString(text) {
+		return true
+	}
+	// Список дат должен начинаться с первого числа найденной пары.
+	// Иначе дата рядом с координатами может скрыть долготу.
+	for {
+		pair := coordinatePair.FindStringSubmatchIndex(text)
+		if pair == nil {
+			return false
+		}
+		first := pair[2]
+		list := dateList.FindString(text[first:])
+		if list == "" || (!strings.ContainsAny(list, "иИ") && !dateLabel.MatchString(text[:first])) {
+			return true
+		}
+		for _, day := range dateItem.FindAllString(list, -1) {
+			// Без года разрешаем 29 февраля.
+			if _, err := time.Parse("2.01.2006", day+".2000"); err != nil {
+				return true
+			}
+		}
+		text = text[first+len(list):]
+	}
 }
 
 func validID(id string) bool { return id != "" && strings.TrimSpace(id) == id }
