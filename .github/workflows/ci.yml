@@ -48,16 +48,13 @@ jobs:
             export PORT DB_HOST DB_PORT DB_NAME DB_USER DB_PASSWORD DB_TLS
             cd backend
             TEST_MYSQL_SCHEMA="$1" go test -count=1 -v -run '^TestMySQLHealth$' ./cmd/server
-            if [ "${2:-}" = sessions ]; then
-              TEST_MYSQL_SCHEMA=ready go test -race -count=1 -v -run '^TestMySQL(Sessions|Offers|Answer)$' ./cmd/server
-            fi
           )
           trap 'docker compose down -v' EXIT
           docker compose up -d --wait --wait-timeout 180 db
           health absent
           docker compose run --rm migrate
           docker compose run --rm migrate
-          health ready sessions
+          health ready
           query() {
             docker compose exec -T db sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" mysql --protocol=TCP -h 127.0.0.1 -u "$MYSQL_USER" "$MYSQL_DATABASE" -BN'
           }
@@ -111,6 +108,27 @@ jobs:
           ALTER TABLE adventures ADD CONSTRAINT chk_adventures_state CHECK (JSON_TYPE(state) = 'OBJECT');
           SQL
           health ready
+
+      - name: Check concurrent commands and recovery on MySQL 8.4
+        shell: bash
+        run: |
+          trap 'docker compose down -v' EXIT
+          docker compose up -d --wait --wait-timeout 180 db
+          docker compose run --rm migrate
+          (
+            . ./.env
+            unset MYSQL_ROOT_PASSWORD
+            export PORT DB_HOST DB_PORT DB_NAME DB_USER DB_PASSWORD DB_TLS
+            cd backend
+            TEST_MYSQL_SCHEMA=ready go test -race -count=2 -v -run '^TestMySQL(Sessions|Offers|Answer|AnswerFinish)$' ./cmd/server
+          ) | awk '/^--- (PASS|FAIL|SKIP): TestMySQL/ {print $2, $3}' | tee "$RUNNER_TEMP/mysql-results"
+          for test in TestMySQLSessions TestMySQLOffers TestMySQLAnswer TestMySQLAnswerFinish; do
+            test "$(grep -Fxc "PASS: $test" "$RUNNER_TEMP/mysql-results")" -eq 2 || {
+              echo "::error::Ожидались два успешных запуска $test"
+              exit 1
+            }
+          done
+          docker compose exec -T db sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" mysql --protocol=TCP -h 127.0.0.1 -u "$MYSQL_USER" "$MYSQL_DATABASE" -BN -e "SELECT COUNT(*) FROM adventures"' | grep -qx 0
 
       - name: Check Go
         if: hashFiles('backend/go.mod') != ''

@@ -45,7 +45,7 @@ func TestBundledOffers(t *testing.T) {
 			s.State = offers
 			view, err := game.View(s)
 			if err != nil || len(view.Offers) != 3 || view.Offers[0].PriceRub != tc.price {
-				t.Fatalf("неверный порядок или цена конвертов: %v, %v", view.Offers, err)
+				t.Fatal("неверный порядок или цена конвертов")
 			}
 			revealed, err := game.Reveal(s, view.Offers[0].ID)
 			if err != nil {
@@ -55,7 +55,7 @@ func TestBundledOffers(t *testing.T) {
 			view, err = game.View(s)
 			if err != nil || view.Route == nil || view.Route.Destination != tc.city ||
 				len(view.Route.Points) != 5 || view.Route.Points[0].PointID != tc.firstPoint {
-				t.Fatalf("ожидался маршрут в %s из пяти точек, получено %v, %v", tc.city, view.Route, err)
+				t.Fatalf("ожидался маршрут в %s из пяти точек", tc.city)
 			}
 		})
 	}
@@ -117,7 +117,7 @@ func checkTripRestart(t *testing.T, stage string) {
 	var offers service.View
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &offers) != nil || offers.Revision != 1 || len(offers.Offers) != 3 ||
 		offers.Dictionaries == nil || offers.Dictionaries.CatalogVersion != "demo-v1" {
-		t.Fatalf("поиск: %s", w.Body.String())
+		t.Fatalf("неверный результат поиска, HTTP %d", w.Code)
 	}
 	d.Demo.Adults = 0
 	if search(1).Code != 422 || request("GET", "", "").Body.String() != w.Body.String() {
@@ -145,31 +145,19 @@ func checkTripRestart(t *testing.T, stage string) {
 		t.Fatal("принят конверт из замененной выдачи")
 	}
 
-	start := make(chan struct{})
-	responses := make(chan *httptest.ResponseRecorder, 2)
-	for _, o := range offers.Offers[:2] {
-		go func() {
-			<-start
-			responses <- reveal(o.ID)
-		}()
-	}
-	close(start)
-	winner, loser := <-responses, <-responses
-	if winner.Code == 409 {
-		winner, loser = loser, winner
-	}
-	if winner.Code != 200 || loser.Code != 409 || !strings.Contains(loser.Body.String(), `"revision_conflict"`) {
-		t.Fatalf("раскрытие: %d, %d", winner.Code, loser.Code)
-	}
+	index, winner := raceCommands(t,
+		func() *httptest.ResponseRecorder { return reveal(offers.Offers[0].ID) },
+		func() *httptest.ResponseRecorder { return reveal(offers.Offers[1].ID) },
+	)
 	var revealed service.View
 	dec := json.NewDecoder(strings.NewReader(winner.Body.String()))
 	dec.DisallowUnknownFields()
 	if dec.Decode(&revealed) != nil || revealed.Stage != "revealed" || revealed.Revision != 4 || revealed.Position != 0 ||
 		revealed.Route == nil || len(revealed.Route.Points) != 5 || revealed.Dictionaries != nil || revealed.Search != nil ||
-		(revealed.Route.Destination != "Ярославль" && revealed.Route.Destination != "Тула") {
+		revealed.Route.Destination != []string{"Ярославль", "Тула"}[index] {
 		t.Fatal("неверная проекция раскрытия")
 	}
-	if request("GET", "", "").Body.String() != winner.Body.String() {
+	if got := request("GET", "", ""); got.Code != 200 || got.Body.String() != winner.Body.String() {
 		t.Fatal("маршрут не восстановлен")
 	}
 	restart := func(rev uint64) {

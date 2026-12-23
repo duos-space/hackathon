@@ -35,7 +35,7 @@ func TestAnswer(t *testing.T) {
 			if string(before) != string(after) || json.Unmarshal(w.Body.Bytes(), &problem) != nil ||
 				(status == 409 && problem.Code != "action_unavailable") ||
 				(status == 422 && (problem.Code != "validation_error" || problem.Fields[field] == "")) {
-				t.Fatalf("отказ изменил состояние или вернул неверную ошибку: %s", w.Body.String())
+				t.Fatal("отказ изменил состояние или вернул неверную ошибку")
 			}
 			return view
 		}
@@ -43,7 +43,7 @@ func TestAnswer(t *testing.T) {
 		if json.Unmarshal(w.Body.Bytes(), &view) != nil || view.Revision != uint64(revision) ||
 			view.Stage != "travelling" || view.Position != position || view.Passport == nil ||
 			view.Route == nil || len(view.Route.Points) != 5 {
-			t.Fatalf("неверная проекция поездки: %s", w.Body.String())
+			t.Fatal("неверная проекция поездки")
 		}
 		for _, key := range []string{`"answer":`, `"answerIds":`, `"source":`, `"postcard":`} {
 			if strings.Contains(w.Body.String(), key) {
@@ -87,7 +87,7 @@ func TestAnswer(t *testing.T) {
 		for i, card := range right.Passport {
 			want := fmt.Sprintf("tula-%d", tc.index+i)
 			if card.PointID != want || card.Title != want || card.ImagePath != "/postcards/"+want+".svg" {
-				t.Fatalf("неверный паспорт: %v", right.Passport)
+				t.Fatal("неверный порядок или содержимое открыток")
 			}
 		}
 		submit(id, tc.right, 409, "")
