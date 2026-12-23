@@ -88,6 +88,7 @@ func run() error {
 	if os.Getenv("SUPPLIER_URL") != "" {
 		cleanup := repository.Checkout{Accounts: repository.Accounts{DB: db}, Supplier: supplier}
 		go cleanup.RunCleanup(ctx)
+		go (repository.Issuance{Accounts: cleanup.Accounts, Supplier: supplier}).Run(ctx)
 	}
 	listener, err := net.Listen("tcp", ":"+cfg.Port)
 	if err != nil {

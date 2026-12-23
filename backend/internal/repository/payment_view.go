@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/duos-space/hackathon/backend/internal/checkout"
@@ -22,7 +23,7 @@ func (p Profile) paymentView(o order, history []checkout.Event) (any, error) {
 	err := scanPayment(p.tx.QueryRowContext(p.ctx, paymentFields+` WHERE order_id=?
  ORDER BY active_order IS NOT NULL DESC,created_at DESC LIMIT 1 FOR SHARE`, o.OrderID), &payment)
 	if errors.Is(err, sql.ErrNoRows) {
-		return o.View(o.ID, o.OrderStatus, history), nil
+		return p.issuanceView(o, history)
 	}
 	if err != nil {
 		return nil, err
@@ -43,7 +44,11 @@ func (p Profile) paymentView(o order, history []checkout.Event) (any, error) {
 			o.Snapshot = original
 		}
 	}
-	view := o.View(o.ID, o.OrderStatus, history)
+	view, err := p.issuanceView(o, history)
+	if err != nil {
+		return nil, err
+	}
+	history = view["history"].([]checkout.Event)
 	if o.OrderStatus == "cancelled" {
 		var releasing bool
 		if err = p.tx.QueryRowContext(p.ctx, "SELECT EXISTS(SELECT 1 FROM checkout_holds WHERE order_id=? AND state='releasing')", o.OrderID).Scan(&releasing); err != nil {
@@ -86,17 +91,19 @@ func (p Profile) paymentView(o order, history []checkout.Event) (any, error) {
 		return nil, err
 	}
 	view["refunds"], view["paidKopecks"], view["refundedKopecks"], view["balanceKopecks"] = refunds, paid, refunded, paid-refunded
-	events, err := p.tx.QueryContext(p.ctx, `SELECT event_id,kind,e.status,action,occurred_at FROM payment_events e
- JOIN payments p USING(payment_id) WHERE p.order_id=? ORDER BY occurred_at,event_id`, o.OrderID)
+	events, err := p.tx.QueryContext(p.ctx, `SELECT event_id,kind,e.status,action,occurred_at,COALESCE(j.service_id,'') FROM payment_events e
+ JOIN payments p USING(payment_id)
+ LEFT JOIN issuance_jobs j ON e.kind='cancellation' AND j.id=e.operation_id AND j.order_id=p.order_id
+ WHERE p.order_id=? ORDER BY occurred_at,event_id`, o.OrderID)
 	if err != nil {
 		return nil, err
 	}
 	defer events.Close()
-	notes := []map[string]any{}
+	notes := view["notifications"].([]map[string]any)
 	for events.Next() {
-		var id, kind, status, action string
+		var id, kind, status, action, service string
 		var at time.Time
-		if err = events.Scan(&id, &kind, &status, &action, &at); err != nil {
+		if err = events.Scan(&id, &kind, &status, &action, &at, &service); err != nil {
 			return nil, err
 		}
 		label := paymentLabel(kind, status)
@@ -106,8 +113,13 @@ func (p Profile) paymentView(o order, history []checkout.Event) (any, error) {
 			action = "Проверить заказ"
 		}
 		notes = append(notes, map[string]any{"eventId": id, "kind": kind, "status": label, "action": action, "occurredAt": at, "urgent": false, "deliveries": []any{}})
-		history = append(history, checkout.Event{Status: kind + "_" + status, Time: at})
+		if service == "" {
+			status = kind + "_" + status
+		}
+		history = append(history, checkout.Event{Status: status, Time: at, ServiceID: service})
 	}
+	slices.SortStableFunc(history, func(a, b checkout.Event) int { return a.Time.Compare(b.Time) })
+	slices.SortStableFunc(notes, func(a, b map[string]any) int { return a["occurredAt"].(time.Time).Compare(b["occurredAt"].(time.Time)) })
 	view["notifications"], view["history"] = notes, history
 	return view, events.Err()
 }

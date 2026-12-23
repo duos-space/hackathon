@@ -34,6 +34,9 @@ SELECT
         AND table_name='account_sessions' AND column_name='trip_id' AND column_type='char(32)' AND is_nullable='YES')
     AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE()
         AND table_name='manager_audit' AND column_name='action' AND column_type LIKE '%''list''%')
+    AND (SELECT COUNT(*) = 3 FROM information_schema.tables
+        WHERE table_schema = DATABASE() AND engine = 'InnoDB'
+        AND table_name IN ('issuance_jobs','issuance_attempts','issuance_actions'))
     AND (SELECT COUNT(*) = 26 FROM information_schema.tables
         WHERE table_schema = DATABASE() AND engine = 'InnoDB' AND table_name IN (
             'order_notifications', 'notification_deliveries',
