@@ -50,7 +50,7 @@ npm run dev
 
 ### Анкета и повторный поиск
 
-Поиск использует [OpenAPI 0.2.0](https://github.com/duos-space/hackathon/blob/0b67684ebf9a8d7d3fb59c37aa7510b2ca672b9b/docs/api/openapi.yaml) и [контрольные ответы](https://github.com/duos-space/hackathon/tree/0b67684ebf9a8d7d3fb59c37aa7510b2ca672b9b/docs/api/fixtures). В локальном описании API 0.1.0 еще нет полного контракта анкеты.
+Поиск использует [OpenAPI 0.2.0](https://github.com/duos-space/hackathon/blob/0b67684ebf9a8d7d3fb59c37aa7510b2ca672b9b/docs/api/openapi.yaml) и [контрольные ответы](https://github.com/duos-space/hackathon/tree/0b67684ebf9a8d7d3fb59c37aa7510b2ca672b9b/docs/api/fixtures). Для восстановления фильтров сервер должен возвращать справочники и все принятые параметры даже при пустой выдаче.
 
 При открытии `/?search` браузер запрашивает `GET /api/v1/adventure` без кеширования. Сервер создает или восстанавливает сессию по cookie. На этапе `form` экран берет города, транспорт и настроение из `dictionaries`. Список отправления ограничен `originCityIds`. Для каталога `demo-v1` кнопка «Заполнить демоанкету» подставляет данные из `search.json`, если все коды доступны. Поиск запускается отдельно.
 
