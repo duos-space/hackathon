@@ -16,6 +16,17 @@ const refundStatus = {
   pending: 'Ожидается возврат', checking: 'Проверяем возврат',
   failed: 'Возврат не прошел', confirmed: 'Возврат подтвержден',
 }
+const serviceHistory = { ...serviceStatus, partially_used: 'Билет использован частично' }
+const orderHistory = {
+  ...orderStatus,
+  payment_confirmed: 'Оплата подтверждена', payment_failed: 'Оплата отклонена',
+  refund_refund_pending: 'Возврат в обработке', refund_confirmed: refundStatus.confirmed,
+  support_payment_unconfirmed: 'Поддержка проверяет оплату',
+  support_refund_unconfirmed: 'Поддержка проверяет возврат',
+  support_unknown_operation: 'Поддержка проверяет операцию',
+  support_release_unknown: 'Поддержка проверяет снятие брони',
+  cancellation_reservation_changed: 'Оформление отменено. Срок брони истек или условия изменились',
+}
 const titles = { receipt: 'Квитанция', coupon: 'Купон', voucher: 'Ваучер', admission: 'Допуск' }
 type FileInfo = { documentId: string; version: number; kind: keyof typeof titles; passengerId: string; serviceId: string }
 const accessModes = ['boarding', 'early', 'immediate', 'voucher'] as const
@@ -118,7 +129,7 @@ export function OrderDetails({ tripId, orderId, earlyDisclosure, children }: Pro
         <details>
           <summary className="cursor-pointer">История заказа</summary>
           {order.history.map(({ occurredAt, status, serviceId }, index) => {
-            const labels = serviceId ? serviceStatus : orderStatus
+            const labels = serviceId ? serviceHistory : orderHistory
             return (
               <p key={index} className="mt-2">
                 {occurredAt.slice(0, 16).replace('T', ' ')} · {serviceId && names.get(serviceId) + ' · '}

@@ -50,6 +50,10 @@ export class GameSessionRequired extends AccountError {
 
 // Все запросы предыдущего владельца утрачивают силу одновременно.
 let scope = new AbortController()
+export function accountSignal() {
+  return scope.signal
+}
+
 export function clearRequests() {
   scope.abort()
   scope = new AbortController()

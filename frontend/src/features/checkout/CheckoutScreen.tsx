@@ -8,7 +8,7 @@ import {
 import type { Journey } from '@/api/adventure'
 import type { Errors } from '@/api/search'
 import { RestartDialog } from '@/components/RestartDialog'
-import { deadline, type Session } from '@/features/account/client'
+import { accountSignal, deadline, type Session } from '@/features/account/client'
 import { RoutePreview } from '@/features/envelopes/RoutePreview'
 import { Button } from '@/components/ui/button'
 import { Passengers, type PassengerChoice } from './Passengers'
@@ -71,12 +71,13 @@ export function CheckoutScreen({ page, session, generation, envelopeNumber, bloc
   async function run(operation: Operation, restoreDraft = false) {
     if (active.current || blocked || !navigator.onLine) return
     const controller = new AbortController()
+    const signal = AbortSignal.any([controller.signal, accountSignal()])
     active.current = controller
     setBusy(true)
     setMessage('')
     try {
-      const next = await operation(controller.signal)
-      if (!next || controller.signal.aborted) return
+      const next = await operation(signal)
+      if (!next || signal.aborted) return
       if (next.owner && deadline(next.owner, currentSession.current) <= Date.now()) throw new CheckoutError(401, 'Время входа истекло.')
       // После resume клиент игры должен прочитать новую ревизию до следующей команды.
       if ('bound' in next && next.bound && next.bound.adventure.revision !== selection.revision) {
@@ -85,7 +86,7 @@ export function CheckoutScreen({ page, session, generation, envelopeNumber, bloc
       }
       replace(next, restoreDraft)
     } catch (error) {
-      if (controller.signal.aborted) return
+      if (signal.aborted) return
       if (error instanceof CheckoutError && error.status === 422) {
         setMessage(error.message)
       } else if (error instanceof CheckoutError && [401, 403].includes(error.status)) {

@@ -5,6 +5,7 @@ import { SearchScreen } from '@/features/search/SearchScreen'
 import { createAdventureClient } from '@/api/client'
 import { AccountMenu, LogoutStatus } from '@/features/account/AccountMenu'
 import { useAccount } from '@/features/account/useAccount'
+import { OfflineBoundary } from '@/features/offline/OfflineBoundary'
 import { StaffScreen } from '@/features/staff/StaffScreen'
 
 export function App() {
@@ -24,10 +25,14 @@ function AdventureApp({ search }: { search: boolean }) {
         !account.path && <div className="trip-recovery mx-auto max-w-lg">
           <LogoutStatus account={account} />
         </div>
-      ) : search ? (
-        <SearchScreen client={client} session={account.session} onSearchActive={setShowBackground}
-          aboutOpen={aboutOpen || !!account.path} />
-      ) : <HealthCheck />}
+      ) : (
+        <OfflineBoundary>
+          {search ? (
+            <SearchScreen client={client} session={account.session} onSearchActive={setShowBackground}
+              aboutOpen={aboutOpen || !!account.path} />
+          ) : <HealthCheck />}
+        </OfflineBoundary>
+      )}
     </AppShell>
   )
 }

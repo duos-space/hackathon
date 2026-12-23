@@ -494,3 +494,104 @@ it.each(['другая привязка', '401', 'нет сети'])('при п�
   expect(screen.queryByText('Владелец')).toBeNull()
   expect(clear).toHaveBeenCalledTimes(reason === 'нет сети' ? 0 : 1)
 })
+
+it.each(['вход', 'регистрация'])('сохраняет профиль при запоздалом 401 гостевого оформления, %s', async mode => {
+  const user = userEvent.setup()
+  const guest = Promise.withResolvers<Response>()
+  const reload = Promise.withResolvers<Response>()
+  const adventure = journey('revealed')
+  const session = { ...owner(), tripId: trip.tripId }
+  let signedIn = false
+  let reads = 0
+  let guestCheck: AbortSignal | null | undefined
+  start('/?search#/profile', (path, req) => {
+    if (path === '/adventure') return ++reads === 1 ? readResponse(adventure) : reload.promise
+    if (path.startsWith('/adventure/itinerary')) return Response.json(itinerary)
+    if (path === '/trips/' + trip.tripId) return Response.json({ ...trip, adventure, orderId: undefined })
+    if (req.method === 'POST' && path === (mode === 'вход' ? '/session' : '/accounts')) signedIn = true
+    if (signedIn) return Response.json(session)
+    if (path === '/session' && req.method === 'GET') {
+      guestCheck = req.signal
+      return guest.promise
+    }
+    return denied()
+  })
+  await waitFor(() => expect(guestCheck).toBeDefined())
+  if (mode === 'регистрация') await user.click(await button('Зарегистрироваться'))
+  await user.type(await screen.findByLabelText('Логин'), 'demo')
+  await user.type(screen.getByLabelText('Пароль'), 'test-only')
+  await user.click(await button(mode === 'вход' ? 'Войти' : 'Зарегистрироваться'))
+  expect(await screen.findByText('Владелец')).toBeVisible()
+  expect(reads).toBe(2)
+  await act(async () => { guest.resolve(Response.json({ code: 'login_required' }, { status: 401 })) })
+  await act(async () => { reload.resolve(readResponse(adventure)) })
+  expect(screen.queryByText(/Срок входа истек/)).toBeNull()
+  expect(guestCheck?.aborted).toBe(true)
+  expect(screen.getByText('Владелец')).toBeVisible()
+  await user.click(await button('Вернуться в игру'))
+  expect(screen.getByRole('heading', { name: adventure.route.destination })).toBeVisible()
+  expect(reads).toBe(2)
+})
+
+it('закрывает профиль при 401 проверки оформления для действующего входа', async () => {
+  const check = Promise.withResolvers<Response>()
+  let expired = false
+  const calls = start('/?search#/profile', (path, req) => {
+    if (path === '/adventure') return readResponse(expired ? form : journey('revealed'))
+    if (path.startsWith('/adventure/itinerary')) return Response.json(itinerary)
+    return req.method === 'GET' ? check.promise : Response.json(owner())
+  })
+  expect(await screen.findByText('Владелец')).toBeVisible()
+  await waitFor(() => expect(calls).toHaveBeenCalledWith('/api/v1/session', expect.objectContaining({ method: 'GET' })))
+  expired = true
+  await act(async () => { check.resolve(denied()) })
+  expect(await screen.findByText(/Срок входа истек/)).toBeVisible()
+  expect(screen.queryByText('Владелец')).toBeNull()
+})
+
+it.each(['до', 'после'])('блокирует офлайн-раздел при закрытии аккаунта %s ответа 503 на выход', async when => {
+  const user = userEvent.setup()
+  const failure = Promise.withResolvers<Response>()
+  const clear = vi.spyOn(storage, 'clearCopy').mockResolvedValue()
+  let attempts = 0
+  const calls = start('/?offline#/profile', (path, req) => {
+    if (req.method === 'DELETE') return ++attempts === 1 ? failure.promise : new Response(null, { status: 204 })
+    if (path === '/session') return attempts < 2 ? Response.json(owner()) : denied()
+    return Response.json({ items: [] })
+  })
+  await user.click(await button('Выйти'))
+  if (when === 'до') await user.keyboard('{Escape}')
+  expect(screen.getByText(/Завершаем сеанс/)).toBeVisible()
+  await act(async () => { failure.resolve(new Response(null, { status: 503 })) })
+  if (when === 'после') await user.keyboard('{Escape}')
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(clear).toHaveBeenCalled()
+  const count = calls.mock.calls.length
+  await act(async () => { window.dispatchEvent(new Event('online')) })
+  expect(calls.mock.calls).toHaveLength(count)
+  expect(screen.queryByText('Проверить связь')).toBeNull()
+  expect(screen.queryByText('Выбрать поездку')).toBeNull()
+  expect(screen.getByRole('alert')).toHaveTextContent('Не удалось подтвердить выход')
+  await user.click(await button('Повторить выход'))
+  expect(await screen.findByRole('heading', { name: 'Поездка без интернета' })).toBeVisible()
+  expect(attempts).toBe(2)
+  expect(calls.mock.calls.some(([url]) => url.includes('/trips'))).toBe(false)
+})
+
+it('блокирует офлайн-раздел после возврата из кеша страницы с незавершенным выходом', async () => {
+  const user = userEvent.setup()
+  vi.spyOn(storage, 'clearCopy').mockResolvedValue()
+  const pending = Promise.withResolvers<Response>()
+  const calls = start('/?offline#/profile', (_, req) =>
+    req.method === 'DELETE' ? pending.promise : Response.json(owner()))
+  await user.click(await button('Выйти'))
+  await user.keyboard('{Escape}')
+  const count = calls.mock.calls.length
+  await act(async () => {
+    window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }))
+    window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))
+    pending.resolve(new Response(null, { status: 503 }))
+  })
+  expect(calls.mock.calls).toHaveLength(count)
+  expect(screen.getByRole('button', { name: 'Повторить выход' })).toBeVisible()
+})

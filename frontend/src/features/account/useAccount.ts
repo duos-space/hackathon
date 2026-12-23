@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useEffectEvent, useRef, useState, useSyncExternalStore } from 'react'
 import type { createAdventureClient } from '@/api/client'
 import { AccountError, accountRequest, clearRequests, deadline, GameSessionRequired, readSession, sameSession, segment, type Session } from './client'
 
@@ -101,6 +101,13 @@ export function useAccount(game: Game, search: boolean) {
     return check
   }, [acceptSession, expire, forget, game, search])
 
+  const resumeLogout = useEffectEvent(() => {
+    if (logoutState === 'idle') return false
+    // pagehide прервал запрос выхода. До подтверждения не восстанавливаем прежний вход.
+    setLogoutState('failed')
+    return true
+  })
+
   useEffect(() => {
     const sync = () => setPath(route())
     const changed = () => {
@@ -109,7 +116,7 @@ export function useAccount(game: Game, search: boolean) {
       void restore()
       if (search) void game.load()
     }
-    const show = (event: PageTransitionEvent) => { if (event.persisted) changed() }
+    const show = (event: PageTransitionEvent) => { if (event.persisted && !resumeLogout()) changed() }
     const bus = typeof BroadcastChannel === 'function' ? new BroadcastChannel('tutu:account') : null
     channel.current = bus
     if (bus) bus.onmessage = changed
@@ -216,6 +223,8 @@ export function useAccount(game: Game, search: boolean) {
       })
       if (id !== operation.current) return
       acceptSession(next)
+      // Поздний 401 от гостевого оформления не должен закрыть новый вход.
+      clearRequests()
       channel.current?.postMessage('changed')
       if (choice) await game.load()
     })

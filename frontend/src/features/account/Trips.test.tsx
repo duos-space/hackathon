@@ -174,3 +174,22 @@ it('отклоняет снимок с заданием будущей точк�
   expect(screen.queryByText('История и задание')).toBeNull()
   expect(request).toHaveBeenCalledTimes(1)
 })
+
+it('показывает события оплаты, возврата и использования билета в истории заказа по-русски', async () => {
+  const codes = ['payment_confirmed', 'payment_failed', 'refund_refund_pending', 'refund_confirmed',
+    'support_payment_unconfirmed', 'support_refund_unconfirmed', 'cancellation_reservation_changed']
+  const occurredAt = '2026-12-23T10:12:00+03:00'
+  const history = [...codes.map(status => ({ status, occurredAt })),
+    { status: 'partially_used', serviceId: 's1', occurredAt }]
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(Response.json(trip))
+    .mockResolvedValueOnce(Response.json({ ...order, history })))
+  open(trip.tripId)
+  const summary = await screen.findByText('История заказа')
+  fireEvent.click(summary)
+  const details = summary.closest('details')!
+  for (const label of ['Оплата подтверждена', 'Оплата отклонена', 'Возврат в обработке', 'Возврат подтвержден',
+    'Поддержка проверяет оплату', 'Поддержка проверяет возврат', 'Оформление отменено', 'Билет использован частично']) {
+    expect(details).toHaveTextContent(label)
+  }
+  for (const code of codes) expect(details).not.toHaveTextContent(code)
+})
