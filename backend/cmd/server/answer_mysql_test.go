@@ -51,6 +51,9 @@ func TestMySQLAnswer(t *testing.T) {
 		r.Header.Set("Origin", "https://demo.test")
 		r.Header.Set("Content-Type", "application/json")
 		r.AddCookie(cookie)
+		if method != "GET" {
+			r.Header.Set("X-Adventure-Generation", first.Header().Get("X-Adventure-Generation"))
+		}
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, r)
 		return w

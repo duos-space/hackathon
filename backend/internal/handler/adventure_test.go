@@ -177,12 +177,14 @@ func TestRestartValidation(t *testing.T) {
 	const valid = `{"revision":0}`
 	store := &testStore{state: model.State{Stage: "travelling", Position: 3, RouteID: "internal"}}
 	h := testAdventure(t, store)
-	cookie := send(t, h, httptest.NewRequest("GET", path, nil), 200, "").Result().Cookies()[0]
+	first := send(t, h, httptest.NewRequest("GET", path, nil), 200, "")
+	cookie := first.Result().Cookies()[0]
 	request := func(body string) *http.Request {
 		r := httptest.NewRequest("POST", "https://demo.test"+path+"/restart", strings.NewReader(body))
 		r.Header.Set("Origin", "https://demo.test")
 		r.Header.Set("Content-Type", "application/json; charset=UTF-8")
 		r.AddCookie(cookie)
+		r.Header.Set("X-Adventure-Generation", first.Header().Get("X-Adventure-Generation"))
 		return r
 	}
 	for _, body := range []string{"", "null", "{}", "[]", `{"revision":null}`, `{"revision":-1}`,
