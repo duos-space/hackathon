@@ -21,6 +21,7 @@
 !docs/api/fixtures/mvp/trip.json
 !docs/api/fixtures/mvp/cancelled.json
 !docs/api/fixtures/mvp/partial.json
+!docs/api/fixtures/mvp/cases.json
 
 **/.git
 **/.gitkeep

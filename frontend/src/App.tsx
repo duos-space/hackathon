@@ -5,9 +5,15 @@ import { SearchScreen } from '@/features/search/SearchScreen'
 import { createAdventureClient } from '@/api/client'
 import { AccountMenu, LogoutStatus } from '@/features/account/AccountMenu'
 import { useAccount } from '@/features/account/useAccount'
+import { StaffScreen } from '@/features/staff/StaffScreen'
 
 export function App() {
-  const search = new URLSearchParams(window.location.search).has('search')
+  const query = new URLSearchParams(window.location.search)
+  if (query.has('staff')) return <StaffScreen />
+  return <AdventureApp search={query.has('search')} />
+}
+
+function AdventureApp({ search }: { search: boolean }) {
   const [aboutOpen, setAboutOpen] = useState(false)
   const [client] = useState(createAdventureClient)
   const account = useAccount(client, search)

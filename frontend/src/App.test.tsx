@@ -6,6 +6,27 @@ import { App } from './App'
 
 const ready = () => Response.json({ status: 'ok' })
 
+it('служебный адрес не запускает игру и личный кабинет до проверки служебного доступа', async ({ onTestFinished }) => {
+  const binding = { accountId: 'staff', offlineBinding: 'staff-session' }
+  const expiresAt = new Date(Date.now() + 60_000).toISOString()
+  const request = vi.fn<typeof fetch>().mockResolvedValue(Response.json({
+    ...binding, expiresAt, idleExpiresAt: expiresAt, displayName: 'Демо', role: 'manager', permissions: [],
+  }))
+  const socket = { close: vi.fn(), onmessage: undefined as undefined | ((event: MessageEvent) => void) }
+  vi.stubGlobal('WebSocket', class { constructor() { return socket } })
+  vi.stubGlobal('fetch', request)
+  history.replaceState(null, '', '/?staff&search#/trips')
+  onTestFinished(() => history.replaceState(null, '', '/'))
+  await act(async () => { render(<App />) })
+  expect(request).not.toHaveBeenCalled()
+  await act(async () => { socket.onmessage?.(new MessageEvent('message', {
+    data: JSON.stringify({ type: 'active', ...binding }),
+  })) })
+  expect(request).toHaveBeenCalledExactlyOnceWith('/api/v1/session', expect.objectContaining({ method: 'GET' }))
+  expect(screen.getByText(/Нет права на просмотр/)).toBeVisible()
+  expect(screen.queryByRole('button', { name: 'Аккаунт' })).toBeNull()
+})
+
 it('проверяет готовность без создания игровой сессии', async () => {
   const request = vi.fn().mockResolvedValue(ready())
   guestFetch(request)
