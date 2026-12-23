@@ -43,13 +43,13 @@ export function connect(staff: boolean, ready: (access: Access) => void, failed:
   const { signal } = controller
   let socket: WebSocket | undefined
   let binding: Identity | undefined
-  let heartbeat: number
-  let expiry: number
+  let heartbeatUntil = staff ? Date.now() + 10_000 : Infinity
+  let expires = Infinity
+  let timer: number
 
   function dispose() {
     controller.abort()
-    window.clearTimeout(heartbeat)
-    window.clearTimeout(expiry)
+    window.clearTimeout(timer)
     socket?.close()
   }
 
@@ -59,8 +59,21 @@ export function connect(staff: boolean, ready: (access: Access) => void, failed:
     failed()
   }
 
+  function checkDeadline(reschedule = false) {
+    const remaining = Math.min(heartbeatUntil, expires) - Date.now()
+    if (signal.aborted || remaining <= 0 || document.hidden || !navigator.onLine) {
+      deny()
+      return false
+    }
+    if (reschedule) {
+      window.clearTimeout(timer)
+      timer = window.setTimeout(deny, remaining)
+    }
+    return true
+  }
+
   async function request(path: string, command?: object): Promise<unknown> {
-    signal.throwIfAborted()
+    if (!checkDeadline()) throw new Error()
     const timeout = AbortSignal.any([signal, AbortSignal.timeout(8000)])
     const response = await fetch('/api/v1' + path, {
       credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal: timeout,
@@ -68,24 +81,27 @@ export function connect(staff: boolean, ready: (access: Access) => void, failed:
       headers: command && { 'Content-Type': 'application/json', 'Idempotency-Key': crypto.randomUUID() },
       body: JSON.stringify(command),
     })
+    if (!checkDeadline()) throw new Error()
     timeout.throwIfAborted()
     if (response.status === 401 || response.status === 403) deny()
     if (response.status === 409) throw new Conflict()
     if (command && response.status === 422) {
       const error = await response.json().catch(() => null)
+      if (!checkDeadline()) throw new Error()
       timeout.throwIfAborted()
       throw new InvalidCommand(error?.fields)
     }
     if (response.status !== 200) throw new Error()
     const data: unknown = await response.json()
+    if (!checkDeadline()) throw new Error()
     timeout.throwIfAborted()
     return data
   }
 
   async function verify(previous?: Session) {
     const data = await request(previous ? '/session/activity' : '/session') as Session
-    const ttl = Math.min(Date.parse(data?.expiresAt), Date.parse(data?.idleExpiresAt)) - Date.now()
-    if (!(ttl > 0) || !isText(data.accountId) || !isText(data.offlineBinding) ||
+    expires = Math.min(Date.parse(data?.expiresAt), Date.parse(data?.idleExpiresAt))
+    if (!Number.isFinite(expires) || !checkDeadline(true) || !isText(data.accountId) || !isText(data.offlineBinding) ||
         !Array.isArray(data.permissions) || !data.permissions.every(isText) ||
         (binding && !matches(binding, data)) ||
         (staff ? !(data.role === 'supervisor' || (data.role === 'manager' && data.permissions.includes('view')))
@@ -93,9 +109,6 @@ export function connect(staff: boolean, ready: (access: Access) => void, failed:
     if (previous && (previous.role !== data.role || !matches(previous, data) ||
       previous.permissions.length !== data.permissions.length ||
       !previous.permissions.every(key => data.permissions.includes(key)))) throw new Error()
-    signal.throwIfAborted()
-    window.clearTimeout(expiry)
-    expiry = window.setTimeout(deny, ttl)
     return data
   }
 
@@ -104,7 +117,6 @@ export function connect(staff: boolean, ready: (access: Access) => void, failed:
       const session = await verify()
       const activity = async () => {
         try {
-          if (document.hidden || !navigator.onLine) throw new Error()
           await verify(session)
           signal.throwIfAborted()
         } catch (error) {
@@ -123,15 +135,15 @@ export function connect(staff: boolean, ready: (access: Access) => void, failed:
       url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
       socket = new WebSocket(url)
       socket.onclose = socket.onerror = deny
-      heartbeat = window.setTimeout(deny, 10000)
+      if (!checkDeadline(true)) return dispose
       socket.onmessage = event => {
-        if (signal.aborted) return
+        if (!checkDeadline()) return
         try {
           const frame = JSON.parse(event.data)
           if (frame.type !== 'active' || !isText(frame.accountId) || !isText(frame.offlineBinding) ||
               (binding && !matches(binding, frame))) return deny()
-          window.clearTimeout(heartbeat)
-          heartbeat = window.setTimeout(deny, 10000)
+          heartbeatUntil = Date.now() + 10_000
+          if (!checkDeadline(true)) return
           if (!binding) {
             binding = frame
             void start()

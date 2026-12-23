@@ -46,7 +46,7 @@ it('перечитывает заказ после обрыва, обновля�
 
 function staff(permissions = ['view', 'edit', 'issue'], role = 'manager', id = 'case-01') {
   const data = {
-    order: partial as unknown, page: cases as unknown, session: { ...session, role, permissions },
+    order: partial as unknown, page: cases as unknown, afterOrder: undefined as unknown, session: { ...session, role, permissions },
     action: vi.fn<(command: unknown) => Promise<Response>>().mockImplementation(async () => Response.json(ticket)),
   }
   let socket: WebSocket
@@ -58,7 +58,10 @@ function staff(permissions = ['view', 'edit', 'issue'], role = 'manager', id = '
     if (path.endsWith('/session') || path.endsWith('/activity')) return Response.json(data.session)
     if (path === '/api/v1/staff/cases') return Response.json(data.page)
     if (path === '/api/v1/staff/cases?cursor=page%2B2') return Response.json(cases)
-    if (path === '/api/v1/orders/order-01') return Response.json(data.order)
+    if (path === '/api/v1/orders/order-01') {
+      if (data.afterOrder) data.page = data.afterOrder
+      return Response.json(data.order)
+    }
     if (path === '/api/v1/staff/cases/case-01/actions' || path === '/api/v1/staff/cases/refund-01/actions') {
       expect(init.method).toBe('POST')
       expect(new Headers(init.headers).get('Idempotency-Key')).toBeTruthy()
@@ -194,10 +197,56 @@ it('открывает платеж только для чтения из сме
   expect(request.mock.calls.some(([path]) => path.includes('/orders/'))).toBe(false)
 })
 
+const boarding = { ...ticket, status: 'open', attempts: [], replacements: [] }
+const moved = { ...boarding, serviceId: 's1', deadline: '2026-12-20T09:32:15+03:00' }
+
+function boardingOrder(id: string) {
+  return { ...ready, services: ready.services.map(s => s.serviceId === id
+    ? { ...s, caseId: ticket.caseId, verification: 'invalid' } : s) }
+}
+
+it('убирает обращение по посадке, закрытое при чтении заказа', async () => {
+  const { frame, data } = staff()
+  data.page = { items: [boarding] }
+  data.order = ready
+  data.afterOrder = { items: [] }
+  frame('active')
+  expect(await screen.findByRole('alert')).toHaveTextContent(/больше не доступно/)
+  expect(screen.queryByText('Демо-отель')).toBeNull()
+})
+
+it.each(['открытии', 'обновлении'])('показывает новую услугу и срок при %s обращения по посадке', async mode => {
+  const { frame, data } = staff()
+  data.page = { items: [boarding] }
+  if (mode === 'обновлении') {
+    data.order = boardingOrder('s4')
+    frame('active')
+    await screen.findByText('Демо-отель')
+    data.page = { items: [moved] }
+  }
+  data.order = boardingOrder('s1')
+  data.afterOrder = { items: [moved] }
+  if (mode === 'обновлении') fireEvent.click(button('Обновить'))
+  else frame('active')
+  expect(await screen.findByText('Демо-перевозчик')).toBeVisible()
+  expect(screen.getByText(/Услуга s1/)).toBeVisible()
+  expect(screen.getByText(/09:32:15/)).toBeVisible()
+  expect(screen.queryByText('Демо-отель')).toBeNull()
+})
+
+it('не показывает услугу при расхождении очереди посадки и заказа', async () => {
+  const { frame, data } = staff()
+  data.page = { items: [boarding] }
+  data.order = boardingOrder('s1')
+  frame('active')
+  expect(await screen.findByRole('alert')).toBeVisible()
+  expect(screen.queryByText('Демо-отель')).toBeNull()
+})
+
 it('не предлагает действия выписки при проверке посадки даже супервайзеру', async () => {
   const { frame, data } = staff([], 'supervisor')
-  data.page = { items: [{ ...ticket, attempts: [], replacements: [] }] }
-  data.order = { ...ready, services: ready.services.map(s => s.serviceId === 's4' ? { ...s, verification: 'invalid' } : s) }
+  data.page = { items: [boarding] }
+  data.order = boardingOrder('s4')
   frame('active')
   await screen.findByText('Проверка посадки')
   for (const name of [issue, close, retry, 'Тестовый звонок', 'Уточнить сведения', 'Переоформить', 'Отменить услугу']) {
@@ -406,4 +455,52 @@ it('закрывает карточку через 10 секунд без под
   await act(async () => vi.advanceTimersByTimeAsync(1))
   expect(screen.queryByText('Демо-отель')).toBeNull()
   expect(screen.getByText(/Не удалось подтвердить доступ/)).toBeVisible()
+})
+
+it.each(['очередь', 'карточку'])('после возврата на вкладку открывает выбранную %s без старого подтверждения', async target => {
+  const { frame, data } = staff(['view', 'refund'])
+  data.page = { items: [ticket, refundCase] }
+  frame('active')
+  fireEvent.click(await screen.findByText('К очереди'))
+  await screen.findByText('Очередь поддержки')
+  if (target === 'карточку') {
+    fireEvent.click(screen.getByText('Обращение refund-01'))
+    fireEvent.click(await screen.findByText(retry))
+    expect(button('Подтвердить')).toBeVisible()
+  }
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+  act(() => document.dispatchEvent(new Event('visibilitychange')))
+  hidden.mockRestore()
+  act(() => document.dispatchEvent(new Event('visibilitychange')))
+  frame('active')
+  expect(await screen.findByText(target === 'карточку' ? retry : 'Очередь поддержки')).toBeVisible()
+  expect(new URLSearchParams(location.search).get('support')).toBe(target === 'карточку' ? 'refund-01' : '')
+  expect(screen.queryByText('Подтвердить')).toBeNull()
+  expect(data.action).not.toHaveBeenCalled()
+})
+
+it.each(['кадр', 'команда'])('при задержке таймера закрывает доступ до обработки события (%s)', async event => {
+  vi.useFakeTimers()
+  const { frame, data } = staff()
+  frame('active')
+  await act(async () => vi.advanceTimersByTimeAsync(0))
+  expect(screen.getByText('Демо-отель')).toBeVisible()
+  vi.setSystemTime(Date.now() + 12000)
+  if (event === 'кадр') frame('active')
+  else await act(async () => { fireEvent.click(button(issue)) })
+  expect(screen.queryByText('Демо-отель')).toBeNull()
+  expect(screen.getByText(/Не удалось подтвердить доступ/)).toBeVisible()
+  expect(data.action).not.toHaveBeenCalled()
+})
+
+it('продлевает доступ только по своевременному кадру', async () => {
+  vi.useFakeTimers()
+  const { frame } = staff()
+  frame('active')
+  await act(async () => vi.advanceTimersByTimeAsync(5000))
+  frame('active')
+  await act(async () => vi.advanceTimersByTimeAsync(9999))
+  expect(screen.getByText('Демо-отель')).toBeVisible()
+  await act(async () => vi.advanceTimersByTimeAsync(1))
+  expect(screen.queryByText('Демо-отель')).toBeNull()
 })

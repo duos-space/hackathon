@@ -24,7 +24,7 @@ type Order = {
   services: Service[]
   refunds: { serviceIds: string[]; status: string }[]
 }
-export type Card = { ticket: Ticket; service?: Awaited<ReturnType<typeof readService>> }
+export type Card = { ticket: Ticket; service?: ReturnType<typeof serviceDetails> }
 export type Page = { items: Ticket[]; nextCursor?: string }
 
 export async function readPage(access: Access, cursor?: string): Promise<Page> {
@@ -51,7 +51,9 @@ export function sameTicket(a: Ticket, b: Ticket) {
   if (a.caseId !== b.caseId || a.orderId !== b.orderId) return false
   if ('refund' in a) return 'refund' in b && a.refund.refundId === b.refund.refundId && a.refund.paymentId === b.refund.paymentId
   if ('payment' in a) return 'payment' in b && a.payment.paymentId === b.payment.paymentId
-  return 'serviceId' in b && a.serviceId === b.serviceId
+  if (!('serviceId' in b)) return false
+  if (!a.attempts.length) return !b.attempts.length
+  return b.attempts.length > 0 && a.serviceId === b.serviceId
 }
 
 export function subject(ticket: Ticket) {
@@ -60,9 +62,23 @@ export function subject(ticket: Ticket) {
   return (ticket.attempts.length ? 'Выписка ' : 'Проверка посадки ') + ticket.serviceId
 }
 
-export async function readService(access: Access, ticket: SupportCase) {
+export async function readCard(access: Access, ticket: Ticket): Promise<Card | undefined> {
+  if (!('serviceId' in ticket)) return { ticket }
   const order = await access.request('/orders/' + pathId(ticket.orderId)) as Order
   if (order?.orderId !== ticket.orderId || !Array.isArray(order.services) || !Array.isArray(order.refunds)) throw new Error()
+  if (!ticket.attempts.length) {
+    // Проверка при чтении заказа может закрыть обращение по посадке или изменить услугу и срок.
+    const current = await findTicket(access, ticket.caseId)
+    if (!current) return
+    if (!('serviceId' in current) || !sameTicket(ticket, current)) throw new Error()
+    const linked = order.services.filter(item => item.caseId === ticket.caseId)
+    if (linked.length !== 1 || linked[0]?.serviceId !== current.serviceId) throw new Error()
+    return { ticket: current, service: serviceDetails(order, current) }
+  }
+  return { ticket, service: serviceDetails(order, ticket) }
+}
+
+function serviceDetails(order: Order, ticket: SupportCase) {
   const matches = order.services.filter(item => item.serviceId === ticket.serviceId)
   const service = matches[0]
   if (matches.length !== 1 || !service || (service.caseId !== undefined && service.caseId !== ticket.caseId) ||

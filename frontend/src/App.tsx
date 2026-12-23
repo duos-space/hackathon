@@ -13,7 +13,7 @@ export function App() {
   if (query.has('staff')) return <StaffScreen />
   if (query.has('support') || query.has('notifications')) {
     return <AppShell showBackground={false}>
-      <SupportScreen caseId={query.get('support')} orderId={query.get('notifications')} />
+      <SupportScreen staff={query.has('support')} orderId={query.get('notifications')} />
     </AppShell>
   }
   return (

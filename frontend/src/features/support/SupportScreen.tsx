@@ -6,10 +6,9 @@ import { CaseQueue } from './CaseQueue'
 import { OrderHistory } from './OrderHistory'
 import './support.css'
 
-type Props = { caseId: string | null; orderId: string | null }
+type Props = { staff: boolean; orderId: string | null }
 
-export function SupportScreen({ caseId, orderId }: Props) {
-  const staff = caseId !== null
+export function SupportScreen({ staff, orderId }: Props) {
   const [retry, setRetry] = useState(0)
   const [access, setAccess] = useState<Access>()
   const [notice, setNotice] = useState('Проверяем доступ…')
@@ -61,7 +60,7 @@ export function SupportScreen({ caseId, orderId }: Props) {
     {!access ? <section>
       <p role="status">{notice}</p>
       <Button size="sm" onClick={() => setRetry(retry + 1)}>Проверить доступ</Button>
-    </section> : staff ? <CaseQueue access={access} initialId={caseId} /> :
+    </section> : staff ? <CaseQueue access={access} /> :
       <OrderHistory access={access} orderId={orderId ?? ''} />}
   </div>
 }

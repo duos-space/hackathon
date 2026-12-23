@@ -2,28 +2,28 @@ import { useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Conflict, InvalidCommand, type Access } from './access'
 import {
-  caseStatus, execute, findTicket, readPage, readService, sameTicket, subject,
+  caseStatus, execute, findTicket, readPage, readCard, sameTicket, subject,
   type Card, type Command, type Page, type Ticket,
 } from './cases'
 import { CaseCard, type Selection } from './CaseCard'
 import { formatTime } from './time'
 
 type View = { page: Page } | { card: Card; selection?: Selection } | { error: string }
-type Props = { access: Access; initialId: string }
+const unavailable = { error: 'Обращение больше не доступно в очереди.' }
 
 async function openCard(access: Access, ticket: Ticket): Promise<View> {
-  const service = 'serviceId' in ticket ? await readService(access, ticket) : undefined
-  return { card: { ticket, service } }
+  const card = await readCard(access, ticket)
+  return card ? { card } : unavailable
 }
 
 async function reload(access: Access, id: string, previous?: Ticket): Promise<View> {
   const ticket = await findTicket(access, id)
-  if (!ticket) return { error: 'Обращение больше не доступно в очереди.' }
+  if (!ticket) return unavailable
   if (previous && !sameTicket(previous, ticket)) throw new Error()
   return openCard(access, ticket)
 }
 
-export function CaseQueue({ access, initialId }: Props) {
+export function CaseQueue({ access }: { access: Access }) {
   const [view, setView] = useState<View>()
   const [busy, setBusy] = useState(true)
   const [notice, setNotice] = useState('')
@@ -33,6 +33,7 @@ export function CaseQueue({ access, initialId }: Props) {
     let current = true
     async function start() {
       try {
+        const initialId = new URLSearchParams(location.search).get('support')
         const next = initialId ? await reload(access, initialId) : { page: await readPage(access) }
         if (current) setView(next)
       } catch {
@@ -43,7 +44,7 @@ export function CaseQueue({ access, initialId }: Props) {
     }
     void start()
     return () => { current = false }
-  }, [access, initialId])
+  }, [access])
 
   async function run(load: () => Promise<View>) {
     if (lock.current || access.signal.aborted) return
@@ -53,7 +54,13 @@ export function CaseQueue({ access, initialId }: Props) {
     try {
       await access.activity()
       const next = await load()
-      if (!access.signal.aborted) setView(next)
+      if (access.signal.aborted) return
+      if (!('error' in next)) {
+        const url = new URL(location.href)
+        url.searchParams.set('support', 'card' in next ? next.card.ticket.caseId : '')
+        if (url.href !== location.href) history.replaceState(history.state, '', url)
+      }
+      setView(next)
     } catch {
       if (!access.signal.aborted) setView({ error: 'Не удалось проверить состояние. Обновите очередь перед следующим действием.' })
     } finally {
