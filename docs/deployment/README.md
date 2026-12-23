@@ -2,7 +2,9 @@
 
 ## Состояние на 23 декабря 2026 года
 
-[nomads.devs.li](https://nomads.devs.li) ведет на Yandex API Gateway `hackathon-gateway`. Сертификат `nomads-cert` выпущен. Пока на главной временная страница. [Проверка шлюза](https://nomads.devs.li/gateway-status) возвращает статический ответ. Готовность приложения и соединения с БД нужно проверять отдельно через `/health` после выпуска. Приложение на обеих площадках еще не развернуто.
+[nomads.devs.li](https://nomads.devs.li) ведет на Yandex API Gateway `hackathon-gateway`. Сертификат `nomads-cert` выпущен. Пока на главной временная страница. [Проверка шлюза](https://nomads.devs.li/gateway-status) возвращает статический ответ. Готовность приложения и соединения с БД нужно проверять отдельно через `/health` после выпуска.
+
+На [тестовом резерве Northflank](https://web--nomads--vqjqcrhl6nrw.code.run/?search) работают анкета и поиск. На 18:59 МСК в сборке `302a1d4` после поиска виден счетчик направлений без выбора конверта. [Результаты проверки и время переключения](show-2026-12-23.md#переключение-на-тестовый-резерв).
 
 | Стенд | Что проверено |
 | --- | --- |
@@ -54,6 +56,14 @@
 7. Проверить БД, миграции, приложение и прокси. Затем заменить временный ответ шлюза на проксирование приложения, включая статику и API. Проверить HTTPS, `/health` и восстановление поездки по [листу проверки релиза](release.md).
 
 ### События движения на основном стенде
+
+До обновления общей БД на обоих стендах проверьте [порядок миграций](../../backend/migrations/README.md#события-поездки). Версии аккаунтов из #95 должны применяться раньше `20261223234003` или в том же запуске `up`. Это условие действует и при пустом `TRIP_GATEWAY_KEY`.
+
+**AS-IS в репозитории.** [Фрагмент маршрута WSS](../../deploy/trip-events.yaml.in) совместим с HTTP-шаблоном [#26](https://github.com/duos-space/hackathon/issues/26). Перед выпуском добавить его в `paths` перед общим путем. Подставить `ORIGIN_HOST`, `GATEWAY_TOKEN` и отдельный `TRIP_GATEWAY_KEY` из секретов стенда. Использовать 32 случайных байта в hex для каждого ключа. Хранить итоговый файл вне репозитория с доступом только для выпуска. Не записывать заголовки в журналы. Общая HTTP-интеграция не должна передавать клиентские `X-Trip-Gateway-Key` и `X-Yc-Apigateway-Websocket-*`.
+
+Передать приложению на ВМ только `TRIP_GATEWAY_KEY` из двух ключей. Caddy проверяет Authorization, Go сверяет отдельный ключ, событие и ID на `POST /api/internal/trip-events`. Подключить к ВМ сервисный аккаунт с доступом к [Send](https://yandex.cloud/ru/docs/api-gateway/apigateway/websocket/api-ref/Connection/send) и [Disconnect](https://yandex.cloud/ru/docs/api-gateway/apigateway/websocket/api-ref/Connection/disconnect). Проверить доступ контейнера к [сервису метаданных ВМ](https://yandex.cloud/ru/docs/compute/operations/vm-info/get-info). IAM-токен получает Go. Установить [миграции](../../backend/migrations/README.md#события-поездки) и проверить вход владельца.
+
+На резервном стенде и локально оставить `TRIP_GATEWAY_KEY` пустым. Тогда Go обслуживает прямой WebSocket, внутренний маршрут отключен. Прокси сохраняет Upgrade, Cookie, Origin, внешний Host и перезаписывает X-Forwarded-Proto. Готовность HTTP не подтверждает доставку WSS. Отдельно проверить [оба стенда](release.md).
 
 **TO-BE.** В [схеме размещения](../diagrams/deployment.svg) HTTPS обслуживает статику и команды. Для событий выделить `wss://nomads.devs.li/api/v1/trip-events` в спецификации шлюза отдельно от общего HTTP-маршрута. Браузер подключается только при наличии сети. Соединение WSS завершается в API Gateway. До Caddy и Go идут отдельные HTTPS-запросы интеграции согласно [документации Yandex Cloud](https://yandex.cloud/ru/docs/api-gateway/concepts/extensions/websocket).
 

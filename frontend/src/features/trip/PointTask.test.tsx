@@ -156,10 +156,11 @@ it('сбрасывает прежний порядок, если GET после 
   expect(submit()).toBeEnabled()
 })
 
-it.each(['чужая точка', 'лишняя попытка', 'смена маршрута', 'потеря награды', 'другой вопрос'])('отклоняет ложный успех - %s', async change => {
+it.each(['чужая точка', 'лишняя попытка', 'смена маршрута', 'потеря награды', 'подмена открытки', 'другой вопрос'])('отклоняет ложный успех - %s', async change => {
   const request = await open(travelling, 'Снежный мост')
   const next = answered(travelling, change === 'чужая точка' ? 1 : 2, 'correct')
   if (change === 'лишняя попытка') next.route.points[2]!.task!.attempts++
+  if (change === 'подмена открытки') next.passport[0]!.imagePath = '/postcards/other.svg'
   if (change === 'другой вопрос') next.route.points[2]!.task!.question = 'Что за окном?'
   if (change === 'смена маршрута') next.route.points[0]!.pointId = next.passport[0]!.pointId = 'other'
   if (change === 'потеря награды') {

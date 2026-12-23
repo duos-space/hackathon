@@ -109,7 +109,7 @@ func TestTripInvalidState(t *testing.T) {
 		{"travelling", 1, "tula-0", 1, "unanswered"},
 		{"travelling", 1, "tula-0", 1, "unknown"},
 	} {
-		state := model.State{Stage: tc.stage, RouteID: "route-tula", Position: tc.position}
+		state := model.State{Stage: tc.stage, RouteID: "rail-south", Position: tc.position}
 		if tc.id != "" {
 			state.Results = map[string]model.TaskResult{tc.id: {Attempts: tc.attempts, Result: tc.result}}
 		}

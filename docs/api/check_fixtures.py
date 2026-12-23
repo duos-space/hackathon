@@ -9,12 +9,14 @@ from copy import deepcopy
 from datetime import date, datetime
 import json
 from pathlib import Path
+from decimal import Decimal
 import unittest
 
 from jsonschema import Draft4Validator, FormatChecker, ValidationError
 from referencing import Registry
 from referencing.jsonschema import DRAFT4
 import yaml
+from jsonschema.validators import extend
 
 
 ROOT = Path(__file__).resolve().parent
@@ -37,10 +39,20 @@ def fixture(body, name):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def exact_multiple(validator, divisor, value, schema):
+    # Деление float на 0.01 может давать дробный остаток у целого числа копеек.
+    if validator.is_type(value, "number"):
+        yield from Draft4Validator.VALIDATORS["multipleOf"](
+            validator, Decimal(str(divisor)), Decimal(str(value)), schema)
+
+
+ContractValidator = extend(Draft4Validator, {"multipleOf": exact_multiple})
+
+
 def validate(body, value):
     # Используемые ограничения OpenAPI 3.0 совместимы с JSON Schema Draft 4.
     schema = {"components": SPEC["components"], **media(body)["schema"]}
-    Draft4Validator(schema, format_checker=FormatChecker()).validate(value)
+    ContractValidator(schema, format_checker=FormatChecker()).validate(value)
 
 
 def state(name):
@@ -53,6 +65,9 @@ def check_state(value):
         cities = value["dictionaries"]["cities"]
         forbidden = {city[key].casefold() for city in cities for key in ("id", "label")}
         for offer in value["offers"]:
+            price = offer["priceRub"]
+            if isinstance(price, str) and not "70368744177664.00" <= price <= "90071992547409.91":
+                raise ValueError("Строковая цена вне диапазона точных сумм")
             for text in (offer["offerId"], offer["atmosphere"], *offer["hints"]):
                 if any(token in text.casefold() for token in forbidden):
                     raise ValueError("Код или название города в конверте")
@@ -173,8 +188,19 @@ class Contract(unittest.TestCase):
             self.assertEqual(len(offers), count)
             self.assertEqual(len({o["offerId"] for o in offers}), count)
             for offer in offers:
-                self.assertLessEqual(offer["priceRub"], search["budgetRub"])
+                self.assertLessEqual(Decimal(str(offer["priceRub"])), search["budgetRub"])
                 self.assertLessEqual(offer["travelMinutes"], search["maxTravelMinutes"])
+
+    def test_exact_prices(self):
+        page = state("offers-1")
+        page["search"]["budgetRub"] = 90071992547410
+        for price in [0.01, 2.55, 35184372088832.02, "70368744177664.00", "90071992547409.90", "90071992547409.91"]:
+            page["offers"][0]["priceRub"] = price
+            check_state(page)
+        for price in [-1, 0, 0.001, 1.005, 2**46, "5999", "70368744177663.99", "90071992547409.92"]:
+            page["offers"][0]["priceRub"] = price
+            with self.subTest(price=price), self.assertRaises((ValueError, ValidationError)):
+                check_state(page)
 
     def test_restore_empty_offers(self):
         restored = state("offers-0")
@@ -335,6 +361,8 @@ def check_quote(quote):
     if (totals != {line["serviceId"]: line["totalKopecks"] for line in quote["lines"]}
             or sum(totals.values()) != quote["totalKopecks"]):
         raise ValueError("Итоги строк не соответствуют начислениям")
+    if quote["totalKopecks"] < 1:
+        raise ValueError("Итог заказа меньше одной копейки")
     return totals
 
 
@@ -574,8 +602,24 @@ class MVPContract(unittest.TestCase):
                     check_mvp(schema, bad)
 
         trip = dict(sample("trip"), adventure=revealed, updatedAt="2026-12-23T10:05:00+03:00")
+        motion = {k: trip[k] for k in ("tripId", "routeVersion", "sequence", "updatedAt", "map")}
+        motion["revision"] = revealed["revision"]
+        position = media(PATHS[trips + "/{tripId}/position"]["get"]["responses"]["200"])["schema"]
+        check_mvp(position, motion)
+        for bad in (dict(motion, sequence=6), dict(motion, adventure=revealed)):
+            with self.assertRaises(ValidationError):
+                check_mvp(position, bad)
         schema = media(PATHS[trips + "/{tripId}"]["get"]["responses"]["200"])["schema"]
         check_mvp(schema, trip)
+        legacy = trip.copy()
+        del legacy["itinerary"]
+        del legacy["orderId"]
+        for path, method in [(trips, "post"), (trips + "/{tripId}", "get"), (trips + "/{tripId}/resume", "post")]:
+            response = media(PATHS[path][method]["responses"]["200"])["schema"]
+            check_mvp(response, legacy)
+            for bad in (dict(legacy, itinerary=None), dict(legacy, orderId=trip["orderId"])):
+                with self.assertRaises(ValidationError):
+                    check_mvp(response, bad)
         del trip["orderId"]
         check_mvp(schema, trip)
         self.assertNotIn("search", revealed)
@@ -766,12 +810,36 @@ class MVPContract(unittest.TestCase):
                       recipient="Сервис", shares=[dict(serviceId="a", amountKopecks=0),
                                                  dict(serviceId="b", amountKopecks=10)])
         quote["adjustments"] = [common, individual, fee]
-        self.assertEqual(check_quote(quote), {"a": 0, "b": 0})
+        # TC-11.3. Ровно вся стоимость после индивидуальной скидки.
+        with self.assertRaisesRegex(ValueError, "копейки"):
+            check_quote(quote)
+        with self.assertRaises(ValidationError):
+            check_mvp({"$ref": "#/components/schemas/Quote"}, quote)
         for adjustment, error in [(individual, "Индивидуальная скидка"), (common, "Общая скидка")]:
             adjustment["amountKopecks"] += 1
             with self.subTest(discount=adjustment["id"]), self.assertRaisesRegex(ValueError, error):
                 check_quote(quote)
             adjustment["amountKopecks"] -= 1
+
+        common["amountKopecks"] -= 1
+        common["shares"][1]["amountKopecks"] -= 1
+        quote["lines"][1]["totalKopecks"] = quote["totalKopecks"] = 1
+        self.assertEqual(check_quote(quote), {"a": 0, "b": 1})
+        check_mvp({"$ref": "#/components/schemas/Quote"}, quote)
+
+    def test_minimum_order_amount(self):
+        for schema, fixture_name, field in [
+            ("Itinerary", "itinerary", "totalKopecks"), ("Approval", "approve", "totalKopecks"),
+            ("Payment", "payment", "amountKopecks"),
+        ]:
+            with self.subTest(schema=schema):
+                ref = {"$ref": f"#/components/schemas/{schema}"}
+                value = sample(fixture_name)
+                value[field] = 1
+                check_mvp(ref, value)
+                value[field] = 0
+                with self.assertRaises(ValidationError):
+                    check_mvp(ref, value)
 
     def test_paid_orders(self):
         for name in ["ready", "partial", "cancelled"]:

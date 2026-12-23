@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { Mail, RotateCcw } from 'lucide-react'
-import type { Journey, SearchPage } from '@/api/adventure'
+import type { SearchPage } from '@/api/adventure'
 import { createAdventureClient } from '@/api/client'
 import type { Errors, Search } from '@/api/search'
 import { Button } from '@/components/ui/button'
+import { CheckoutScreen } from '@/features/checkout/CheckoutScreen'
+import { FinishedScreen } from '@/features/trip/FinishedScreen'
 import { TripScreen } from '@/features/trip/TripScreen'
 import { SearchForm } from './SearchForm'
 import './search.css'
@@ -51,38 +53,9 @@ function SearchStep({ page, busy, blocked, onSearch }: Props) {
   )
 }
 
-const stageTitles = {
-  revealed: 'Направление открыто',
-  finished: 'Поездка завершена',
-}
-
-function JourneyStatus({ page }: { page: Exclude<Journey, { stage: 'travelling' }> }) {
-  const title = useRef<HTMLHeadingElement>(null)
-  useEffect(() => { title.current?.focus() }, [page.stage])
-  const { stage, position, route, passport } = page
-  const cards = passport.length === 1 ? 'открытка' : passport.length > 1 && passport.length < 5 ? 'открытки' : 'открыток'
-  return (
-    <section className="mx-auto mt-[5vh] max-w-xl rounded-3xl border border-white/20 bg-[#0a2053]/90 p-6 text-center shadow-xl sm:p-9">
-      <h1 ref={title} tabIndex={-1} className="text-balance font-bold text-primary">
-        {stageTitles[stage]}
-      </h1>
-      <p className="mt-5 text-3xl font-bold">{route.destination}</p>
-      <p className="mt-5 text-blue-100">Пройдено {position} из {route.points.length} остановок</p>
-      <p className="mt-1 text-blue-100">В паспорте {passport.length} {cards}</p>
-    </section>
-  )
-}
-
-function tripKey(page: Extract<Journey, { stage: 'travelling' }>, sessionVersion: number) {
-  // В travelling только шаг и принятая попытка увеличивают ревизию.
-  const attempts = page.route.points.reduce((sum, point) => sum + (point.task?.attempts ?? 0), 0)
-  const startRevision = page.revision - page.position - attempts
-  return JSON.stringify([sessionVersion, startRevision, page.route.destination, ...page.route.points.map(p => p.pointId)])
-}
-
 export function SearchScreen({ aboutOpen = false }: { aboutOpen?: boolean }) {
   const [client] = useState(createAdventureClient)
-  const { adventure: page, pending, paused, warning, sessionVersion, readVersion } = useSyncExternalStore(
+  const { adventure: page, generation, pending, paused, warning, sessionVersion, tripVersion, readVersion } = useSyncExternalStore(
     client.subscribe, client.getSnapshot,
   )
   const alert = useRef<HTMLDivElement>(null)
@@ -123,13 +96,21 @@ export function SearchScreen({ aboutOpen = false }: { aboutOpen?: boolean }) {
             onSearch={data => client.send(page, { action: 'search', data })} />
         ) : page.stage === 'travelling' ? (
           <TripScreen
-            key={tripKey(page, sessionVersion)} readVersion={readVersion}
+            key={JSON.stringify([sessionVersion, tripVersion, page.route.destination, ...page.route.points.map(p => p.pointId)])} readVersion={readVersion}
             page={page} paused={paused || aboutOpen}
-            pending={pending} recovery={recovery}
+            pending={pending} recovery={recovery} recoveryRef={alert}
+            onFinish={() => client.send(page, { action: 'finish' })}
             onAnswer={(pointId, answerIds) => client.send(page, { action: 'answer', data: { pointId, answerIds } })}
             onAdvance={() => client.send(page, { action: 'advance' })} />
+        ) : page.stage === 'finished' ? (
+          <FinishedScreen page={page} blocked={!!pending || !!warning} restarting={pending === 'restart'}
+            onRestart={() => client.send(page, { action: 'restart' })} />
         ) : (
-          <JourneyStatus page={page} />
+          generation && <CheckoutScreen key={[sessionVersion, readVersion, page.revision].join(':')}
+            selection={{ generation, revision: page.revision, destination: page.route.destination }}
+            blocked={!!pending || !!warning} onReload={() => void client.load()}
+            onStart={() => void client.send(page, { action: 'start' })}
+            onRestart={() => void client.send(page, { action: 'restart' })} />
         )
       )}
     </div>

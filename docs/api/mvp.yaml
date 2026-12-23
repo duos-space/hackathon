@@ -1,8 +1,8 @@
 openapi: 3.0.3
 info:
   title: Туту Приключение - аккаунт, поездки и заказы
-  version: 0.3.0
-  description: Расширение игрового API 0.3.0. Только демонстрационные данные. Правила переходов в mvp.md.
+  version: 0.4.0
+  description: Расширение игрового API 0.4.0. Только демонстрационные данные. Правила переходов в mvp.md.
 servers:
   - url: /
 security: [{ account: [] }]
@@ -70,7 +70,7 @@ paths:
       security: [{}, { guest: [] }, { guest: [], account: [] }]
       responses:
         '200':
-          description: Без обеих сессий владельца привязанная игра недоступна. Новый гость получает пустую форму.
+          description: Для привязанной игры нужны гостевая cookie и действующая сессия привязки. Вход без выбора после выхода не восстанавливает прежнюю игру. Новый гость получает пустую форму.
           headers:
             X-Adventure-Generation:
               required: true
@@ -239,7 +239,8 @@ paths:
     post:
       operationId: login
       summary: Войти и однократно закрепить текущий выбор гостя
-      security: [{}, { guest: [] }]
+      description: Повтор привязки того же выбора возвращает прежний tripId только с игровой cookie и действующей account_session, полученной при привязке. При потере Set-Cookie повтор со старым выбором дает 409 revision_conflict. Для восстановления войти без выбора и открыть сохраненную поездку из списка.
+      security: [{}, { guest: [] }, { guest: [], account: [] }]
       parameters:
         - { $ref: '#/components/parameters/LoginGeneration' }
       requestBody:
@@ -448,6 +449,31 @@ paths:
         '401': { $ref: '#/components/responses/Authentication' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '422': { $ref: './openapi.yaml#/components/responses/Invalid' }
+        '503': { $ref: './openapi.yaml#/components/responses/Unavailable' }
+  /api/v1/trips/{tripId}/position:
+    get:
+      operationId: getTripPosition
+      summary: Сверить маршрут и последнюю позицию перед подпиской
+      parameters:
+        - { name: tripId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
+      responses:
+        '200':
+          description: Снимок движения без заданий и документов
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [tripId, routeVersion, revision, sequence, updatedAt, map]
+                properties:
+                  tripId: { $ref: '#/components/schemas/Id' }
+                  routeVersion: { $ref: '#/components/schemas/Id' }
+                  revision: { $ref: '#/components/schemas/Revision' }
+                  sequence: { type: integer, minimum: 0, maximum: 5 }
+                  updatedAt: { $ref: '#/components/schemas/Time' }
+                  map: { $ref: '#/components/schemas/RouteMap' }
+        '401': { $ref: '#/components/responses/Authentication' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '503': { $ref: './openapi.yaml#/components/responses/Unavailable' }
   /api/v1/trips/{tripId}/resume:
     post:
@@ -722,6 +748,7 @@ paths:
     post:
       operationId: createManager
       summary: Создать менеджера без прав от имени супервайзера
+      description: При занятом логине 409 key_conflict сохраняется по ключу вместе с аудитом. Точный повтор не дублирует запись. Тот же ключ для другой команды дает 409 key_conflict без ее выполнения.
       parameters:
         - { $ref: '#/components/parameters/Key' }
       requestBody:
@@ -743,7 +770,7 @@ paths:
   /api/v1/staff/managers/{managerId}/permissions:
     put:
       operationId: setPermissions
-      description: Атомарно заменить права и увеличить permissionsVersion. Устаревшая версия дает 409 revision_conflict.
+      description: Атомарно заменить права и увеличить permissionsVersion. При расширении прав все сессии менеджера отзываются. При сокращении прав запрет действует сразу. Устаревшая версия дает 409 revision_conflict. Точный повтор возвращает тот же конфликт, изменение команды с тем же ключом дает 409 key_conflict.
       summary: Заменить права менеджера от имени супервайзера
       parameters:
         - { name: managerId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
@@ -847,6 +874,11 @@ components:
     Id: { type: string, minLength: 1 }
     Version: { type: integer, minimum: 1, maximum: 9007199254740991 }
     Money: { type: integer, minimum: 0, maximum: 9007199254740991, description: Целые копейки RUB }
+    OrderAmount:
+      description: Итог заказа в копейках после сборов и скидок.
+      allOf:
+        - { $ref: '#/components/schemas/Money' }
+        - { type: integer, minimum: 1 }
     Time: { type: string, format: date-time }
     Permissions:
       type: array
@@ -889,16 +921,16 @@ components:
       additionalProperties: false
       required: [login, password]
       properties:
-        login: { $ref: '#/components/schemas/Id' }
-        password: { type: string, minLength: 1, format: password, writeOnly: true }
+        login: { type: string, minLength: 1, maxLength: 1024, description: До 1024 байт UTF-8 и хотя бы один непробельный символ }
+        password: { type: string, minLength: 1, maxLength: 1024, format: password, writeOnly: true, description: До 1024 байт UTF-8 }
         guestRevision: { $ref: '#/components/schemas/Revision' }
     Credentials:
       type: object
       additionalProperties: false
       required: [login, password]
       properties:
-        login: { $ref: '#/components/schemas/Id' }
-        password: { type: string, minLength: 1, format: password, writeOnly: true }
+        login: { type: string, minLength: 1, maxLength: 1024, description: До 1024 байт UTF-8 и хотя бы один непробельный символ }
+        password: { type: string, minLength: 1, maxLength: 1024, format: password, writeOnly: true, description: До 1024 байт UTF-8 }
     Session:
       type: object
       additionalProperties: false
@@ -1012,7 +1044,11 @@ components:
     Trip:
       type: object
       additionalProperties: false
-      required: [tripId, routeVersion, adventure, itinerary, map, sequence, updatedAt]
+      description: Для старой поездки без сохраненного расчета поле itinerary отсутствует. Маршрут, карта и прогресс доступны без повторного подбора. Для заказа расчет обязателен.
+      required: [tripId, routeVersion, adventure, map, sequence, updatedAt]
+      anyOf:
+        - required: [itinerary]
+        - not: { required: [orderId] }
       properties:
         tripId: { $ref: '#/components/schemas/Id' }
         routeVersion: { $ref: '#/components/schemas/Id' }
@@ -1033,7 +1069,7 @@ components:
         hotel: { $ref: '#/components/schemas/Id' }
         checkIn: { type: string, format: date }
         checkOut: { type: string, format: date }
-        totalKopecks: { $ref: '#/components/schemas/Money' }
+        totalKopecks: { $ref: '#/components/schemas/OrderAmount' }
         cancellationTerms: { $ref: '#/components/schemas/Id' }
         earlyDisclosure: { type: boolean }
     Leg:
@@ -1120,7 +1156,7 @@ components:
       required: [quoteVersion, totalKopecks, currency]
       properties:
         quoteVersion: { $ref: '#/components/schemas/Version' }
-        totalKopecks: { $ref: '#/components/schemas/Money' }
+        totalKopecks: { $ref: '#/components/schemas/OrderAmount' }
         currency: { type: string, enum: [RUB] }
     Cancellation:
       type: object
@@ -1144,7 +1180,7 @@ components:
       properties:
         version: { $ref: '#/components/schemas/Version' }
         currency: { type: string, enum: [RUB] }
-        totalKopecks: { $ref: '#/components/schemas/Money' }
+        totalKopecks: { $ref: '#/components/schemas/OrderAmount' }
         lines: { type: array, minItems: 1, uniqueItems: true, items: { $ref: '#/components/schemas/Fare' } }
         adjustments: { type: array, uniqueItems: true, items: { $ref: '#/components/schemas/Adjustment' } }
         validUntil: { $ref: '#/components/schemas/Time' }
@@ -1183,7 +1219,7 @@ components:
       properties:
         paymentId: { $ref: '#/components/schemas/Id' }
         quoteVersion: { $ref: '#/components/schemas/Version' }
-        amountKopecks: { $ref: '#/components/schemas/Money' }
+        amountKopecks: { $ref: '#/components/schemas/OrderAmount' }
         currency: { type: string, enum: [RUB] }
         status: { type: string, enum: [pending, checking, failed, confirmed, refund_pending, partially_refunded, refunded] }
         checkoutUrl: { type: string, format: uri, pattern: '^https://' }
