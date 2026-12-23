@@ -55,7 +55,9 @@ func (p Profile) inspect(o order, q *probe) (checkout.Inspection, error) {
 		return empty, model.ErrRevisionConflict
 	}
 	now := p.games.now().UTC().Truncate(time.Microsecond)
-	remote := q.booking.VerifiedServices(o.Trip, o.BookingID, now)
+	// Время расписания может быть зафиксировано для демо. Симулятор
+	// ставит фактическую метку посадки, проверяем ее по реальным часам.
+	remote := q.booking.VerifiedServices(o.Trip, o.BookingID, time.Now())
 	if q.unavailable || o.Session.State.RouteID != o.Trip.RouteID {
 		remote = nil
 	}
@@ -277,8 +279,10 @@ func (p Profile) saveOriginals(o order, id string, r serviceRecord, s inventory.
 		return nil, false, nil
 	}
 	if r.number != s.Number {
-		// Разрешен только подтвержденный обмен того же билета.
-		if id == "hotel" || version <= max(1, latest) || r.number != inventory.TicketNumber(o.Trip.RouteID, o.BookingID, s.ID, max(1, latest)) {
+		// После восстановления выписки локальный номер уже может быть
+		// обмененным, хотя оригиналы еще ни разу не загружались.
+		previous := inventory.TicketVersion(o.Trip.RouteID, o.BookingID, s.ID, r.number)
+		if id == "hotel" || previous == 0 || version <= previous || latest != 0 && previous != latest {
 			return nil, false, nil
 		}
 		if _, err = p.tx.ExecContext(p.ctx, "UPDATE tickets SET ticket_number=? WHERE order_id=? AND service_id=?", s.Number, o.OrderID, id); err != nil {

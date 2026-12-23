@@ -145,7 +145,7 @@ func TestMySQLPrepaid(t *testing.T) {
 		}
 		orderID := want[trip.Session.State.RouteID]
 		// Синтетический заказ без задания поставщика нельзя отменять.
-		if _, err := p.CancelServices(newID(), Cancellation{OrderID: orderID, Version: 2, ServiceIDs: []string{"hotel"}}); !errors.Is(err, model.ErrActionUnavailable) {
+		if err := p.CancelServices(newID(), Cancellation{OrderID: orderID, Version: 2, ServiceIDs: []string{"hotel"}}); !errors.Is(err, model.ErrActionUnavailable) {
 			t.Fatalf("отмена без задания: %v", err)
 		}
 		// У нулевой строки статус платежа остается confirmed даже после отмены.

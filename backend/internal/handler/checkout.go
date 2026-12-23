@@ -91,13 +91,14 @@ func (a Accounts) orderCommand(w http.ResponseWriter, r *http.Request) (any, err
 		if err = in.Validate(); err != nil {
 			return nil, err
 		}
-		var result any
 		err = a.Store.WithProfile(ctx, token, func(p repository.Profile) error {
-			var e error
-			result, e = p.CancelServices(key, in)
-			return e
+			return p.CancelServices(key, in)
 		})
-		return result, err
+		if err != nil {
+			return nil, err
+		}
+		// После фиксации отмены сверяем остальные услуги вне транзакции.
+		return c.CheckedOrder(ctx, token, id, "", 0)
 	}
 	if strings.HasSuffix(r.URL.Path, "/payments") {
 		var in checkout.Approval

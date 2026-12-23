@@ -61,12 +61,12 @@ func (c *Reservations) IssueService(ctx context.Context, t model.Trip, bookingID
 			return Booking{}, ErrNotIssued
 		}
 		if err != nil {
-			// При обрыве ответа поставщик мог снять комплект до выдачи
-			// первого номера. Как и при 409, одного сбоя для возврата мало.
+			// К моменту контрольного GET поставщик мог выписать билет
+			// или снять комплект. Проверяем снимок так же, как ответ POST.
 			if action == "issue" {
 				current, lookupErr := c.operation(ctx, t.RouteID, bookingID, nil)
-				if lookupErr == nil && ref.released(current) {
-					return Booking{}, ErrUnissuedReleased
+				if lookupErr == nil {
+					return current, nil
 				}
 			}
 			return Booking{}, ErrUnavailable

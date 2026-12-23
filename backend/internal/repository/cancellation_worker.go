@@ -144,10 +144,10 @@ func (q Cancellations) finish(ctx context.Context, j issueJob, result error) err
 			return err
 		}
 	}
-	if err = updateServiceSummary(ctx, tx, j.order); err != nil {
+	if err = cancellationEvent(ctx, tx, payment, j.id, eventStatus); err != nil {
 		return err
 	}
-	if err = cancellationEvent(ctx, tx, payment, j.id, eventStatus); err != nil {
+	if err = updateServiceSummary(ctx, tx, j.order); err != nil {
 		return err
 	}
 	if result == nil {

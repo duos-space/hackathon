@@ -10,7 +10,8 @@ import (
 )
 
 func TestBoardingAndDisclosure(t *testing.T) {
-	dep := time.Date(2026, 12, 24, 8, 0, 0, 0, time.UTC)
+	msk := time.FixedZone("MSK", 3*60*60)
+	dep := time.Date(2026, 12, 24, 8, 0, 0, 0, msk)
 	need := dep.Add(-30 * time.Minute)
 	leg := inventory.ReservedSegment{Leg: inventory.Leg{Kind: "rail", Departure: dep}, Status: "issued"}
 	ticket := inventory.ReservedService{Access: "boarding", Segments: []inventory.ReservedSegment{leg, leg}}
@@ -28,6 +29,16 @@ func TestBoardingAndDisclosure(t *testing.T) {
 	if r := inspect(board, "cancelled"); !r.CanStart || r.Boarding != "schedule" || !Available(ticket, "receipt", board) {
 		t.Fatal(r)
 	}
+	// Метка симулятора уже проверена по реальным часам. Во время показа
+	// она позже времени, на котором остановили расписание.
+	event := time.Date(2026, 12, 24, 14, 0, 0, 0, msk)
+	ticket.Segments[0].BoardingAt = &event
+	for _, schedule := range []time.Time{before, board} {
+		if r := inspect(schedule, "cancelled"); !r.CanStart || r.Boarding != "event" || !Available(ticket, "receipt", schedule) {
+			t.Fatal("событие при фиксированном расписании", schedule, r)
+		}
+	}
+	ticket.Segments[0].BoardingAt = nil
 	ticket.Access = "early"
 	ticket.RequiredAt = &need
 	release := need.Add(-10 * time.Minute)

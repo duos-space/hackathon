@@ -186,7 +186,7 @@ func checkBoarding(t *testing.T, db *sql.DB, c repository.Checkout, h *testHolds
 	exec("UPDATE accounts SET permissions=JSON_ARRAY('view') WHERE id=?", outsider)
 	checkAccess(model.ErrForbidden)
 	start(409)
-	event := *now
+	event := time.Now().UTC()
 	game.Segments[0].BoardingAt = &event
 	current := read()
 	if r := current.Readiness; !r.CanStart || r.Boarding != "event" {

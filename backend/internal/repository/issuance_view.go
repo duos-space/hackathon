@@ -81,7 +81,7 @@ func (p Profile) issuanceView(o order, history []checkout.Event) (map[string]any
 		}
 		l.apply(item, o.Trip.ExpiresAt)
 	}
-	// Команда отмены и повтор согласования могут вернуть локальную карточку
+	// Повтор согласования может вернуть локальную карточку
 	// без сетевой проверки. Отмененный игровой билет уже блокирует старт.
 	switch byID["ticket-"+o.Trip.Slots[0].ID].status {
 	case "cancelled", "cancelling", "used":

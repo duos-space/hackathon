@@ -65,6 +65,9 @@ func TestIssueService(t *testing.T) {
 		{"cancelled", "retry", "cancelled", []string{"issue", "hold-1"}, ErrUnavailable},
 		{"different passenger", "retry", "passenger", []string{"issue", "hold-1"}, ErrUnavailable},
 		{"refused reminder", "retry", "refuse", []string{"issue", "hold-1", "remind"}, ErrNotIssued},
+		{"recover issued on first attempt", "first", "recover", []string{"issue", "hold-1"}, nil},
+		{"recover partial on first attempt", "first", "partial", []string{"issue", "hold-1"}, nil},
+		{"reject invalid original on first attempt", "first", "invalid", []string{"issue", "hold-1"}, ErrUnavailable},
 		{"first refused", "first", "refuse", []string{"issue"}, ErrNotIssued},
 		{"first", "first", "", []string{"issue"}, nil},
 		{"unknown mode", "other", "", nil, ErrUnavailable},
@@ -147,6 +150,18 @@ func TestIssueService(t *testing.T) {
 					}
 					if k == "issue" {
 						issueReply(b, 1)
+						switch tc.scenario {
+						case "recover", "partial", "invalid":
+							if tc.scenario == "partial" {
+								now := time.Now().UTC()
+								b.Services[1].Segments[0].BoardingAt = &now
+								b.Services[1].Segments[0].Status = "used"
+							}
+							if tc.scenario == "invalid" {
+								b.Services[1].Documents[0].Content = "ДЕМО\n{}"
+							}
+							panic(http.ErrAbortHandler)
+						}
 					}
 				} else {
 					t.Error("лишний запрос")

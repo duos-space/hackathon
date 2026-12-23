@@ -33,13 +33,13 @@ func (in Cancellation) Validate() error {
 
 // CancelServices фиксирует весь набор или откатывает его целиком. В журнал
 // команд попадает только ID, чтобы повтор не вернул устаревшие документы.
-func (p Profile) CancelServices(key string, in Cancellation) (any, error) {
+func (p Profile) CancelServices(key string, in Cancellation) error {
 	if err := in.Validate(); err != nil {
-		return nil, err
+		return err
 	}
 	o, err := p.loadOrder(in.OrderID)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	_, err = p.Once(key, in, func() (any, error) {
 		if o.Trip.Quote.Version != in.Version {
@@ -66,10 +66,7 @@ func (p Profile) CancelServices(key string, in Cancellation) (any, error) {
 		}
 		return in.OrderID, updateServiceSummary(p.ctx, p.tx, in.OrderID)
 	})
-	if err != nil {
-		return nil, err
-	}
-	return p.Order(in.OrderID)
+	return err
 }
 
 func (p Profile) cancellationPayment(o order) (string, error) {

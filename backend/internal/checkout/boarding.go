@@ -37,9 +37,10 @@ type Check struct {
 }
 
 // У демоперевозчика посадка начинается за 20 минут до отправления.
-// Событие симулятора позволяет начать ее раньше.
+// VerifiedServices уже отсеял будущие события симулятора по реальным
+// часам. Расписание может быть остановлено раньше события для показа.
 func boarding(leg inventory.ReservedSegment, now time.Time) string {
-	if leg.BoardingAt != nil && !leg.BoardingAt.After(now) {
+	if leg.BoardingAt != nil && !leg.BoardingAt.IsZero() {
 		return "event"
 	}
 	if !leg.Departure.IsZero() && !now.Before(leg.Departure.Add(-20*time.Minute)) {

@@ -322,8 +322,8 @@ func (j issueJob) confirm(ctx context.Context, tx *sql.Tx, ticket issuedService)
 	if n, err := r.RowsAffected(); err != nil || n != 1 {
 		return model.ErrInvalidState
 	}
-	if ticket.used > 0 {
-		if _, err = tx.ExecContext(ctx, `UPDATE ticket_segments SET status=IF(position<=?,'used','issued')
+	if j.service != "hotel" {
+		if _, err = tx.ExecContext(ctx, `UPDATE ticket_segments SET status=IF(status='used' OR position<=?,'used','issued')
  WHERE order_id=? AND service_id=?`, ticket.used, j.order, j.service); err != nil {
 			return err
 		}

@@ -33,6 +33,12 @@ func TestIssuedServices(t *testing.T) {
 			}
 		}
 		b.Services[0].Segments[0].BoardingAt = &now
+		if _, ok := b.VerifiedServices(trip, b.ID, now.Add(-time.Nanosecond))["ticket-slot-1"]; ok {
+			t.Fatal("принято событие посадки из будущего")
+		}
+		if _, ok := b.VerifiedServices(trip, b.ID, now)["ticket-slot-1"]; !ok {
+			t.Fatal("отклонено наступившее событие посадки")
+		}
 		b.Services[0].Segments[0].Status = "used"
 		if valid := b.VerifiedServices(trip, b.ID, now); len(valid) != 3 {
 			t.Fatalf("%s: подтверждено %d услуг", route, len(valid))
@@ -63,5 +69,17 @@ func TestIssuedServices(t *testing.T) {
 		if _, ok := b.VerifiedServices(trip, b.ID, now)["hotel"]; ok {
 			t.Fatal("дата брони")
 		}
+	}
+}
+
+func TestTicketVersion(t *testing.T) {
+	base := TicketNumber("rail", "order-v2", "ticket-a1", 1)
+	for suffix, want := range map[string]int{"": 1, "-v2": 2, "-v9999": 9999, "-v0": 0, "-v1": 0, "-v02": 0, "-v10000": 0, "-v2-v3": 0} {
+		if got := TicketVersion("rail", "order-v2", "ticket-a1", base+suffix); got != want {
+			t.Errorf("суффикс %q, версия %d вместо %d", suffix, got, want)
+		}
+	}
+	if TicketVersion("rail", "order-v2", "ticket-a2", base+"-v2") != 0 {
+		t.Fatal("принят номер другого пассажира")
 	}
 }
