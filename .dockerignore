@@ -13,6 +13,7 @@
 !frontend/public/**
 !docs/api/fixtures/form.json
 !docs/api/fixtures/search.json
+!docs/api/fixtures/offers-1.json
 !docs/api/fixtures/offers-3.json
 
 **/.git
