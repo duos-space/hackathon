@@ -35,6 +35,7 @@ function expiresAt(owner: NonNullable<CheckoutState['owner']>) {
 function sameDraftContext(before: CheckoutState | undefined, after: CheckoutState) {
   return !!before?.owner && !!before.order && !!after.options &&
     before.owner.accountId === after.owner?.accountId &&
+    before.owner.offlineBinding === after.owner.offlineBinding &&
     before.order.tripId === after.order?.tripId && before.order.orderId === after.order.orderId &&
     before.order.quote.version === after.order.quote.version &&
     before.route.adults === after.route.adults && before.route.children === after.route.children &&
@@ -268,7 +269,7 @@ export function CheckoutScreen({ page, generation, envelopeNumber, blocked, onSt
             </section>
             {order && <Services key={snapshot} order={order}
               onCancel={serviceIds => void run(signal => changeOrder(state, 'cancellations', { serviceIds }, signal))}
-              onDownload={doc => void run(signal => download(order, doc, signal))} />}
+              onDownload={doc => void run(signal => download(state, doc, signal))} />}
           </div>
           <div ref={summary} tabIndex={-1}>
             {order ? <>
