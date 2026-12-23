@@ -1,0 +1,257 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Экономика пилота · Туту Приключение</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f6f6ef;color:#172943;font:16px/1.48 system-ui,sans-serif}
+main{max-width:1150px;margin:auto;padding:4vw 24px}
+h1,h2,h3,p{margin:0 0 .65em}
+h1{font-size:clamp(31px,5vw,56px);letter-spacing:-.04em;line-height:1.1}
+h2{font-size:22px;letter-spacing:-.02em}
+p{max-width:78ch;color:#45536a}
+a{color:#124e97}
+header{display:flex;flex-wrap:wrap;gap:12px;justify-content:space-between;margin-bottom:24px}
+header strong{color:#006355;letter-spacing:.08em;font-size:14px}
+nav{display:flex;gap:6px;flex-wrap:wrap;margin:24px 0 16px}
+button,input{border:1px solid #b7c6cd;background:white;color:inherit;font:inherit;font-variant-numeric:tabular-nums;border-radius:8px;padding:9px 13px}
+button{cursor:pointer}
+button:hover{border-color:#0c7169}
+button[aria-pressed=true]{background:#104942;color:white}
+button:last-child{margin-left:auto}
+:focus-visible{outline:3px solid #2379da;outline-offset:2px}
+.summary{background:#142f47;color:white;display:grid;grid-template-columns:1.4fr 1fr 1fr 1fr;border-radius:14px;padding:22px;gap:16px}
+.summary b{display:block;font-size:clamp(20px,2.6vw,32px);letter-spacing:-.03em;overflow-wrap:anywhere}
+.summary span{color:#daebf6;font-size:14px}
+.summary div:first-child b{color:#f8d99c}
+.layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr);gap:24px;margin:24px 0}
+section,details{background:white;border-radius:14px;padding:20px;margin-bottom:14px}
+summary{cursor:pointer;font-weight:650}
+label{display:flex;justify-content:space-between;align-items:center;padding:8px 0;gap:8px;border-bottom:1px solid #e5ebeb;font-size:14px}
+input{width:108px;padding:7px;flex-shrink:0;text-align:right;background:#f3faf9;color:#075c54}
+input:invalid{border:2px solid #aa3a1d}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums;font-size:15px}
+td,th{border-bottom:1px solid #e5ebeb;text-align:right;padding:7px 0 7px 8px;vertical-align:top}
+th{text-align:left;font-weight:400;padding-left:0}
+td{white-space:nowrap}
+tr.total{color:#006355;background:#eff8f4}
+.total th,.total td{font-weight:700}
+#notice{color:#933510;font-weight:600}
+small{display:block;color:#506078;margin:10px 0}
+section{overflow:auto}
+#state{font-size:14px;margin-top:8px}
+@media(max-width:850px){.layout{display:block}.summary{grid-template-columns:1fr 1fr}button:last-child{margin:0}main{padding:24px 15px}section,details,.summary{padding:14px}td,th{font-size:14px}nav button{font-size:14px}}
+@media(max-width:410px){.summary{gap:8px}.summary b{font-size:18px}.summary span{font-size:12px}}
+</style>
+<main>
+<header><strong>ТУТУ ПРИКЛЮЧЕНИЕ / 37</strong><a href="pilot.md">Исследование и источники</a></header>
+<h1>Окупится ли приключение?</h1>
+<p>Москва · Ярославль, Тула и Владимир · 60 дней набора и 30 дней наблюдения. Модель сравнивает конверты и игру с обычным подбором и путеводителем. Все результаты условные.</p>
+<nav aria-label="Сценарий">
+<button>Консервативный</button><button>Базовый</button><button>Оптимистичный</button><button id="reset">Сбросить правки</button>
+</nav>
+<div id="notice" role="alert"></div>
+<div class="summary" id="summary" aria-live="polite"></div>
+<p id="state"></p>
+<div class="layout">
+<div>
+<h2>Исходные данные</h2>
+<p>Измените любое поле. Правки хранятся отдельно для каждого сценария до закрытия или обновления страницы. Сброс действует только на выбранный вариант.</p>
+<form id="inputs"></form>
+<details><summary>Как читать расчет</summary>
+<small>Потоки по каждому направлению приведены к двум месяцам. Для Тулы взята нижняя оценка с января по неполный август. Фильтры аудитории применяются подряд. Половина охвата получает продукт, половина служит контролем.</small>
+<small>Одна бронь дает комиссию с проживания после выезда гостя. Плата за другое размещение фиксирована. Поездка автора, витрина и редакция входят в постоянные расходы и в стоимость привлечения один раз.</small>
+<small>Эффект = выручка минус все расходы пилота и комиссия обычного сценария. Порог в стартах предполагает постоянные конверсии и неизменные фиксированные расходы. При нулевом числе стартов удельные показатели не определены.</small>
+</details>
+</div>
+<div id="results"></div>
+</div>
+</main>
+<script id="model">
+// Все доли задаются в процентах. Три столбца - сценарии слева направо.
+const groups = {
+  'Аудитория · два месяца набора': {
+    yar: ['Ярославль, поездок за 12 мес.', 1100000,1100000,1100000],
+    tula: ['Тула, поездок за 8 мес.', 700000,700000,700000],
+    vlad: ['Владимир, поездок за 12 мес.',1320000,1320000,1320000],
+    outbound: ['Из Москвы, %',50,50,50],
+    unique: ['Организаторы от пассажиров, %',60,70,80],
+    weekend: ['Выходные с ночевкой, 1-2 взрослых, %',10,20,30],
+    flexible: ['Город еще открыт для выбора, %',20,40,60],
+    coverage: ['Можно охватить через Туту, %',20,40,60],
+  },
+  'Выбор и поездка · доли от предыдущего этапа': {
+    click: ['Переход к анкете, % охвата теста',12,24,36],
+    submit: ['Отправили анкету, %',60,75,90],
+    match: ['Есть вариант, %',65,80,95],
+    reveal: ['Открыли конверт, %',70,85,95],
+    order: ['Оформили заказ, %',8,16,24],
+    partner: ['Подтвержденная партнерская бронь, % заказов',50,75,90],
+    start: ['Старт игры, % заказов',45,65,85],
+    card: ['Первая открытка, % стартов',40,60,80],
+    finishCard: ['Финал с наградой, % получивших',55,75,90],
+    finishEmpty: ['Финал без наград, % остальных',10,25,40],
+  },
+  'Доход и расходы · рубли за пилот или на единицу': {
+    check: ['Проживание, ₽/бронь',5800,8700,11600],
+    rate: ['Комиссия, % проживания',3,5,7],
+    control: ['Брони без продукта, % охвата контроля',2,1.2,0.8],
+    fee: ['Отдельное размещение, ₽',0,0,30000],
+    owned: ['Витрина Туту, ₽',6000,6000,6000],
+    barter: ['Поездка автора, ₽',12000,12000,12000],
+    organic: ['Редакция и модерация, ₽',6000,6000,6000],
+    tech: ['Интеграция и аналитика, ₽',66000,66000,66000],
+    content: ['Контент, ₽/маршрут',10000,10000,10000],
+    support: ['Сопровождение, ₽/заказ',60,60,60],
+    game: ['Игра, ₽/старт',15,15,15],
+    gift: ['Выдача образцов, % стартов',0,0,0],
+    delivery: ['Логистика, ₽/выдачу',50,50,50],
+  }
+}
+const fields = Object.assign({}, ...Object.values(groups))
+function preset(index) {
+  return Object.fromEntries(Object.entries(fields).map(([key, row]) => [key, row[index + 1]]))
+}
+function divide(a,b) { return b > 0 ? a/b : null }
+// Запас на накопленную погрешность умножений воронки и расчета сумм.
+// Сравниваем исходные величины до вычитания, без округления до копеек.
+function difference(a,b) {
+  const tolerance = 16 * Number.EPSILON * Math.max(Math.abs(a), Math.abs(b))
+  return Math.abs(a-b) <= tolerance ? 0 : a-b
+}
+function payback(gap, starts, sales, costs) {
+  const margin = divide(difference(sales,costs), starts)
+  if (gap <= 0) return {margin, threshold: 0}
+  if (margin === null || margin <= 0) return {margin, threshold: null}
+
+  // Проверяем, покрывает ли целое число стартов затраты, включая
+  // погрешность исходных сумм при очень малом положительном вкладе.
+  const lower = Math.floor(gap/margin)
+  const covered = lower > 0 && difference(sales, costs + gap*starts/lower) >= 0
+  return {margin, threshold: covered ? lower : lower+1}
+}
+function calculate(p) {
+  for (const [key,[label]] of Object.entries(fields)) {
+    const x = p[key]
+    if (!Number.isFinite(x) || x < 0 || x > (label.includes('%') ? 100 : 1e9))
+      throw new RangeError(label)
+  }
+  const share = key => p[key]/100
+  const rides = 2*(p.yar/12 + p.tula/8 + p.vlad/12)
+  const audience = rides*share('outbound')*share('unique')*share('weekend')*share('flexible')
+  const pool = audience*share('coverage')
+  const reach = pool/2
+  const clicks = reach*share('click')
+  const forms = clicks*share('submit')
+  const matches = forms*share('match')
+  const opens = matches*share('reveal')
+  const orders = opens*share('order')
+  const booked = orders*share('partner')
+  const starts = orders*share('start')
+  const cards = starts*share('card')
+  const rewarded = cards*share('finishCard')
+  const empty = (starts-cards)*share('finishEmpty')
+  const finals = rewarded+empty
+  const sales = booked*p.check*share('rate')
+  const revenue = sales+p.fee
+  const acquisition = p.owned+p.barter+p.organic
+  const fixed = acquisition+p.tech+3*p.content
+  const variable = orders*p.support+starts*(p.game+share('gift')*p.delivery)
+  const profit = revenue-fixed-variable
+  const existing = reach*share('control')
+  const displaced = existing*p.check*share('rate')
+  const delta = profit-displaced
+  const gap = difference(fixed,p.fee)
+  const {margin, threshold: required} = payback(gap, starts, sales, variable)
+  const {margin: extra, threshold: additional} = payback(gap, starts, sales, variable+displaced)
+  return {rides,audience,pool,reach,clicks,forms,matches,misses:forms-matches,opens,orders,
+    booked,starts,cards,rewarded,empty,finals,sales,revenue,acquisition,fixed,variable,profit,
+    existing,displaced,delta,margin,extra,cac:divide(acquisition,starts),
+    required,additional,
+    neededFee:Math.max(0,p.fee-delta)}
+}
+function sensitivity(p) {
+  const low = preset(0), high = preset(2)
+  return Object.keys(fields).filter(k=>low[k] !== high[k]).map(k=>{
+    const a = calculate({...p,[k]:low[k]}).delta
+    const b = calculate({...p,[k]:high[k]}).delta
+    return {k,a,b,spread:Math.abs(b-a)}
+  }).sort((a,b)=>b.spread-a.spread)
+}
+</script>
+<script>
+const get = id => document.getElementById(id)
+const buttons = [...document.querySelectorAll('nav button')].slice(0,3)
+const drafts = buttons.map((_,i)=>preset(i))
+const form = get('inputs')
+let selected
+function fmt(x) {
+  if (x === null) return 'нет данных'
+  if (x !== 0 && Math.abs(x)<0.005) return x>0?'менее 0,01':'от −0,01 до 0'
+  return x.toLocaleString('ru-RU',{maximumFractionDigits:2})
+}
+const rub = x=>x===null?'не определена':fmt(x)+' ₽'
+const threshold = (x,margin)=>x===null?(margin===null?'нет стартов':'недостижим'):fmt(x)
+const table = rows=>'<table>'+rows.map(([label,value,strong])=>
+  '<tr class="'+(strong?'total':'')+'"><th scope="row">'+label+'</th><td>'+value+'</td></tr>'
+).join('')+'</table>'
+function render() {
+  const p = drafts[selected]
+  const bad = Object.keys(fields).find(k=>!form.elements[k].validity.valid)
+  get('notice').textContent = bad ? 'Исправьте поле «'+fields[bad][0]+'». Допустимы числа от 0 до '+form.elements[bad].max+'.' : ''
+  get('summary').hidden = !!bad
+  get('summary').style.display = bad?'none':''
+  get('state').textContent = buttons[selected].textContent + (JSON.stringify(p)===JSON.stringify(preset(selected))?' · исходные значения':' · с вашими правками')
+  if (bad) { get('results').replaceChildren(); return }
+  const r = calculate(p)
+  get('summary').innerHTML = [['Эффект к контролю',rub(r.delta)],['Результат пилота',rub(r.profit)],['Стартов игры',fmt(r.starts)],['Цена старта',rub(r.cac)]]
+    .map(([title,value])=>'<div><span>'+title+'</span><b>'+value+'</b></div>').join('')
+  const rows = [
+    ['Поездки в обе стороны',r.rides],['Доступные организаторы',r.audience],
+    ['Охват обеих групп',r.pool],['Получили продукт',r.reach,true],
+    ['Перешли к анкете',r.clicks],['Отправили анкету',r.forms],
+    ['Без вариантов',r.misses],['С вариантами',r.matches],
+    ['Раскрыли конверт',r.opens],['Оформили заказ',r.orders,true],
+    ['Из них с партнерской бронью',r.booked],['Из заказов начали игру',r.starts,true],
+    ['Первая открытка',r.cards],['Финал с открытками',r.rewarded],
+    ['Финал без наград',r.empty],['Всего в финале',r.finals,true]
+  ]
+  get('results').innerHTML = '<section><h2>От выбора до финала</h2>'+
+    table(rows.map(([l,x,b])=>[l,fmt(x),b]))+
+    '<small>Ожидаемые количества. Доли человека отражают среднее по многим таким запускам.</small></section>'+
+    '<section><h2>Экономика за 90 дней</h2>'+table([
+      ['Комиссия',rub(r.sales)],['Размещение',rub(p.fee)],['Выручка',rub(r.revenue),true],
+      ['Переменные расходы',rub(r.variable)],['Постоянные расходы',rub(r.fixed)],
+      ['В том числе привлечение',rub(r.acquisition)],['Результат пилота',rub(r.profit),true],
+      ['Брони без продукта',fmt(r.existing)],['Комиссия без продукта',rub(r.displaced)],
+      ['Дополнительный эффект',rub(r.delta),true],['Вклад на старт',rub(r.margin)],
+      ['Порог в стартах',threshold(r.required,r.margin)],['Вклад к контролю на старт',rub(r.extra)],
+      ['Порог к контролю в стартах',threshold(r.additional,r.extra)],
+      ['Минимальная общая плата за размещение для окупаемости к контролю',rub(r.neededFee)]
+    ])+'</section><section><h2>Что сильнее меняет эффект</h2>'+
+    '<p>Три наибольших размаха. Меняем один параметр между крайними сценариями, остальные оставляем как на экране.</p>'+
+    sensitivity(p).slice(0,3).map(({k,a,b,spread})=>'<h3>'+fields[k][0]+'</h3>'+table([
+      ['При '+fmt(preset(0)[k]),rub(a)],['При '+fmt(preset(2)[k]),rub(b)],['Размах',rub(spread),true]
+    ])).join('<br>')+'</section>'
+}
+function select(i) {
+  selected = i
+  buttons.forEach((b,j)=>b.setAttribute('aria-pressed',String(i===j)))
+  form.innerHTML = Object.entries(groups).map(([title,group])=>
+    '<details open><summary>'+title+'</summary>'+Object.entries(group).map(([k,[label]])=>
+      '<label>'+label+'<input name="'+k+'" type="number" required step="any" min="0" max="'+
+      (label.includes('%')?100:1e9)+'" value="'+(drafts[i][k]??'')+'"></label>').join('')+'</details>'
+  ).join('')
+  render()
+}
+buttons.forEach((b,i)=>b.onclick=()=>select(i))
+get('reset').onclick=()=>{drafts[selected]=preset(selected); select(selected)}
+form.onsubmit = event=>event.preventDefault()
+form.oninput = ({target})=>{
+  drafts[selected][target.name]=target.value===''?null:target.valueAsNumber
+  render()
+}
+select(1)
+</script>
+</html>
