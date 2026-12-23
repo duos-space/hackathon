@@ -33,6 +33,13 @@ export class AccountError extends Error {
   }
 }
 
+export class GameSessionRequired extends AccountError {
+  constructor() {
+    super(401)
+    this.message = 'Игровая сессия изменилась. Продолжите поездку еще раз.'
+  }
+}
+
 // Все запросы предыдущего владельца утрачивают силу одновременно.
 let scope = new AbortController()
 export function clearRequests() {
@@ -55,7 +62,15 @@ export async function accountRequest<T>(path: string, options: RequestInit = {})
       ...options, headers, signal, credentials: 'same-origin', cache: 'no-store', redirect: 'error',
     })
     signal.throwIfAborted()
-    if (response.status === 401 && !login) window.dispatchEvent(new Event('account-expired'))
+    if (response.status === 401 && !login) {
+      // Продолжение требует обе cookie. Остальные личные запросы требуют только вход.
+      if (path.endsWith('/resume') && options.method === 'POST') {
+        const problem = await response.json().catch(() => null)
+        signal.throwIfAborted()
+        if (problem?.code === 'session_required') throw new GameSessionRequired()
+      }
+      window.dispatchEvent(new Event('account-expired'))
+    }
     if (response.status === 204 && options.method === 'DELETE') return undefined as T
     if (response.status !== 200) throw new AccountError(response.status)
     const pdf = headers.get('Accept') === 'application/pdf'

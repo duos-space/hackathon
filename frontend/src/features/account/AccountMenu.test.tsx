@@ -2,7 +2,7 @@ import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 import { App } from '@/App'
-import { form, generation, journey, readResponse } from '@/test/adventure'
+import { form, generation, journey, newSessionResponse, readResponse } from '@/test/adventure'
 import { deadline, segment } from './client'
 import trip from '../../../../docs/api/fixtures/mvp/trip.json'
 
@@ -170,6 +170,117 @@ it('сохраняет выбранную поездку при просмотр
   expect(JSON.parse(String(options.body))).toEqual({ expectedAccountId: 'owner', revision: 0 })
   expect(new Headers(options.headers).get('X-Adventure-Generation')).toBe(generation)
   expect(new Headers(options.headers).has('Idempotency-Key')).toBe(true)
+})
+
+it.each([
+  { changed: false, checkFirst: true },
+  { changed: false, checkFirst: false },
+  { changed: true, checkFirst: true },
+  { changed: true, checkFirst: false },
+])('возврат во вкладку во время продолжения поездки, смена владельца $changed, сначала проверка $checkFirst',
+  async ({ changed, checkFirst }) => {
+    const user = userEvent.setup()
+    const check = Promise.withResolvers<Response>()
+    const resume = Promise.withResolvers<Response>()
+    let checks = 0
+    let reads = 0
+    const requests = start('/?search#/trips/current/trip-01', path => {
+      if (path === '/session') return ++checks === 1 ? Response.json(owner()) : check.promise
+      if (path === '/adventure') return readResponse(++reads === 1 || changed ? form : trip.adventure)
+      if (path.endsWith('/resume')) return resume.promise
+      if (changed && checks > 1) return new Response(null, { status: 403 })
+      return Response.json({ ...trip, orderId: undefined })
+    })
+    const submit = await button('Продолжить поездку')
+    await user.click(submit)
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+    expect(checks).toBe(2)
+    const finishCheck = () => check.resolve(Response.json(changed
+      ? { ...owner(), accountId: 'other', offlineBinding: 'new' } : owner()))
+    const finishResume = () => resume.resolve(Response.json(trip))
+    await act(async () => { if (checkFirst) finishCheck(); else finishResume() })
+    if (!checkFirst || !changed) {
+      expect(submit).toBeDisabled()
+      expect(reads).toBe(1)
+    }
+    await act(async () => { if (checkFirst) finishResume(); else finishCheck() })
+    await waitFor(() => expect(reads).toBe(2))
+    if (changed) {
+      expect(await screen.findByText(/Не удалось открыть поездки/)).toBeVisible()
+      expect(within(screen.getByRole('dialog')).queryByText('Ярославль')).toBeNull()
+    } else {
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+      expect(location.hash).toBe('')
+    }
+    expect(requests.mock.calls.filter(([url]) => url.endsWith('/resume'))).toHaveLength(1)
+  })
+
+it('при потере игровой cookie сохраняет раздел и продолжает с новой версией только по второму нажатию', async () => {
+  const user = userEvent.setup()
+  let reads = 0
+  const attempts: RequestInit[] = []
+  const requests = start('/?search#/trips/current/trip-01', (path, req) => {
+    if (path === '/session') return Response.json(owner())
+    if (path === '/adventure') return ++reads === 1 ? readResponse(journey('revealed')) : newSessionResponse()
+    if (path.endsWith('/resume')) {
+      attempts.push(req)
+      return attempts.length === 1
+        ? Response.json({ code: 'session_required' }, { status: 401 }) : Response.json(trip)
+    }
+    return Response.json({ ...trip, orderId: undefined })
+  })
+  await user.click(await button('Продолжить поездку'))
+  expect(await screen.findByRole('alert')).toHaveTextContent('Продолжите поездку еще раз')
+  expect(screen.queryByLabelText('Логин')).toBeNull()
+  expect(location.hash).toBe('#/trips/current/trip-01')
+  expect(requests.mock.calls.filter(([url]) => url.endsWith('/session'))).toHaveLength(2)
+  expect(reads).toBe(2)
+  expect(attempts).toHaveLength(1)
+  await user.click(await button('Продолжить поездку'))
+  expect(attempts).toHaveLength(2)
+  expect(new Headers(attempts[1]!.headers).get('X-Adventure-Generation')).toBe('b'.repeat(43))
+  expect(JSON.parse(String(attempts[1]!.body))).toEqual({ revision: 0, expectedAccountId: 'owner' })
+})
+
+it.each(['login_required', 'session_required'])('закрывает личное при потере аккаунта и ответе %s', async code => {
+  const user = userEvent.setup()
+  let checks = 0
+  start('/?search#/trips/current/trip-01', path => {
+    if (path === '/session') return ++checks === 1 ? Response.json(owner()) : denied()
+    if (path === '/adventure') return readResponse(form)
+    if (path.endsWith('/resume')) return Response.json({ code }, { status: 401 })
+    return Response.json({ ...trip, orderId: undefined })
+  })
+  await user.click(await button('Продолжить поездку'))
+  expect(await screen.findByLabelText('Логин')).toBeVisible()
+  expect(within(screen.getByRole('dialog')).queryByText('Ярославль')).toBeNull()
+  expect(checks).toBe(code === 'login_required' ? 1 : 2)
+})
+
+it.each(['до', 'после'])('дает повторить выход из игры при закрытии диалога %s ответа 503', async when => {
+  const user = userEvent.setup()
+  const failure = Promise.withResolvers<Response>()
+  let count = 0
+  let reads = 0
+  start('/?search#/profile', (path, req) => {
+    if (req.method === 'DELETE') return ++count === 1 ? failure.promise : new Response(null, { status: 204 })
+    if (path === '/session') return Response.json(owner())
+    return ++reads === 1 ? readResponse(journey('revealed')) : newSessionResponse()
+  })
+  await screen.findByText('Ярославль')
+  await user.click(await button('Выйти'))
+  if (when === 'до') await user.keyboard('{Escape}')
+  await act(async () => { failure.resolve(new Response(null, { status: 503 })) })
+  if (when === 'после') await user.keyboard('{Escape}')
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(screen.queryByText('Ярославль')).toBeNull()
+  expect(screen.queryByText(/Загружаем условия/)).toBeNull()
+  expect(screen.getByRole('alert')).toHaveTextContent('Не удалось подтвердить выход')
+  expect(reads).toBe(1)
+  await user.click(await button('Повторить выход'))
+  expect(await button('Заполнить демоанкету')).toBeVisible()
+  expect(count).toBe(2)
+  expect(reads).toBe(2)
 })
 
 it('закрывает данные при сбое выхода и позволяет подтвердить отзыв сессии повторно', async () => {

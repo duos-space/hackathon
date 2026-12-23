@@ -2,6 +2,7 @@ import { fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import trip from '../../../../docs/api/fixtures/mvp/trip.json'
 import order from '../../../../docs/api/fixtures/mvp/cancelled.json'
+import partial from '../../../../docs/api/fixtures/mvp/partial.json'
 import finished from '../../../../docs/api/fixtures/finished.json'
 import { Trips } from './Trips'
 
@@ -42,11 +43,60 @@ it('показывает фактический итог, отмененную �
   expect(await screen.findByText(/Возвращено 2 993,33 ₽/)).toBeVisible()
   expect(screen.getByText(/Ожидается возврат/)).toBeVisible()
   expect(screen.getByText(/Отменено · 2 993,33 ₽/)).toBeVisible()
+  expect(screen.queryByText(/case-01/)).toBeNull()
   expect(screen.getByText('Выполнено заданий 2 из 5')).toBeVisible()
   const cards = screen.getByRole('list', { name: 'Собранные открытки' })
   expect(within(cards).getAllByRole('listitem')).toHaveLength(2)
   expect(screen.queryByText('Продолжить поездку')).toBeNull()
   expect(request).toHaveBeenCalledTimes(2)
+})
+
+it('показывает обращение менеджеру у ожидающей услуги вместо времени повтора', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(Response.json(trip)).mockResolvedValueOnce(Response.json(partial)))
+  open(trip.tripId)
+  const hotel = await screen.findByText(/В ожидании · 2 993,33 ₽/)
+  expect(hotel).toHaveTextContent('Обращение к менеджеру № case-01')
+  expect(screen.queryByText(/Следующая попытка/)).toBeNull()
+})
+
+it('показывает время следующей попытки для ожидающей услуги до обращения к менеджеру', async () => {
+  const services = partial.services.map(service => service.serviceId === 's4'
+    ? { ...service, retries: 0, caseId: undefined, nextRetryAt: '2026-12-23T10:13:01+03:00' }
+    : service)
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(Response.json(trip))
+    .mockResolvedValueOnce(Response.json({ ...partial, services })))
+  open(trip.tripId)
+  const hotel = await screen.findByText(/В ожидании · 2 993,33 ₽/)
+  expect(hotel).toHaveTextContent('Следующая попытка 2026-12-23 10:13:01+03:00')
+  expect(screen.queryByText(/Обращение к менеджеру/)).toBeNull()
+})
+
+it('предупреждает о раскрытии только у оригиналов с ранним доступом по идентификатору услуги', async () => {
+  const services = partial.services.map(service => {
+    if (service.serviceId === 's2') return { ...service, access: 'boarding' }
+    if (service.serviceId === 's3') return { ...service, access: 'immediate' }
+    return service
+  }).reverse()
+  const request = vi.fn().mockResolvedValueOnce(Response.json(trip))
+    .mockResolvedValueOnce(Response.json({ ...partial, services }))
+  vi.stubGlobal('fetch', request)
+  open(trip.tripId)
+  const warning = 'Оригинал может раскрыть направление поездки.'
+  const buttons = await screen.findAllByRole('button', { name: /Открыть PDF/ })
+  expect(buttons[0]).toHaveAccessibleDescription(warning)
+  expect(buttons[1]).not.toHaveAccessibleDescription()
+  expect(buttons[2]).toHaveAccessibleDescription(warning)
+  expect(screen.getAllByText(warning)).toHaveLength(2)
+  expect(request).toHaveBeenCalledTimes(2)
+})
+
+it('не предупреждает о раскрытии, когда маршрут исключает такой риск', async () => {
+  const itinerary = { ...trip.itinerary, earlyDisclosure: false }
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(Response.json({ ...trip, itinerary }))
+    .mockResolvedValueOnce(Response.json(partial)))
+  open(trip.tripId)
+  expect(await screen.findAllByRole('button', { name: /Открыть PDF/ })).toHaveLength(3)
+  expect(screen.queryByText(/раскрыть направление/)).toBeNull()
 })
 
 it('открывает оригинал по нажатию и отзывает адрес при закрытии поездки', async () => {

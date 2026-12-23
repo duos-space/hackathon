@@ -1,8 +1,8 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { CircleUserRound, LogOut, X } from 'lucide-react'
 import { Dialog } from 'radix-ui'
 import { Button } from '@/components/ui/button'
-import { useAccount, type Game } from './useAccount'
+import type { useAccount } from './useAccount'
 import { Travellers } from './Travellers'
 import { Trips } from './Trips'
 import './account.css'
@@ -83,15 +83,17 @@ function Personal({ account }: { account: Account }) {
   </>
 }
 
-export function AccountMenu({ game, search, onOpenChange }: {
-  game: Game
-  search: boolean
-  onOpenChange: (open: boolean) => void
-}) {
-  const account = useAccount(game, search)
-  const { session, path, navigate, busy, error, logoutFailed } = account
+export function LogoutStatus({ account }: { account: Account }) {
+  if (account.logoutState === 'pending') return <p role="status">Завершаем сеанс…</p>
+  return <>
+    <p role="alert">Не удалось подтвердить выход на сервере. Восстановите связь и повторите выход.</p>
+    <Button size="sm" onClick={account.logout}>Повторить выход</Button>
+  </>
+}
+
+export function AccountMenu({ account }: { account: Account }) {
+  const { session, path, navigate, busy, error, logoutState } = account
   const open = !!path
-  useEffect(() => { onOpenChange(open) }, [open, onOpenChange])
   const title = !session ? 'Аккаунт' : path.startsWith('/trips') ? 'Мои поездки' :
     path === '/travellers' ? 'Путешественники' : 'Профиль'
   return (
@@ -114,10 +116,8 @@ export function AccountMenu({ game, search, onOpenChange }: {
             {!session && <button className="account-secondary mt-2 block" disabled={busy}
               onClick={account.restore}>Проверить вход</button>}
           </div>}
-          {logoutFailed ? <>
-            <p role="alert">Не удалось подтвердить выход на сервере. Восстановите связь и повторите выход.</p>
-            <button className="account-primary" disabled={busy} onClick={account.logout}>Повторить выход</button>
-          </> : session ? <Personal key={JSON.stringify([session.accountId, session.offlineBinding])} account={account} /> :
+          {logoutState !== 'idle' ? <LogoutStatus account={account} /> :
+            session ? <Personal key={JSON.stringify([session.accountId, session.offlineBinding])} account={account} /> :
             <Login account={account} />}
         </Dialog.Content>
       </Dialog.Portal>

@@ -16,7 +16,8 @@ const refundStatus = {
   failed: 'Возврат не прошел', confirmed: 'Возврат подтвержден',
 }
 const titles = { receipt: 'Квитанция', coupon: 'Купон', voucher: 'Ваучер', admission: 'Допуск' }
-type FileInfo = { documentId: string; version: number; kind: keyof typeof titles; passengerId: string }
+type FileInfo = { documentId: string; version: number; kind: keyof typeof titles; passengerId: string; serviceId: string }
+const accessModes = ['boarding', 'early', 'immediate', 'voucher'] as const
 type Order = {
   orderId: string
   tripId: string
@@ -29,6 +30,9 @@ type Order = {
     serviceId: string
     details: { passengerId: string } | { property: string }
     status: keyof typeof serviceStatus
+    access: typeof accessModes[number]
+    caseId?: string
+    nextRetryAt?: string
   }[]
   refunds: { refundId: string; serviceIds: string[]; amountKopecks: number; status: keyof typeof refundStatus }[]
   history: { occurredAt: string; status: string; serviceId?: string }[]
@@ -46,17 +50,20 @@ function validOrder(data: Order) {
     data.quote.lines.every(line => isText(line.serviceId) && money(line.totalKopecks)) &&
     data.passengers.every(p => isText(p.passengerId) && isText(p.displayName)) &&
     data.services.every(s => isText(s.serviceId) && Object.hasOwn(serviceStatus, s.status) &&
+      accessModes.includes(s.access) && (s.caseId === undefined || isText(s.caseId)) &&
+      (s.nextRetryAt === undefined || (isText(s.nextRetryAt) && Number.isFinite(Date.parse(s.nextRetryAt)))) &&
       ('property' in s.details ? isText(s.details.property) : isText(s.details.passengerId))) &&
     data.refunds.every(r => isText(r.refundId) && r.serviceIds.every(isText) &&
       money(r.amountKopecks) && Object.hasOwn(refundStatus, r.status)) &&
     data.history.every(h => isText(h.occurredAt) && isText(h.status)) &&
     data.documents.every(d => segment(d.documentId) && Object.hasOwn(titles, d.kind) &&
+      data.services.some(s => s.serviceId === d.serviceId) &&
       isText(d.passengerId) && Number.isSafeInteger(d.version) && d.version > 0)
 }
 
-type Props = { tripId: string; orderId: string; children: ReactNode }
+type Props = { tripId: string; orderId: string; earlyDisclosure: boolean; children: ReactNode }
 
-export function OrderDetails({ tripId, orderId, children }: Props) {
+export function OrderDetails({ tripId, orderId, earlyDisclosure, children }: Props) {
   const [order, setOrder] = useState<Order>()
   const [failed, setFailed] = useState(false)
   const [selected, setSelected] = useState<FileInfo>()
@@ -87,12 +94,17 @@ export function OrderDetails({ tripId, orderId, children }: Props) {
       <section className="account-card space-y-3">
         <h3 className="text-xl font-bold">Заказ {orderId} · {orderStatus[order.status]}</h3>
         <p>Стоимость {amount(order.quote.totalKopecks)} · Оплачено {amount(order.paidKopecks)}</p>
-        {order.services.map(({ serviceId, status }) => {
+        {order.services.map(({ serviceId, status, caseId, nextRetryAt }) => {
           const line = order.quote.lines.find(l => l.serviceId === serviceId)
           return (
             <p key={serviceId}>
               <strong>{names.get(serviceId)}</strong> · {serviceStatus[status]}
               {line && ' · ' + amount(line.totalKopecks)}
+              {status === 'waiting' && (caseId
+                ? <span className="block">Обращение к менеджеру № {caseId}</span>
+                : nextRetryAt && <span className="block">
+                  Следующая попытка <time dateTime={nextRetryAt}>{nextRetryAt.replace('T', ' ')}</time>
+                </span>)}
             </p>
           )
         })}
@@ -118,15 +130,23 @@ export function OrderDetails({ tripId, orderId, children }: Props) {
       <section className="account-stack">
         <h3 className="text-xl font-bold">Документы</h3>
         {!order.documents.length && <p>Доступных документов пока нет.</p>}
-        {order.documents.map(file => (
-          <div key={file.documentId} className="grid gap-2">
-            <button className="account-secondary" aria-expanded={file === selected}
-              onClick={() => setSelected(file === selected ? undefined : file)}>
-              {file === selected ? 'Закрыть' : 'Открыть'} PDF · {titles[file.kind]} · {passenger(file.passengerId) ?? file.passengerId}
-            </button>
-            {file === selected && <Original path={path + '/documents/' + segment(file.documentId) + '/versions/' + file.version} />}
-          </div>
-        ))}
+        {order.documents.map(file => {
+          const access = order.services.find(service => service.serviceId === file.serviceId)?.access
+          const warningId = earlyDisclosure && (access === 'early' || access === 'immediate')
+            ? 'disclosure-' + segment(file.documentId) : undefined
+          return (
+            <div key={file.documentId} className="grid gap-2">
+              {warningId && <p id={warningId} className="text-sm text-amber-900">
+                Оригинал может раскрыть направление поездки.
+              </p>}
+              <button className="account-secondary" aria-expanded={file === selected} aria-describedby={warningId}
+                onClick={() => setSelected(file === selected ? undefined : file)}>
+                {file === selected ? 'Закрыть' : 'Открыть'} PDF · {titles[file.kind]} · {passenger(file.passengerId) ?? file.passengerId}
+              </button>
+              {file === selected && <Original path={path + '/documents/' + segment(file.documentId) + '/versions/' + file.version} />}
+            </div>
+          )
+        })}
       </section>
       {order.status !== 'cancelled' && order.status !== 'cancelling' && children}
     </>

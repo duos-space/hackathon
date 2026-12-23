@@ -3,17 +3,21 @@ import { AppShell } from '@/components/AppShell'
 import { ConnectionStatus, type ConnectionState } from '@/components/ConnectionStatus'
 import { SearchScreen } from '@/features/search/SearchScreen'
 import { createAdventureClient } from '@/api/client'
-import { AccountMenu } from '@/features/account/AccountMenu'
+import { AccountMenu, LogoutStatus } from '@/features/account/AccountMenu'
+import { useAccount } from '@/features/account/useAccount'
 
 export function App() {
   const search = new URLSearchParams(window.location.search).has('search')
   const [aboutOpen, setAboutOpen] = useState(false)
-  const [accountOpen, setAccountOpen] = useState(false)
   const [client] = useState(createAdventureClient)
+  const account = useAccount(client, search)
   return (
-    <AppShell onAboutChange={setAboutOpen}
-      account={<AccountMenu game={client} search={search} onOpenChange={setAccountOpen} />}>
-      {search ? <SearchScreen client={client} aboutOpen={aboutOpen || accountOpen} /> : <HealthCheck />}
+    <AppShell onAboutChange={setAboutOpen} account={<AccountMenu account={account} />}>
+      {account.logoutState !== 'idle' ? (
+        !account.path && <div className="trip-recovery mx-auto max-w-lg">
+          <LogoutStatus account={account} />
+        </div>
+      ) : search ? <SearchScreen client={client} aboutOpen={aboutOpen || !!account.path} /> : <HealthCheck />}
     </AppShell>
   )
 }

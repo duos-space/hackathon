@@ -25,7 +25,9 @@ type Trip = {
   tripId: string
   orderId?: string
   adventure: Journey
-  itinerary: { legs: Leg[]; hotel: string; checkIn: string; checkOut: string; cancellationTerms: string }
+  itinerary: {
+    legs: Leg[]; hotel: string; checkIn: string; checkOut: string; cancellationTerms: string; earlyDisclosure: boolean
+  }
 }
 
 export function Trips({ tripId, period, navigate, onResume }: Props) {
@@ -44,11 +46,11 @@ export function Trips({ tripId, period, navigate, onResume }: Props) {
       if (tripId) {
         const data = await accountRequest<Trip>('/trips/' + segment(tripId), { signal })
         const game = parseAdventure(data.adventure)
-        const { legs, hotel, checkIn, checkOut, cancellationTerms } = data.itinerary
+        const { legs, hotel, checkIn, checkOut, cancellationTerms, earlyDisclosure } = data.itinerary
         if (data.tripId !== tripId || game.stage === 'form' || game.stage === 'offers' ||
             !Array.isArray(legs) || !legs.length || !legs.every(leg =>
               [leg.from, leg.to, leg.departure, leg.arrival, leg.number].every(isText)) ||
-            ![hotel, checkIn, checkOut, cancellationTerms].every(isText)) throw new Error()
+            typeof earlyDisclosure !== 'boolean' || ![hotel, checkIn, checkOut, cancellationTerms].every(isText)) throw new Error()
         if (data.orderId !== undefined) segment(data.orderId)
         if (!signal.aborted) setTrip(data)
       } else {
@@ -117,7 +119,9 @@ export function Trips({ tripId, period, navigate, onResume }: Props) {
         <>
           <Route trip={trip} />
           {trip.orderId
-            ? <OrderDetails orderId={trip.orderId} tripId={trip.tripId}>{resume}</OrderDetails>
+            ? <OrderDetails orderId={trip.orderId} tripId={trip.tripId} earlyDisclosure={trip.itinerary.earlyDisclosure}>
+              {resume}
+            </OrderDetails>
             : resume}
         </>
       )}

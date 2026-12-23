@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { createAdventureClient } from '@/api/client'
-import { AccountError, accountRequest, clearRequests, deadline, readSession, segment, type Session } from './client'
+import { AccountError, accountRequest, clearRequests, deadline, GameSessionRequired, readSession, segment, type Session } from './client'
 
 export type Game = ReturnType<typeof createAdventureClient>
 
@@ -12,12 +12,15 @@ function route() {
 export function useAccount(game: Game, search: boolean) {
   const [path, setPath] = useState(route)
   const [session, setSession] = useState<Session>()
-  const [busy, setBusy] = useState(true)
+  const [checking, setChecking] = useState(true)
+  const [sending, setSending] = useState(false)
+  const busy = checking || sending
   const [error, setError] = useState('')
-  const [logoutFailed, setLogoutFailed] = useState(false)
+  const [logoutState, setLogoutState] = useState<'idle' | 'pending' | 'failed'>('idle')
   const channel = useRef<BroadcastChannel | null>(null)
   const owner = useRef<Session | undefined>(undefined)
   const operation = useRef(0)
+  const verification = useRef<Promise<void> | undefined>(undefined)
 
   const navigate = useCallback((next: string) => {
     const url = location.pathname + location.search + (next ? '#' + next : '')
@@ -28,10 +31,12 @@ export function useAccount(game: Game, search: boolean) {
 
   const forget = useCallback(() => {
     operation.current++
+    verification.current = undefined
     clearRequests()
     owner.current = undefined
     setSession(undefined)
-    setBusy(false)
+    setSending(false)
+    setChecking(false)
     game.forget()
   }, [game])
 
@@ -43,12 +48,13 @@ export function useAccount(game: Game, search: boolean) {
     if (search) void game.load()
   }, [forget, game, navigate, search])
 
-  const restore = useCallback(async () => {
-    const id = ++operation.current
-    setBusy(true)
-    setError('')
-    try {
-      const next = await readSession()
+  const restore = useCallback(() => {
+    // Фоновое чтение не отменяет команду. Смену владельца обрабатывает forget.
+    if (verification.current) return verification.current
+    const id = operation.current
+    setChecking(true)
+    if (!owner.current) setError('')
+    const check = readSession().then(next => {
       if (id !== operation.current) return
       const previous = owner.current
       if (previous && (previous.accountId !== next.accountId || previous.offlineBinding !== next.offlineBinding)) {
@@ -57,20 +63,25 @@ export function useAccount(game: Game, search: boolean) {
       }
       owner.current = next
       setSession(next)
-    } catch (e) {
+    }).catch(e => {
       if (id !== operation.current) return
       if (owner.current) expire()
       if (!(e instanceof AccountError && e.status === 401)) setError((e as Error).message)
-    } finally {
-      if (id === operation.current) setBusy(false)
-    }
+    }).finally(() => {
+      if (verification.current === check) {
+        verification.current = undefined
+        setChecking(false)
+      }
+    })
+    verification.current = check
+    return check
   }, [expire, forget, game, search])
 
   useEffect(() => {
     const sync = () => setPath(route())
     const changed = () => {
       forget()
-      setLogoutFailed(false)
+      setLogoutState('idle')
       void restore()
       if (search) void game.load()
     }
@@ -149,17 +160,20 @@ export function useAccount(game: Game, search: boolean) {
     if (busy) return
     const id = ++operation.current
     setError('')
-    setBusy(true)
+    setSending(true)
     try {
       await action(id)
     } catch (e) {
       if (id !== operation.current) return
-      if (e instanceof AccountError && e.status === 409) {
-        await Promise.all([search ? game.load() : undefined, restore()])
+      if (e instanceof GameSessionRequired || (e instanceof AccountError && e.status === 409)) {
+        await restore()
+        if (id !== operation.current) return
+        if (e instanceof GameSessionRequired) game.forget()
+        if (search || e instanceof GameSessionRequired) await game.load()
       }
-      setError((e as Error).message)
+      if (id === operation.current) setError((e as Error).message)
     } finally {
-      if (id === operation.current) setBusy(false)
+      if (id === operation.current) setSending(false)
     }
   }
 
@@ -187,24 +201,21 @@ export function useAccount(game: Game, search: boolean) {
   async function logout() {
     forget()
     const id = operation.current
-    setBusy(true)
+    setLogoutState('pending')
     setError('')
     try {
       await accountRequest('/session', { method: 'DELETE' })
     } catch (e) {
       if (id !== operation.current) return
       if (!(e instanceof AccountError && e.status === 401)) {
-        setLogoutFailed(true)
-        setBusy(false)
+        setLogoutState('failed')
         return
       }
     }
     if (id !== operation.current) return
-    setLogoutFailed(false)
-    setBusy(false)
+    setLogoutState('idle')
     channel.current?.postMessage('changed')
     navigate('')
-    if (search) void game.load()
   }
 
   function resume(tripId: string) {
@@ -218,6 +229,8 @@ export function useAccount(game: Game, search: boolean) {
         method: 'POST', headers: { 'X-Adventure-Generation': version.generation },
         body: JSON.stringify({ revision: version.revision, expectedAccountId: session.accountId }),
       })
+      // Ответ команды может прийти раньше проверки при возвращении во вкладку.
+      if (verification.current) await verification.current
       if (id !== operation.current) return
       if (!search) location.assign('?search')
       else {
@@ -228,5 +241,5 @@ export function useAccount(game: Game, search: boolean) {
     })
   }
 
-  return { session, busy, path, navigate, error, restore, login, logout, logoutFailed, resume }
+  return { session, busy, path, navigate, error, restore, login, logout, logoutState, resume }
 }

@@ -20,6 +20,7 @@
 !docs/api/fixtures/finished.json
 !docs/api/fixtures/mvp/trip.json
 !docs/api/fixtures/mvp/cancelled.json
+!docs/api/fixtures/mvp/partial.json
 
 **/.git
 **/.gitkeep
