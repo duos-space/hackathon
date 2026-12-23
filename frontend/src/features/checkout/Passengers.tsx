@@ -1,26 +1,25 @@
-import { useState } from 'react'
 import type { Consent, Itinerary, PassengerOptions } from '@/api/order'
 import { Button } from '@/components/ui/button'
 
 type Props = {
   route: Itinerary
   options: PassengerOptions
-  onEdit: () => void
+  draft?: PassengerChoice[]
+  onEdit: (choices: PassengerChoice[]) => void
   onRefresh: (consents: Consent[]) => void
 }
 
-type Choice = { id: string; authority: Consent['authority']; accepted: boolean }
+export type PassengerChoice = { id: string; authority: Consent['authority']; accepted: boolean }
 
-export function Passengers({ route, options, onEdit, onRefresh }: Props) {
+export function Passengers({ route, options, draft, onEdit, onRefresh }: Props) {
   const { people, profiles, policy } = options
-  const [choices, setChoices] = useState<Choice[]>(() =>
+  const choices: PassengerChoice[] = draft ??
     Array.from({ length: Math.min(route.adults + route.children, people.length) }, (_, i) => ({
       id: '', authority: i ? 'representative' : 'self', accepted: false,
-    })))
+    }))
 
-  function update(index: number, patch: Partial<Choice>) {
-    onEdit()
-    setChoices(choices.map((item, i) => i === index ? { ...item, accepted: false, ...patch } : item))
+  function update(index: number, patch: Partial<PassengerChoice>) {
+    onEdit(choices.map((item, i) => i === index ? { ...item, accepted: false, ...patch } : item))
   }
 
   const consents: Consent[] = []

@@ -103,6 +103,10 @@ export async function readCheckout(selection: Selection, signal: AbortSignal, pr
     if (error instanceof CheckoutError && error.status === 401) return { route }
     throw error
   }
+  if (previous?.owner && previous.owner.accountId !== owner.accountId &&
+      owner.tripId && owner.tripId === previous.bound?.tripId) {
+    throw new CheckoutError(409, 'Изменился владелец поездки.')
+  }
   const tripId = owner.tripId ?? (previous?.owner?.accountId === owner.accountId ? previous.bound?.tripId : undefined)
   if (!tripId) return { route, owner }
   const bound = trip.parse(await (await request('/trips/' + path(tripId), signal)).json())

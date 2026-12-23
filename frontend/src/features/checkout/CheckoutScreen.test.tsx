@@ -75,6 +75,111 @@ function select(label: string, index: number) {
   fireEvent.click(screen.getByLabelText(new RegExp('обработку данных .*Пассажир ' + index)))
 }
 
+function cachedPage(event: 'pagehide' | 'pageshow') {
+  act(() => { window.dispatchEvent(new PageTransitionEvent(event, { persisted: true })) })
+}
+
+it('после возврата из кеша с правкой скрывает заказ до проверки и очищает его при 401', async () => {
+  const { request, writes } = setup(reserved)
+  await screen.findByLabelText('Взрослый 1')
+  select('Взрослый 1', 2)
+  const gate = Promise.withResolvers<Response>()
+  request.mockResolvedValueOnce(Response.json(itinerary)).mockImplementationOnce(() => gate.promise)
+  cachedPage('pageshow')
+  expect(screen.queryByText('Заказ № order-01')).toBeNull()
+  expect(screen.queryByLabelText('Взрослый 1')).toBeNull()
+  await waitFor(() => expect(request.mock.calls.at(-1)?.[0]).toBe('/api/v1/session'))
+  gate.resolve(new Response(null, { status: 401 }))
+  expect(await screen.findByText(/Войдите в аккаунт/)).toBeVisible()
+  expect(screen.queryByText('Заказ № order-01')).toBeNull()
+  expect(screen.queryByText('Пассажир 2')).toBeNull()
+  expect(writes).toHaveLength(0)
+})
+
+it('при возврате из кеша восстанавливает правку только после проверки прав на тот же заказ', async () => {
+  const { request, writes } = setup(reserved)
+  await screen.findByLabelText('Взрослый 1')
+  select('Взрослый 1', 2)
+  cachedPage('pagehide')
+  expect(screen.queryByLabelText('Взрослый 1')).toBeNull()
+  const gate = Promise.withResolvers<Response>()
+  request.mockResolvedValueOnce(Response.json(itinerary)).mockResolvedValueOnce(Response.json(session))
+    .mockResolvedValueOnce(Response.json({ ...trip, orderId: 'order-01' })).mockImplementationOnce(() => gate.promise)
+  cachedPage('pageshow')
+  await waitFor(() => expect(request.mock.calls.at(-1)?.[0]).toBe('/api/v1' + base))
+  expect(screen.queryByText('Заказ № order-01')).toBeNull()
+  expect(screen.queryByLabelText('Взрослый 1')).toBeNull()
+  gate.resolve(Response.json(reserved))
+  expect(await screen.findByLabelText('Взрослый 1')).toHaveValue('traveller-2')
+  expect(screen.queryByText('Перейти к тестовой оплате')).toBeNull()
+  expect(writes).toHaveLength(0)
+})
+
+it.each([403, 503])('при возврате из кеша и ответе %i на чтение заказа скрывает старые данные', async status => {
+  const { replies, writes } = setup(ready)
+  await screen.findByText('Заказ № order-01')
+  replies[base] = new Response(null, { status })
+  cachedPage('pageshow')
+  await screen.findByRole('alert')
+  expect(screen.queryByText('Заказ № order-01')).toBeNull()
+  expect(screen.queryByText('Скачать оригинал PDF')).toBeNull()
+  expect(writes).toHaveLength(0)
+})
+
+it('после смены владельца в другой вкладке не запрашивает прежнюю поездку и сбрасывает правку', async () => {
+  const { replies, request } = setup(reserved)
+  await screen.findByLabelText('Взрослый 1')
+  select('Взрослый 1', 2)
+  replies['/session'] = { ...session, accountId: 'owner-2', displayName: 'Другой пользователь', tripId: undefined }
+  request.mockClear()
+  cachedPage('pageshow')
+  await screen.findByText(/Другой пользователь/)
+  expect(screen.queryByText('Заказ № order-01')).toBeNull()
+  expect(screen.queryByLabelText('Взрослый 1')).toBeNull()
+  expect(request.mock.calls.map(([url]) => url)).toEqual(['/api/v1/adventure/itinerary?revision=2', '/api/v1/session'])
+})
+
+it('не открывает прежнюю поездку при смене владельца даже при совпадении tripId', async () => {
+  const { replies, request } = setup(reserved)
+  await screen.findByLabelText('Взрослый 1')
+  select('Взрослый 1', 2)
+  replies['/session'] = { ...session, accountId: 'owner-2' }
+  request.mockClear()
+  cachedPage('pageshow')
+  expect(await screen.findByRole('alert')).toHaveTextContent('Изменился владелец')
+  expect(screen.queryByText('Заказ № order-01')).toBeNull()
+  expect(request.mock.calls.at(-1)?.[0]).toBe('/api/v1/session')
+})
+
+it('не переносит правки в другой заказ того же владельца', async () => {
+  const { replies, writes } = setup(reserved)
+  await screen.findByLabelText('Взрослый 1')
+  select('Взрослый 1', 2)
+  replies['/trips/trip-01'] = { ...trip, orderId: 'order-02' }
+  replies['/orders/order-02'] = { ...reserved, orderId: 'order-02' }
+  cachedPage('pageshow')
+  await screen.findByText('Заказ № order-02')
+  expect(screen.getByLabelText('Взрослый 1')).toHaveValue('')
+  expect(screen.getByLabelText(/Подтверждаю условия/)).not.toBeChecked()
+  expect(writes).toHaveLength(0)
+})
+
+it('отбрасывает запоздалый ответ, если при возврате из кеша доступ уже отозван', async () => {
+  const { request, replies } = setup(reserved)
+  await screen.findByText('Заказ № order-01')
+  const gate = Promise.withResolvers<Response>()
+  request.mockImplementationOnce(() => gate.promise)
+  click('Обновить заказ')
+  const pending = request.mock.calls.at(-1)?.[1]?.signal
+  replies['/adventure/itinerary?revision=2'] = new Response(null, { status: 401 })
+  cachedPage('pageshow')
+  expect(pending?.aborted).toBe(true)
+  await screen.findByRole('alert')
+  await act(async () => { gate.resolve(Response.json(itinerary)) })
+  expect(screen.queryByText('Заказ № order-01')).toBeNull()
+  expect(screen.queryByLabelText('Взрослый 1')).toBeNull()
+})
+
 it('связывает показанный выбор, собирает согласия со всех страниц и после потери ответа только читает оплату', async () => {
   const { replies, writes, request } = setup(undefined, {
     '/adventure/itinerary?revision=2': { ...itinerary, totalKopecks: 890000 },

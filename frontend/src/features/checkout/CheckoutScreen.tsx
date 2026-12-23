@@ -1,11 +1,12 @@
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { ArrowRight, BedDouble, RefreshCw } from 'lucide-react'
 import {
   agree, changeOrder, CheckoutError, download, pay, readCheckout,
   type CheckoutState, type Selection,
 } from '@/api/checkout'
 import { Button } from '@/components/ui/button'
-import { Passengers } from './Passengers'
+import { Passengers, type PassengerChoice } from './Passengers'
 import { Services } from './Services'
 import { Summary } from './Summary'
 import { canPay, date, paymentUrl, price } from './rules'
@@ -21,11 +22,26 @@ type Props = {
 
 type Operation = (signal: AbortSignal) => Promise<CheckoutState | void>
 
+function expiresAt(owner: NonNullable<CheckoutState['owner']>) {
+  return Math.min(Date.parse(owner.idleExpiresAt), Date.parse(owner.expiresAt))
+}
+
+function sameDraftContext(before: CheckoutState | undefined, after: CheckoutState) {
+  return !!before?.owner && !!before.order && !!after.options &&
+    before.owner.accountId === after.owner?.accountId &&
+    before.order.tripId === after.order?.tripId && before.order.orderId === after.order.orderId &&
+    before.order.quote.version === after.order.quote.version &&
+    before.route.adults === after.route.adults && before.route.children === after.route.children &&
+    JSON.stringify(before.options) === JSON.stringify(after.options)
+}
+
 export function CheckoutScreen({ selection, blocked, onStart, onRestart, onReload }: Props) {
   const [state, setState] = useState<CheckoutState>()
   const [busy, setBusy] = useState(false)
   const [stale, setStale] = useState(false)
-  const [editing, setEditing] = useState(false)
+  const [draft, setDraft] = useState<PassengerChoice[]>()
+  const editing = !!draft
+  const [suspended, setSuspended] = useState(false)
   const [message, setMessage] = useState('')
   const [snapshot, setSnapshot] = useState(0)
   const summary = useRef<HTMLDivElement>(null)
@@ -34,14 +50,15 @@ export function CheckoutScreen({ selection, blocked, onStart, onRestart, onReloa
   const notice = useRef<HTMLDivElement>(null)
   const order = state?.order
 
-  function replace(next: CheckoutState) {
+  function replace(next: CheckoutState, restoreDraft = false) {
     setState(next)
-    setEditing(false)
+    setDraft(restoreDraft && draft && sameDraftContext(state, next) ? draft : undefined)
+    setSuspended(false)
     setStale(false)
     setSnapshot(n => n + 1)
   }
 
-  async function run(operation: Operation) {
+  async function run(operation: Operation, restoreDraft = false) {
     if (active.current || blocked || !navigator.onLine) return
     const controller = new AbortController()
     active.current = controller
@@ -49,19 +66,21 @@ export function CheckoutScreen({ selection, blocked, onStart, onRestart, onReloa
     setMessage('')
     try {
       const next = await operation(controller.signal)
-      if (next && !controller.signal.aborted) replace(next)
+      if (!next || controller.signal.aborted) return
+      if (next.owner && expiresAt(next.owner) <= Date.now()) throw new CheckoutError(401, 'Время входа истекло.')
+      replace(next, restoreDraft)
     } catch (error) {
       if (controller.signal.aborted) return
       if (error instanceof CheckoutError && error.status === 422) {
         setMessage(error.message)
       } else if (error instanceof CheckoutError && [401, 403].includes(error.status)) {
         setState(undefined)
-        setEditing(false)
+        setDraft(undefined)
         setStale(error.status === 401)
         setMessage('Доступ к поездке закрыт. Проверьте вход и обновите данные.')
       } else if (error instanceof CheckoutError && error.status === 409) {
         setState(undefined)
-        setEditing(false)
+        setDraft(undefined)
         setMessage(error.message + ' Проверьте актуальные условия.')
         setStale(true)
       } else {
@@ -84,6 +103,32 @@ export function CheckoutScreen({ selection, blocked, onStart, onRestart, onReloa
     if (!editing || stale) refresh()
   })
 
+  const cacheTransition = useEffectEvent((event: PageTransitionEvent) => {
+    if (!event.persisted) return
+    active.current?.abort()
+    active.current = null
+    const returning = event.type === 'pageshow'
+    // Убираем личные данные из DOM до заморозки страницы и до первого кадра после возврата.
+    flushSync(() => {
+      setSuspended(true)
+      setBusy(false)
+      setMessage('')
+      if (returning) {
+        setState(undefined)
+        setDraft(undefined)
+      }
+    })
+    if (!returning) return
+    if (!navigator.onLine) {
+      setStale(true)
+      setMessage('Нет связи. Обновим заказ при подключении.')
+    } else if (stale || blocked) {
+      onReload()
+    } else {
+      void run(signal => readCheckout(selection, signal, state), true)
+    }
+  })
+
   useEffect(() => {
     title.current?.focus()
     function offline() {
@@ -94,7 +139,7 @@ export function CheckoutScreen({ selection, blocked, onStart, onRestart, onReloa
       setMessage('Нет связи. Обновим заказ при подключении.')
     }
     function online() { restore() }
-    function returned(event: PageTransitionEvent) { if (event.persisted) restore() }
+    function transition(event: PageTransitionEvent) { cacheTransition(event) }
     let mounted = true
     queueMicrotask(() => {
       if (!mounted) return
@@ -103,14 +148,16 @@ export function CheckoutScreen({ selection, blocked, onStart, onRestart, onReloa
     })
     window.addEventListener('offline', offline)
     window.addEventListener('online', online)
-    window.addEventListener('pageshow', returned)
+    window.addEventListener('pagehide', transition)
+    window.addEventListener('pageshow', transition)
     return () => {
       mounted = false
       active.current?.abort()
       active.current = null
       window.removeEventListener('offline', offline)
       window.removeEventListener('online', online)
-      window.removeEventListener('pageshow', returned)
+      window.removeEventListener('pagehide', transition)
+      window.removeEventListener('pageshow', transition)
     }
   }, [])
 
@@ -125,13 +172,13 @@ export function CheckoutScreen({ selection, blocked, onStart, onRestart, onReloa
   const owner = state?.owner
   useEffect(() => {
     if (!owner) return
-    const expires = Math.min(Date.parse(owner.idleExpiresAt), Date.parse(owner.expiresAt))
+    const expires = expiresAt(owner)
     const timeout = window.setTimeout(() => {
       active.current?.abort()
       active.current = null
       setBusy(false)
       setState(undefined)
-      setEditing(false)
+      setDraft(undefined)
       setMessage('Время входа истекло. Войдите снова и обновите данные.')
     }, Math.max(0, expires - Date.now()))
     return () => window.clearTimeout(timeout)
@@ -151,13 +198,13 @@ export function CheckoutScreen({ selection, blocked, onStart, onRestart, onReloa
   }
 
   const disabled = busy || blocked || stale
-  const route = state?.route
+  const route = !suspended && state?.route
   return (
     <div className="checkout">
       <header>
         <div>
           <h1 ref={title} tabIndex={-1}>Направление открыто</h1>
-          <p>{selection.destination}</p>
+          {!suspended && <p>{selection.destination}</p>}
         </div>
         <Button variant="outline" size="sm" disabled={busy || blocked}
           onClick={refresh}>
@@ -196,8 +243,7 @@ export function CheckoutScreen({ selection, blocked, onStart, onRestart, onReloa
             {order ? <>
               <Summary key={[snapshot, editing].join(':')} order={order} route={route} onPay={() => void run(payment)} onStart={onStart}
                 onDiscard={editing ? () => { setMessage(''); replace(state) } : undefined} />
-              {state.options && <Passengers key={'people' + snapshot} route={route} options={state.options}
-                onEdit={() => setEditing(true)}
+              {state.options && <Passengers route={route} options={state.options} draft={draft} onEdit={setDraft}
                 onRefresh={consents => void run(signal => changeOrder(state, 'refresh', { consents }, signal))} />}
             </> : <section className="order-panel">
               <h2>Оформление в Туту</h2>
