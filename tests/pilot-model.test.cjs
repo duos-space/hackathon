@@ -125,9 +125,9 @@ test('План запуска #41 учитывает охват и обязат�
     ['Без автора после оплаты', {...base, coverage: 35}],
   ]) {
     const r = calculate(params)
-    const row = rows.find(([name]) => name === scenario)
-    assert.ok(row, scenario)
-    const values = row.slice(1).map(cell => Number(cell.replaceAll(' ', '').replace(',', '.')))
+    const matches = rows.filter(([name]) => name === scenario)
+    assert.equal(matches.length, 1, `Для сценария «${scenario}» нужна ровно одна строка`)
+    const values = matches[0].slice(1).map(cell => Number(cell.replaceAll(' ', '').replace(',', '.')))
     assert.deepEqual(values, [
       params.coverage, r.pool, r.reach, r.orders, r.starts,
       r.acquisition, r.fixed, r.variable, r.fixed + r.variable,
