@@ -1,12 +1,15 @@
 import { canSend, isText, parseAdventure, resultStage, type Adventure, type Command } from './adventure'
 import { readAdventure, WebLocksUnavailable } from './session'
 import type { Errors } from './search'
+import { AccessLost, openEvents, positionEvent, readTracking, type Tracking } from './tripEvents'
 
 const endpoint = '/api/v1/adventure'
 const generationHeader = 'X-Adventure-Generation'
 type Pending = 'read' | Command['action'] | null
 type Snapshot = {
   adventure?: Adventure
+  tracking?: Tracking
+  positionTime?: string
   pending: Pending
   warning: string
   sessionVersion: number
@@ -83,6 +86,10 @@ export function createAdventureClient() {
   let state: Snapshot = { pending: null, warning: '', sessionVersion: 0, tripVersion: 0, readVersion: 0, paused: true }
   let active: AbortController | undefined
   let generation: string | undefined
+  let stream: ReturnType<typeof openEvents> | undefined
+  let expiry: number | undefined
+  let retry: number | undefined
+  let retryDelay = 1000
   const listeners = new Set<() => void>()
 
   function publish(change: Partial<Snapshot>) {
@@ -90,6 +97,46 @@ export function createAdventureClient() {
     state.paused = !!state.pending || !!state.warning || !state.adventure ||
       !canSend(state.adventure, { action: 'advance' })
     listeners.forEach(listener => listener())
+  }
+
+  function closeStream() {
+    window.clearTimeout(retry)
+    stream?.close()
+    stream = undefined
+  }
+
+  function revoke(): undefined {
+    closeStream()
+    window.clearTimeout(expiry)
+    active?.abort()
+    active = undefined
+    publish({ adventure: undefined, tracking: undefined, positionTime: undefined, pending: null,
+      sessionVersion: state.sessionVersion + 1, warning: 'Доступ к поездке завершен. Проверьте сессию.' })
+  }
+
+  function reconnect() {
+    if (state.tracking && !active && navigator.onLine) void load()
+  }
+
+  function interrupted(denied: boolean) {
+    if (denied) return revoke()
+    disconnect()
+    if (navigator.onLine) {
+      retry = window.setTimeout(reconnect, retryDelay)
+      retryDelay = Math.min(30000, retryDelay * 2)
+    }
+  }
+
+  function receive(data: string) {
+    if (!state.tracking || state.adventure?.stage !== 'travelling') return
+    if (state.tracking.expires <= Date.now()) return revoke()
+    try {
+      const tracking = positionEvent(data, state.tracking, state.adventure)
+      if (tracking) publish({ tracking, positionTime: tracking.updatedAt })
+    } catch {
+      disconnect()
+      reconnect()
+    }
   }
 
   async function request(command?: Command): Promise<Errors | undefined> {
@@ -102,6 +149,7 @@ export function createAdventureClient() {
       if (active !== controller) return
       active = undefined
       controller.abort()
+      closeStream()
       publish({ pending: null, warning: failureMessage(action) })
     }, 8000)
     controller.signal.addEventListener('abort', () => window.clearTimeout(timeout), { once: true })
@@ -120,7 +168,8 @@ export function createAdventureClient() {
         ? await fetch(endpoint + '/' + action, options)
         : await readAdventure(controller.signal)
       if (active !== controller) return
-      if (response.status === 401) {
+      if (response.status === 401 || response.status === 403) {
+        if (state.tracking) return revoke()
         publish({ adventure: undefined, warning: command
           ? 'Не удалось подтвердить сессию. Обновите данные.'
           : 'Не удалось восстановить сессию. Проверьте cookie сайта.' })
@@ -150,7 +199,9 @@ export function createAdventureClient() {
       const replaced = created || (validGeneration && nextGeneration !== generation)
       if (replaced && previous) {
         // Другая вкладка могла заменить cookie, пока текущая показывала прежнюю поездку.
-        publish({ adventure: undefined, warning: '', sessionVersion: state.sessionVersion + 1 })
+        window.clearTimeout(expiry)
+        publish({ adventure: undefined, tracking: undefined, positionTime: undefined,
+          warning: '', sessionVersion: state.sessionVersion + 1 })
       }
       if (!validGeneration) throw new Error()
       const next = parseAdventure(await response.json())
@@ -168,21 +219,48 @@ export function createAdventureClient() {
         publish({ warning: 'Получен устаревший ответ. Обновите данные. Если сессия завершилась, перезагрузите страницу.' })
         return
       }
+      let tracking = state.tracking
+      let positionTime = state.positionTime
+      if (next.stage !== 'travelling') {
+        closeStream()
+        window.clearTimeout(expiry)
+        tracking = undefined
+        positionTime = undefined
+      } else if (!command || action === 'start') {
+        if (!navigator.onLine) throw new Error()
+        const trip = await readTracking(next, controller.signal, tracking)
+        if (active !== controller) return
+        if (trip && !confirmsTripChange(next, trip.snapshot, 'unchanged')) throw new Error()
+        tracking = trip?.tracking
+        window.clearTimeout(expiry)
+        if (tracking) expiry = window.setTimeout(revoke, tracking.expires - Date.now())
+        positionTime = tracking?.updatedAt ?? new Date().toISOString()
+      } else if (action === 'advance') {
+        positionTime = new Date().toISOString()
+      }
       generation = nextGeneration
       const restarted = !command && !replaced && previous?.stage === 'travelling' &&
         next.stage === 'travelling' && !continuesTrip(previous, next)
       publish({
-        adventure: next, warning: '',
+        adventure: next, tracking, positionTime, warning: '',
         readVersion: state.readVersion + (command ? 0 : 1),
         tripVersion: restarted ? state.tripVersion + 1 : state.tripVersion,
       })
+
+      if (tracking && !stream) {
+        stream = openEvents(tracking, receive, interrupted)
+        await stream.ready
+        if (active === controller) retryDelay = 1000
+      }
     } catch (error) {
       if (active !== controller) return
+      if (error instanceof AccessLost) return revoke()
       publish({ warning: error instanceof WebLocksUnavailable ? error.message : failureMessage(action) })
     } finally {
       window.clearTimeout(timeout)
       if (active === controller) {
         active = undefined
+        if (state.warning) closeStream()
         publish({ pending: null })
       }
     }
@@ -190,11 +268,13 @@ export function createAdventureClient() {
 
   function load() {
     if (active && state.pending !== 'read') return
+    closeStream()
     active?.abort()
     return request()
   }
 
-  function disconnect() {
+  function disconnect(): undefined {
+    closeStream()
     if (state.adventure?.stage !== 'travelling') return
     active?.abort()
     active = undefined
@@ -204,18 +284,22 @@ export function createAdventureClient() {
   // Запись привязана к снимку, который видел пользователь при выборе действия.
   async function send(page: Adventure, command: Command) {
     if (active || state.warning || !state.adventure || page !== state.adventure) return
+    if (state.tracking && state.tracking.expires <= Date.now()) return revoke()
+    if (page.stage === 'travelling' && !navigator.onLine) return disconnect()
     if (!canSend(page, command)) return
     return request(command)
   }
 
   return {
-    load, send, disconnect,
+    load, send, disconnect, reconnect,
     getSnapshot: () => state,
     subscribe(listener: () => void) {
       listeners.add(listener)
       return () => { listeners.delete(listener) }
     },
     dispose() {
+      closeStream()
+      window.clearTimeout(expiry)
       active?.abort()
       active = undefined
     },

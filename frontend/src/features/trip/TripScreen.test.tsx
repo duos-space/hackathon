@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 import { openTrip as open, tripResponse } from '@/test/trip'
 import { generation, journey } from '@/test/adventure'
+import { layout, localGeometry } from './map'
 import started from '../../../../docs/api/fixtures/started.json'
 import travelling from '../../../../docs/api/fixtures/travelling.json'
 import finished from '../../../../docs/api/fixtures/finished.json'
@@ -27,9 +28,11 @@ it('показывает пять закрытых точек и ждет под
   for (const point of stops().getAllByRole('button')) expect(point).toBeDisabled()
   const markers = within(screen.getByRole('group', { name: 'Карта маршрута' })).getAllByRole('button')
   expect(markers).toHaveLength(5)
-  started.route.points.forEach(({ name, x, y }, index) => {
+  expect(screen.getByRole('link', { name: /OpenStreetMap/ })).toHaveAttribute('href', 'https://www.openstreetmap.org/copyright')
+  const { pins } = layout(localGeometry(started.route.points)!, 600, 400)
+  started.route.points.forEach(({ name }, index) => {
     expect(markers[index]).toHaveAccessibleName('На карте, ' + name + ', закрыта')
-    expect(markers[index]).toHaveStyle({ left: x * 100 + '%', top: y * 100 + '%' })
+    expect(markers[index]).toHaveStyle({ left: pins[index]!.x + 'px', top: pins[index]!.y + 'px' })
   })
   expect(screen.getByText('0 из 5')).toBeVisible()
   fireEvent.click(step())
@@ -46,6 +49,17 @@ it('показывает пять закрытых точек и ждет под
     route: { ...started.route, points } })))
   expect(screen.getByText('1 из 5')).toBeVisible()
   expect(stops().getByRole('button', { name: /Утренний перрон/ })).toHaveAttribute('aria-current', 'step')
+})
+
+it('для неизвестного каталога сохраняет схему по долям изображения без ложной атрибуции', async () => {
+  const points = started.route.points.map(point => ({ ...point, pointId: 'other-' + point.pointId }))
+  await open({ ...started, route: { ...started.route, points } })
+  const map = within(screen.getByRole('group', { name: 'Карта маршрута' }))
+  const markers = map.getAllByRole('button')
+  points.forEach(({ x, y }, i) => {
+    expect(markers[i]).toHaveStyle({ left: x * 100 + '%', top: y * 100 + '%' })
+  })
+  expect(map.queryByRole('link')).toBeNull()
 })
 
 it('сохраняет фокус при ручном шаге и игнорирует повторный Enter до ответа', async () => {

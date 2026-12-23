@@ -70,7 +70,7 @@ function JourneyStatus({ page }: { page: Extract<Journey, { stage: 'revealed' }>
 
 export function SearchScreen({ aboutOpen = false }: { aboutOpen?: boolean }) {
   const [client] = useState(createAdventureClient)
-  const { adventure: page, pending, paused, warning, sessionVersion, tripVersion, readVersion } = useSyncExternalStore(
+  const { adventure: page, pending, paused, warning, sessionVersion, tripVersion, readVersion, tracking, positionTime } = useSyncExternalStore(
     client.subscribe, client.getSnapshot,
   )
   const alert = useRef<HTMLDivElement>(null)
@@ -79,9 +79,11 @@ export function SearchScreen({ aboutOpen = false }: { aboutOpen?: boolean }) {
     let mounted = true
     queueMicrotask(() => { if (mounted) void client.load() })
     window.addEventListener('offline', client.disconnect)
+    window.addEventListener('online', client.reconnect)
     return () => {
       mounted = false
       window.removeEventListener('offline', client.disconnect)
+      window.removeEventListener('online', client.reconnect)
       client.dispose()
     }
   }, [client])
@@ -113,6 +115,7 @@ export function SearchScreen({ aboutOpen = false }: { aboutOpen?: boolean }) {
           <TripScreen
             key={JSON.stringify([sessionVersion, tripVersion, page.route.destination, ...page.route.points.map(p => p.pointId)])} readVersion={readVersion}
             page={page} paused={paused || aboutOpen}
+            geometry={tracking?.map} positionTime={positionTime}
             pending={pending} recovery={recovery} recoveryRef={alert}
             onFinish={() => client.send(page, { action: 'finish' })}
             onAnswer={(pointId, answerIds) => client.send(page, { action: 'answer', data: { pointId, answerIds } })}

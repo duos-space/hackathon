@@ -2,7 +2,7 @@ import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 import { App } from '@/App'
-import { empty, form, generation, journey, newSessionResponse, readResponse } from '@/test/adventure'
+import { empty, form, generation, guestApi, journey, newSessionResponse, readResponse } from '@/test/adventure'
 import single from '../../../../docs/api/fixtures/offers-1.json'
 import offers from '../../../../docs/api/fixtures/offers-3.json'
 import search from '../../../../docs/api/fixtures/search.json'
@@ -15,7 +15,7 @@ async function editOffers(status: number, restored: Response, budget?: string) {
     .mockResolvedValueOnce(readResponse(empty))
     .mockResolvedValueOnce(new Response(null, { status }))
     .mockResolvedValueOnce(restored)
-  vi.stubGlobal('fetch', request)
+  vi.stubGlobal('fetch', guestApi(request))
   window.history.replaceState(null, '', '/?search')
   render(<App />)
   await user.click(await screen.findByRole('button', { name: 'Изменить условия' }))

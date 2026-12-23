@@ -73,6 +73,7 @@
 }
 
 .route-simulation {
+  z-index: 1;
   position: absolute;
   top: 1rem;
   left: 1rem;
@@ -95,6 +96,41 @@
 .route-track {
   position: absolute;
   inset: 5rem 2.75rem 2.2rem;
+}
+
+.route-geographic {
+  overflow: hidden;
+  background: linear-gradient(125deg, #d7eceb, #e1eefa 60%, #cee7e6);
+  font-size: .75rem;
+  font-weight: 600;
+}
+
+.route-geographic .route-track {
+  inset: 0;
+}
+
+.route-geographic text {
+  paint-order: stroke;
+  stroke: #e1eefa;
+  stroke-width: 4px;
+  stroke-linejoin: round;
+}
+
+.route-credit {
+  position: absolute;
+  bottom: 0;
+  right: 0;
+  color: #183467;
+  background: #ffffffed;
+  padding: .3rem .65rem;
+  border-top-left-radius: .65rem;
+  text-decoration: underline;
+}
+
+.journey-time {
+  padding: .75rem 1rem 0;
+  font-size: .85rem;
+  color: #d5e4ff;
 }
 
 .route-rails {
@@ -375,7 +411,7 @@ label.task-option {
 
   .route-map {
     flex: none;
-    min-height: 0;
+    min-height: 22rem;
     aspect-ratio: 1.85;
   }
 }

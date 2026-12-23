@@ -1,7 +1,7 @@
 import { locks } from 'node:worker_threads'
 import { afterEach, expect, it, vi } from 'vitest'
 import { createAdventureClient } from './client'
-import { empty, form, generation, journey, readResponse } from '@/test/adventure'
+import { empty, form, generation, guestApi, journey, readResponse } from '@/test/adventure'
 import { readAdventure } from './session'
 
 afterEach(() => vi.unstubAllGlobals())
@@ -79,7 +79,7 @@ it('сохраняет поколение снимка при смене cookie 
     .mockResolvedValueOnce(new Response(null, { status: 409 }))
     .mockResolvedValueOnce(readResponse(after, other))
     .mockResolvedValueOnce(Response.json({ ...journey('finished', 5), revision: after.revision + 1, route: after.route }))
-  vi.stubGlobal('fetch', request)
+  vi.stubGlobal('fetch', guestApi(request))
   const a = createAdventureClient()
   const b = createAdventureClient()
   await a.load()
@@ -96,8 +96,8 @@ it('сохраняет поколение снимка при смене cookie 
 })
 
 it('принимает меньшую ревизию при смене сессии в другой вкладке', async () => {
-  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(readResponse(journey('travelling', 5)))
-    .mockResolvedValueOnce(readResponse(form, 'b'.repeat(43))))
+  vi.stubGlobal('fetch', guestApi(vi.fn().mockResolvedValueOnce(readResponse(journey('travelling', 5)))
+    .mockResolvedValueOnce(readResponse(form, 'b'.repeat(43)))))
   const client = createAdventureClient()
   await client.load()
   await client.load()
