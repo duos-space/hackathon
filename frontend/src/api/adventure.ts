@@ -8,7 +8,7 @@ export type Offer = {
   hints: string[]
 }
 
-type Task = {
+export type Task = {
   type: 'single' | 'multiple' | 'order'
   question: string
   options: { id: string; text: string }[]
@@ -17,7 +17,7 @@ type Task = {
 }
 
 type Point = { pointId: string; name: string; x: number; y: number; story?: string; task?: Task }
-type Postcard = { pointId: string; title: string; imagePath: string }
+export type Postcard = { pointId: string; title: string; imagePath: string }
 type Summary = { visitedPointIds: string[]; completedCount: number }
 
 export type SearchPage = {
