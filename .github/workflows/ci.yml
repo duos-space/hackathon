@@ -69,6 +69,9 @@ jobs:
         with:
           node-version: '24'
 
+      - name: Check pilot economics
+        run: node --test tests/pilot-model.test.cjs
+
       - name: Validate OpenAPI
         run: npx --yes --ignore-scripts @redocly/cli@2.12.0 lint docs/api/openapi.yaml docs/api/mvp.yaml --extends=minimal
 
@@ -93,6 +96,7 @@ jobs:
             TEST_MYSQL_SCHEMA="$1" go test -count=1 -v -run '^TestMySQLHealth$' ./cmd/server
             if [ "${2:-}" = sessions ]; then
               TEST_MYSQL_SCHEMA=ready go test -race -count=1 -v -run '^TestMySQL(Sessions|Offers|Order|Accounts|Managers|Profile|Checkout)$' ./cmd/server ./internal/repository
+              TEST_MYSQL_SCHEMA=ready go test -race -count=1 -v ./internal/notification
             fi
           )
           trap 'docker compose down -v' EXIT
@@ -105,6 +109,13 @@ jobs:
           query() {
             docker compose exec -T db sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" mysql --protocol=TCP -h 127.0.0.1 -u "$MYSQL_USER" "$MYSQL_DATABASE" -BN'
           }
+          # На одноразовой БД проверяем обе части схемы по отдельности.
+          query <<< 'RENAME TABLE checkout_holds TO paused_holds'
+          health missing-order-table
+          query <<< 'RENAME TABLE paused_holds TO checkout_holds, notification_deliveries TO paused_deliveries'
+          health missing-order-table
+          query <<< 'RENAME TABLE paused_deliveries TO notification_deliveries'
+          health ready
           # Режим меняет администратор внутри тестового контейнера.
           # Сервер и тест готовности используют только права приложения.
           admin() {
