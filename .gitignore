@@ -65,3 +65,7 @@ test-results/
 .my.cnf
 .mylogin.cnf
 mysql_data/
+
+# Конфигурация стендов
+*.env
+gateway.local.yaml

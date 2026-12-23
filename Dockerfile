@@ -7,7 +7,8 @@ COPY docs/api/fixtures/ /src/docs/api/fixtures/
 COPY backend/internal/catalog/data/demo-v1.json /src/backend/internal/catalog/data/demo-v1.json
 COPY frontend/ ./
 # Vite копирует открытки в dist. Загрузчик каталога читает их через public.
-RUN npm run build && mkdir /web && mv dist /web/dist && ln -s dist /web/public
+ARG VITE_MODE=production
+RUN npm run build -- --mode "$VITE_MODE" && mkdir /web && mv dist /web/dist && ln -s dist /web/public
 
 FROM golang:1.25-bookworm AS server
 WORKDIR /src/backend
