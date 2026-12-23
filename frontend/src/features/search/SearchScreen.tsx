@@ -52,6 +52,7 @@ export function SearchScreen({ aboutOpen = false, onSearchActive }: SearchScreen
   const alert = useRef<HTMLDivElement>(null)
   const [restartSession, setRestartSession] = useState<number>()
   const blocked = !!pending || !!warning
+  const demo = import.meta.env.MODE === 'game-demo'
   const searching = page?.stage === 'form' || page?.stage === 'offers'
 
   useEffect(() => { onSearchActive?.(searching) }, [onSearchActive, searching])
@@ -103,9 +104,9 @@ export function SearchScreen({ aboutOpen = false, onSearchActive }: SearchScreen
         ) : page.stage === 'finished' ? (
           <FinishedScreen page={page} blocked={blocked} restarting={pending === 'restart'}
             onRestart={() => client.send(page, { action: 'restart' })} />
-        ) : import.meta.env.MODE === 'game-demo' ? (
+        ) : demo ? (
           <DemoRoute key={[sessionVersion, page.revision].join(':')}
-            blocked={!!pending || !!warning} starting={pending === 'start'}
+            blocked={blocked} starting={pending === 'start'}
             onStart={() => void client.send(page, { action: 'start' })}>
             <RoutePreview route={page.route} envelopeNumber={envelopeNumber} demo />
           </DemoRoute>
@@ -117,14 +118,15 @@ export function SearchScreen({ aboutOpen = false, onSearchActive }: SearchScreen
             onRestart={() => client.send(page, { action: 'restart' })} />
         )
       )}
-      {page && page.stage !== 'finished' && page.stage !== 'revealed' && (
+      {page && page.stage !== 'finished' && (page.stage !== 'revealed' || demo) && (
         <div className="mt-4 flex justify-end">
           <RestartDialog key={page.revision} disabled={blocked}
             onOpenChange={open => setRestartSession(open ? sessionVersion : undefined)}
             onRestart={() => client.send(page, { action: 'restart' })}>
             <Button size="sm" variant="outline" disabled={blocked}>
               <RotateCcw size={16} aria-hidden="true" />
-              {pending === 'restart' ? 'Начинаем заново…' : 'Начать заново'}
+              {pending === 'restart' ? 'Начинаем заново…' :
+                page.stage === 'revealed' ? 'Вернуться к подбору' : 'Начать заново'}
             </Button>
           </RestartDialog>
         </div>

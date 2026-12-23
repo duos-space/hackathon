@@ -31,7 +31,8 @@ export function RestartDialog({ children, disabled, onOpenChange, onRestart }: P
           <AlertDialog.Content className="passport-dialog max-w-md">
             <AlertDialog.Title className="text-2xl font-bold">Начать новую поездку?</AlertDialog.Title>
             <AlertDialog.Description className="mt-3 leading-relaxed">
-              Условия поиска, маршрут, результаты и собранные открытки удалятся. Вернуть эту поездку не получится.
+              Откроется пустая анкета. Несохраненный прогресс будет потерян.
+              Если поездка сохранена в аккаунте, вы сможете восстановить ее прогресс.
               Перезапуск игры не отменит заказ и оплаченные услуги. Обработка заказа продолжится.
             </AlertDialog.Description>
             <div className="mt-6 flex flex-wrap justify-end gap-3">

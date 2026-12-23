@@ -47,6 +47,8 @@ it('отмена и Escape сохраняют поездку, подтвержд
   const restart = await screen.findByRole('button', { name: 'Начать заново' })
   await user.click(restart)
   const dialog = screen.getByRole('alertdialog')
+  expect(dialog).toHaveAccessibleDescription(/Несохраненный прогресс будет потерян/)
+  expect(dialog).toHaveAccessibleDescription(/Если поездка сохранена в аккаунте, вы сможете восстановить ее прогресс/)
   expect(dialog).toHaveAccessibleDescription(/Перезапуск игры не отменит заказ и оплаченные услуги. Обработка заказа продолжится\./)
   const cancel = within(dialog).getByRole('button', { name: 'Отмена' })
   expect(cancel).toHaveFocus()
