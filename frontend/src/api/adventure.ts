@@ -84,14 +84,25 @@ function positive(value: number) {
   return Number.isSafeInteger(value) && value > 0
 }
 
-function validOffer(offer: Offer) {
-  return isText(offer?.offerId) && typeof offer.atmosphere === 'string' &&
+const offerFields = new Set(['offerId', 'atmosphere', 'priceRub', 'travelMinutes', 'hints'])
+
+function validOffers(offers: Offer[], cities: Choice[]) {
+  const forbidden = cities.flatMap(city => [city.id.toLowerCase(), city.label.toLowerCase()])
+  function safeText(value: string) {
+    if (!isText(value)) return false
+    const text = value.toLowerCase()
+    return !forbidden.some(token => text.includes(token))
+  }
+  return offers.length <= 3 && offers.every(offer =>
+    safeText(offer?.offerId) && Object.keys(offer).every(key => offerFields.has(key)) &&
+    safeText(offer.atmosphere) &&
     positive(offer.priceRub) && positive(offer.travelMinutes) &&
-    Array.isArray(offer.hints) && offer.hints.length > 0 && offer.hints.every(hint => typeof hint === 'string')
+    Array.isArray(offer.hints) && offer.hints.length > 0 && offer.hints.every(safeText)) &&
+    new Set(offers.map(offer => offer.offerId)).size === offers.length
 }
 
 function validPoint(point: Point, open: boolean) {
-  if (!isText(point?.pointId) || typeof point.name !== 'string' ||
+  if (!isText(point?.pointId) || !isText(point.name) ||
       ![point.x, point.y].every(value => Number.isFinite(value) && value >= 0 && value <= 1)) return false
   const { story, task } = point
   if (!open) return story === undefined && task === undefined
@@ -130,8 +141,7 @@ export function parseAdventure(value: unknown): Adventure {
     if (page.stage === 'form' || page.stage === 'offers') {
       if (page.position === 0 && !page.passport.length && !('route' in page) && validCatalog(page.dictionaries)) {
         if (page.stage === 'form' && !page.offers.length && !('search' in page)) return page
-        if (page.stage === 'offers' && page.offers.length <= 3 && page.offers.every(validOffer) &&
-            new Set(page.offers.map(offer => offer.offerId)).size === page.offers.length &&
+        if (page.stage === 'offers' && validOffers(page.offers, page.dictionaries.cities) &&
             page.search && typeof page.search === 'object' && !('revision' in page.search) &&
             !Object.keys(searchErrors(page.search, page.dictionaries)).length) return page
       }

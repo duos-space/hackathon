@@ -6,6 +6,7 @@ type Pending = 'read' | Command['action'] | null
 type Snapshot = {
   adventure?: Adventure
   pending: Pending
+  envelopeNumber?: number
   warning: string
   sessionVersion: number
   paused: boolean
@@ -48,7 +49,11 @@ export function createAdventureClient() {
     const controller = new AbortController()
     active = controller
     const action = command?.action
-    publish({ pending: action ?? 'read' })
+    // Номер относится только к этому выбору. После GET маршрут показывается сразу.
+    const envelopeNumber = command?.action === 'reveal' && previous
+      ? previous.offers.findIndex(offer => offer.offerId === command.data.offerId) + 1
+      : undefined
+    publish({ pending: action ?? 'read', envelopeNumber })
     const timeout = window.setTimeout(() => {
       if (active !== controller) return
       active = undefined
