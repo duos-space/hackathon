@@ -18,6 +18,7 @@ import (
 	"github.com/duos-space/hackathon/backend/internal/checkout"
 	"github.com/duos-space/hackathon/backend/internal/inventory"
 	"github.com/duos-space/hackathon/backend/internal/model"
+	"github.com/duos-space/hackathon/backend/internal/notification"
 	"github.com/duos-space/hackathon/backend/internal/repository"
 	"github.com/duos-space/hackathon/backend/internal/service"
 )
@@ -97,7 +98,7 @@ func checkBoarding(t *testing.T, db *sql.DB, c repository.Checkout, h *testHolds
 		PaidKopecks             int64
 		Readiness               checkout.Readiness
 		Documents               []checkout.Document
-		Notifications           []struct{ Kind string }
+		Notifications           []notification.Notification
 		Services                []struct {
 			ServiceID, Status, CaseID, Verification string
 			Details                                 struct{ Segments []struct{ Status string } }
@@ -112,6 +113,43 @@ func checkBoarding(t *testing.T, db *sql.DB, c repository.Checkout, h *testHolds
 	if early.Readiness.CanStart || len(early.Documents) != 1 || early.Documents[0].Kind != "voucher" {
 		t.Fatalf("до срока: %v, %d документов, %s", early.Readiness, len(early.Documents), game.Access)
 	}
+	// Сначала не подтвержден только отель. После своевременной SMS
+	// общий сбой приближает срок того же обращения до ранней выдачи.
+	hotel := &h.Services[len(h.Services)-1]
+	hotel.Status = "cancelled"
+	checkDeadline := func(want time.Time) string {
+		t.Helper()
+		o := read()
+		var key string
+		var at time.Time
+		err := db.QueryRowContext(t.Context(), "SELECT case_id,deadline FROM boarding_cases WHERE active_order=?", id).Scan(&key, &at)
+		if err != nil || !at.Equal(want) {
+			t.Fatalf("срок обращения %v, ожидался %v: %v", at, want, err)
+		}
+		for _, n := range o.Notifications {
+			if n.EventID == key+"-ticket" && n.Deadline != nil && n.Deadline.Equal(at) {
+				return key
+			}
+		}
+		t.Fatalf("в заказе нет уведомления со сроком обращения %v", at)
+		return ""
+	}
+	key := checkDeadline(dep)
+	exec(`UPDATE notification_deliveries d JOIN order_notifications n ON n.id=d.notification_id
+        SET d.status='delivered',d.due_at=NULL WHERE n.order_id=? AND n.event_id=? AND d.channel='sms'`, id, key+"-ticket")
+	h.scenario = "unknown"
+	if checkDeadline(dep.Add(-40*time.Minute)) != key {
+		t.Fatal("при переносе срока создано новое обращение")
+	}
+	var delivered bool
+	if err := db.QueryRowContext(t.Context(), `SELECT n.manager_at IS NULL AND d.status='delivered' AND d.due_at IS NULL
+        FROM order_notifications n JOIN notification_deliveries d ON n.id=d.notification_id
+        WHERE n.order_id=? AND n.event_id=? AND d.channel='sms'`, id, key+"-ticket").Scan(&delivered); err != nil || !delivered {
+		t.Fatal("после доставки SMS осталась задача на отправку или звонок", err)
+	}
+	h.scenario = ""
+	hotel.Status = "booked"
+	read()
 	old := document(1)
 	request("GET", old, "", "", 403, nil)
 	*now = dep.Add(-40 * time.Minute)
@@ -184,13 +222,14 @@ func checkBoarding(t *testing.T, db *sql.DB, c repository.Checkout, h *testHolds
 	start(409)
 	request("GET", old, "", "", 403, nil)
 	failed := read()
+	// Первое обращение по отелю закрыто, второе открыто только один раз.
 	support := 0
 	for _, event := range failed.Notifications {
 		if event.Kind == "support" {
 			support++
 		}
 	}
-	if failed.Readiness.CanStart || len(failed.Documents) != 0 || support != 1 || failed.Services[0].CaseID == "" {
+	if failed.Readiness.CanStart || len(failed.Documents) != 0 || support != 2 || failed.Services[0].CaseID == "" {
 		t.Fatal("нет предупреждения или повторное обращение")
 	}
 	var deadline, urgent time.Time
@@ -250,7 +289,6 @@ func checkBoarding(t *testing.T, db *sql.DB, c repository.Checkout, h *testHolds
 	}
 	exec("UPDATE services SET status='booked' WHERE order_id=? AND service_id='hotel'", id)
 	// Подтвержденное использование не требует обращения, старые файлы закрыты.
-	hotel := &h.Services[len(h.Services)-1]
 	hotel.Status = "used"
 	other := &h.Services[2]
 	other.Status = "used"

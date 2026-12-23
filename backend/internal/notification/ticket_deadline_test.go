@@ -73,6 +73,11 @@ func TestMySQLTicketDeliveryDeadline(t *testing.T) {
 				t.Fatal(err)
 			}
 			if !tc.late {
+				e.Deadline = e.Deadline.Add(-40 * time.Minute)
+				transaction(t, db, func(tx *sql.Tx) error { return AdvanceTicketDeadline(t.Context(), tx, e, false) })
+				if got := history(t, db, e, 1)[0].Deadline; got == nil || !got.Equal(e.Deadline) {
+					t.Errorf("срок уведомления %v, ожидался %v", got, e.Deadline)
+				}
 				expire(t, db, id)
 			}
 			if err := db.QueryRow("SELECT deadline, UTC_TIMESTAMP(6) FROM order_notifications WHERE id=?", id).Scan(&e.Deadline, &e.OccurredAt); err != nil {
