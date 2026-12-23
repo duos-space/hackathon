@@ -26,3 +26,13 @@ tests
 **/mysql_data
 **/pgdata
 **/.pgpass
+
+# Данные для проверки типов тестов анкеты, раскрытия, поездки и финала.
+!docs/api/fixtures/offers-0.json
+!docs/api/fixtures/offers-1.json
+!docs/api/fixtures/offers-2.json
+!docs/api/fixtures/reveal.json
+!docs/api/fixtures/revealed.json
+!docs/api/fixtures/started.json
+!docs/api/fixtures/travelling.json
+!docs/api/fixtures/finished.json
