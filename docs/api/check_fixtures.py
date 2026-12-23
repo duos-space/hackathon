@@ -19,6 +19,8 @@ SPEC = yaml.safe_load((ROOT / "openapi.yaml").read_text(encoding="utf-8"))
 API = "/api/v1/adventure"
 GET = SPEC["paths"][API]["get"]
 PUT = SPEC["paths"][API + "/search"]["put"]
+REVEAL = SPEC["paths"][API + "/reveal"]["post"]
+START = SPEC["paths"][API + "/start"]["post"]["responses"]["200"]
 
 
 def media(body):
@@ -44,6 +46,13 @@ def state(name):
 
 def check_state(value):
     validate(GET["responses"]["200"], value)
+    if value["stage"] == "offers":
+        cities = value["dictionaries"]["cities"]
+        forbidden = {city[key].casefold() for city in cities for key in ("id", "label")}
+        for offer in value["offers"]:
+            for text in (offer["offerId"], offer["atmosphere"], *offer["hints"]):
+                if any(token in text.casefold() for token in forbidden):
+                    raise ValueError("Код или название города в конверте")
     if "route" not in value:
         return
     points = value["route"]["points"]
@@ -56,6 +65,9 @@ def check_state(value):
             raise ValueError("Содержимое точки не соответствует позиции")
         if "task" in point:
             task = point["task"]
+            options = task["options"]
+            if len({option["id"] for option in options}) != len(options):
+                raise ValueError("Повтор ID варианта в задании")
             if (task["attempts"] == 0) != (task["result"] == "unanswered"):
                 raise ValueError("Результат не соответствует числу попыток")
             if task["result"] == "correct":
@@ -81,6 +93,31 @@ class Contract(unittest.TestCase):
                 operation = SPEC["paths"][API + "/" + command][method]
                 validate(operation["responses"]["200"], value)
 
+        with self.subTest(command="start"):
+            started = fixture(START, "started")
+            check_state(started)
+            validate(START, started)
+            trip = state("travelling")
+            for bad in [
+                trip, dict(started, position=1), dict(started, passport=trip["passport"]),
+                dict(started, route=trip["route"]), state("revealed"),
+            ]:
+                with self.assertRaises(ValidationError):
+                    validate(START, bad)
+            for command in ("advance", "answer"):
+                response = SPEC["paths"][API + "/" + command]["post"]["responses"]["200"]
+                validate(response, trip)
+                with self.assertRaises(ValidationError):
+                    validate(response, started)
+
+        for index, point in enumerate(state("finished")["route"]["points"]):
+            trip = state("finished")
+            task = trip["route"]["points"][index]["task"]
+            with self.subTest(point=point["pointId"], duplicate_option=task["type"]):
+                task["options"][1]["id"] = task["options"][0]["id"]
+                with self.assertRaisesRegex(ValueError, "Повтор ID"):
+                    check_state(trip)
+
     def test_search(self):
         form = state("form")
         dictionaries = form["dictionaries"]
@@ -97,6 +134,7 @@ class Contract(unittest.TestCase):
         self.assertEqual(state("offers-3")["revision"], demo["revision"] + 1)
         for count in range(4):
             value = state(f"offers-{count}")
+            check_state(value)
             self.assertEqual(value["dictionaries"], dictionaries)
             search = value["search"]
             validate(PUT["requestBody"], dict(search, revision=value["revision"] - 1))
@@ -112,9 +150,6 @@ class Contract(unittest.TestCase):
             for offer in offers:
                 self.assertLessEqual(offer["priceRub"], search["budgetRub"])
                 self.assertLessEqual(offer["travelMinutes"], search["maxTravelMinutes"])
-                for city in dictionaries["cities"]:
-                    self.assertNotIn(city["label"].casefold(), str(offer).casefold())
-                    self.assertNotIn(city["id"], offer["offerId"])
 
     def test_restore_empty_offers(self):
         restored = state("offers-0")
@@ -128,6 +163,16 @@ class Contract(unittest.TestCase):
 
     def test_same_trip(self):
         revealed, travelling, finished = map(state, ["revealed", "travelling", "finished"])
+        offers = state("offers-3")
+        request = fixture(REVEAL["requestBody"], "reveal")
+        validate(REVEAL["requestBody"], request)
+        self.assertEqual(request["revision"], offers["revision"])
+        self.assertEqual(request["offerId"], offers["offers"][0]["offerId"])
+        self.assertEqual(fixture(REVEAL["responses"]["200"], "revealed"), revealed)
+        self.assertEqual(revealed["revision"], request["revision"] + 1)
+        self.assertEqual(revealed["route"]["destination"], "Ярославль")
+        self.assertEqual(fixture(START, "started"),
+                         dict(revealed, stage="travelling", revision=revealed["revision"] + 1))
         for value in travelling, finished:
             route = deepcopy(value["route"])
             for point in route["points"]:
@@ -148,6 +193,18 @@ class Contract(unittest.TestCase):
                 validate(body, dict(error, code="unavailable" if name != "503" else "validation_error"))
 
     def test_reject_leaks(self):
+        for field in ("offerId", "atmosphere", "hints"):
+            for token in ("YaroSlavl", "ярославль"):
+                with self.subTest(field=field, token=token):
+                    value = state("offers-3")
+                    offer = value["offers"][0]
+                    if field == "hints":
+                        offer[field][-1] += " " + token
+                    else:
+                        offer[field] += token
+                    with self.assertRaisesRegex(ValueError, "города"):
+                        check_state(value)
+
         trip = state("travelling")
         points = trip["route"]["points"]
         points[3].update(story=points[0]["story"], task=points[0]["task"])

@@ -86,12 +86,16 @@ paths:
               properties:
                 revision: { $ref: '#/components/schemas/Revision' }
                 offerId: { $ref: '#/components/schemas/Id' }
+            examples:
+              reveal: { externalValue: ./fixtures/reveal.json }
       responses:
         '200':
           description: Состояние после подтверждения транзакции
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Revealed' }
+              examples:
+                revealed: { externalValue: ./fixtures/revealed.json }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '409': { $ref: '#/components/responses/Conflict' }
         '422': { $ref: '#/components/responses/Invalid' }
@@ -103,7 +107,13 @@ paths:
       security: [{ session: [] }]
       requestBody: { $ref: '#/components/requestBodies/Command' }
       responses:
-        '200': { $ref: '#/components/responses/InTransit' }
+        '200':
+          description: Поездка началась. Все пять точек закрыты, паспорт пуст.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Started' }
+              examples:
+                started: { externalValue: ./fixtures/started.json }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '409': { $ref: '#/components/responses/Conflict' }
         '422': { $ref: '#/components/responses/Invalid' }
@@ -199,10 +209,15 @@ components:
               revision: { $ref: '#/components/schemas/Revision' }
   responses:
     InTransit:
-      description: Состояние поездки после подтверждения транзакции
+      description: После продвижения или ответа открыта хотя бы одна точка.
       content:
         application/json:
-          schema: { $ref: '#/components/schemas/Travelling' }
+          schema:
+            allOf:
+              - { $ref: '#/components/schemas/Travelling' }
+              - type: object
+                properties:
+                  position: { type: integer, minimum: 1 }
     Unauthorized:
       description: Нет действующей сессии. Получить состояние через GET.
       content:
@@ -374,14 +389,23 @@ components:
         position: { type: integer, enum: [0] }
         offers: { $ref: '#/components/schemas/Empty' }
         passport: { $ref: '#/components/schemas/Empty' }
-        route:
-          allOf:
-            - { $ref: '#/components/schemas/Route' }
-            - type: object
-              properties:
-                points:
-                  type: array
-                  items: { $ref: '#/components/schemas/LockedPoint' }
+        route: { $ref: '#/components/schemas/LockedRoute' }
+    LockedRoute:
+      allOf:
+        - { $ref: '#/components/schemas/Route' }
+        - type: object
+          properties:
+            points:
+              type: array
+              items: { $ref: '#/components/schemas/LockedPoint' }
+    Started:
+      allOf:
+        - { $ref: '#/components/schemas/Travelling' }
+        - type: object
+          properties:
+            position: { type: integer, enum: [0] }
+            passport: { $ref: '#/components/schemas/Empty' }
+            route: { $ref: '#/components/schemas/LockedRoute' }
     Travelling:
       type: object
       additionalProperties: false
@@ -417,6 +441,7 @@ components:
       maxItems: 0
       items: { type: object }
     OfferList:
+      description: Текстовые поля конверта, включая offerId и все подсказки, не содержат кодов и названий городов из справочника.
       type: array
       maxItems: 3
       items:
@@ -500,8 +525,10 @@ components:
             type: { type: string, enum: [single, multiple, order] }
             question: { type: string }
             options:
+              description: В пределах одного задания каждый ID варианта уникален независимо от текста.
               type: array
               minItems: 2
+              uniqueItems: true
               items:
                 type: object
                 additionalProperties: false
