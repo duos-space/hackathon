@@ -23,12 +23,18 @@ type Selection struct {
 	Envelopes []Envelope `json:"envelopes"`
 }
 
+type TaskResult struct {
+	Attempts int    `json:"attempts"`
+	Result   string `json:"result"`
+}
+
 // State хранит только изменяемую часть игры. Ревизия и версии лежат в столбцах MySQL.
 type State struct {
-	Selection *Selection `json:"selection,omitempty"`
-	Stage     string     `json:"stage"`
-	Position  int        `json:"position"`
-	RouteID   string     `json:"routeId,omitempty"`
+	Selection *Selection            `json:"selection,omitempty"`
+	Stage     string                `json:"stage"`
+	Position  int                   `json:"position"`
+	RouteID   string                `json:"routeId,omitempty"`
+	Results   map[string]TaskResult `json:"results,omitempty"`
 }
 
 func InitialState() State {
@@ -43,7 +49,7 @@ func DecodeState(data []byte) (State, error) {
 		return State{}, ErrInvalidState
 	}
 	for key, value := range fields {
-		if string(value) == "null" || (key != "stage" && key != "position" && key != "routeId" && key != "selection") {
+		if string(value) == "null" || (key != "stage" && key != "position" && key != "routeId" && key != "selection" && key != "results") {
 			return State{}, ErrInvalidState
 		}
 	}

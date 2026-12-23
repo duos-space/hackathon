@@ -36,9 +36,12 @@ func (a Adventure) Handler() http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 	})
-	mux.HandleFunc("POST /api/v1/adventure/restart", a.command(restart))
+	mux.HandleFunc("POST /api/v1/adventure/restart", a.command(revisionOnly(model.Restart)))
 	mux.HandleFunc("PUT /api/v1/adventure/search", a.command(a.search))
 	mux.HandleFunc("POST /api/v1/adventure/reveal", a.command(a.reveal))
+	mux.HandleFunc("POST /api/v1/adventure/start", a.command(revisionOnly(service.Start)))
+	mux.HandleFunc("POST /api/v1/adventure/advance", a.command(revisionOnly(service.Advance)))
+	mux.HandleFunc("POST /api/v1/adventure/finish", a.command(revisionOnly(service.Finish)))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)

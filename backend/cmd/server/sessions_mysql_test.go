@@ -156,7 +156,7 @@ func TestMySQLSessions(t *testing.T) {
 	store := repository.Sessions{
 		DB: db, CatalogVersion: versions.CurrentVersion(),
 		ValidState: func(id string, state model.State) bool {
-			return id == "demo-v1" && (state == model.InitialState() || state == trip)
+			return id == "demo-v1" && (reflect.DeepEqual(state, model.InitialState()) || reflect.DeepEqual(state, trip))
 		},
 	}
 	_, err = store.Change(ctx, key, 1, func(model.Session) (model.State, error) { return trip, nil })
@@ -177,11 +177,11 @@ func TestMySQLSessions(t *testing.T) {
 		t.Fatal("отмена запроса не остановила запись")
 	}
 	saved, err := store.Read(ctx, key)
-	if err != nil || saved.CatalogVersion != "demo-v1" || saved.State != trip || saved.Revision != 2 {
+	if err != nil || saved.CatalogVersion != "demo-v1" || !reflect.DeepEqual(saved.State, trip) || saved.Revision != 2 {
 		t.Fatal("откат не сохранил поездку")
 	}
 	reset, err := store.Change(ctx, key, 2, model.Restart)
-	if err != nil || reset.CatalogVersion != "demo-v1" || reset.State != model.InitialState() || reset.Revision != 3 {
+	if err != nil || reset.CatalogVersion != "demo-v1" || !reflect.DeepEqual(reset.State, model.InitialState()) || reset.Revision != 3 {
 		t.Fatal("поездка не очищена")
 	}
 	check(request(cookie, ""), 200, "", 3)

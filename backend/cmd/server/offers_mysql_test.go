@@ -163,7 +163,41 @@ func TestMySQLOffers(t *testing.T) {
 	if request("GET", "", "").Body.String() != winner.Body.String() {
 		t.Fatal("маршрут не восстановлен")
 	}
-	if request("POST", "/restart", `{"revision":4}`).Code != 200 {
+	// На каждом шаге восстанавливаем состояние из MySQL той же сессии.
+	step := func(action string, rev int, status int) {
+		t.Helper()
+		before := request("GET", "", "")
+		w := request("POST", "/"+action, fmt.Sprintf(`{"revision":%d}`, rev))
+		after := request("GET", "", "")
+		if w.Code != status || after.Code != 200 {
+			t.Fatalf("%s: HTTP %d, чтение %d", action, w.Code, after.Code)
+		}
+		if status == 409 {
+			if before.Body.String() != after.Body.String() {
+				t.Fatalf("отказ %s изменил сессию", action)
+			}
+			return
+		}
+		var view service.View
+		if after.Body.String() != w.Body.String() || json.Unmarshal(after.Body.Bytes(), &view) != nil ||
+			view.Revision != uint64(rev+1) || view.Route == nil || view.Route.Destination != revealed.Route.Destination {
+			t.Fatalf("после %s не восстановлены ревизия или маршрут", action)
+		}
+		if action == "finish" && (view.Summary == nil || len(view.Summary.VisitedPointIDs) != 5 || view.Summary.CompletedCount != 0) {
+			t.Fatal("не восстановлен итог без наград")
+		}
+	}
+	step("start", 4, 200)
+	step("finish", 5, 409)
+	for rev := 5; rev < 10; rev++ {
+		step("advance", rev, 200)
+		step("advance", rev, 409)
+	}
+	step("advance", 10, 409)
+	step("finish", 10, 200)
+	step("advance", 11, 409)
+	step("finish", 11, 409)
+	if request("POST", "/restart", `{"revision":11}`).Code != 200 {
 		t.Fatal("не удалось сбросить выбор")
 	}
 }
