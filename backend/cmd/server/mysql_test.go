@@ -25,9 +25,9 @@ func TestMySQLHealth(t *testing.T) {
 	switch phase {
 	case "":
 		t.Skip("нужна изолированная MySQL")
-	case "absent", "missing-key", "required-column", "read-only", "generated-column", "ready":
+	case "absent", "missing-key", "required-column", "read-only", "schema-read-only", "generated-column", "ready":
 	default:
-		t.Fatal("TEST_MYSQL_SCHEMA должен быть absent, missing-key, required-column, read-only, generated-column или ready")
+		t.Fatal("TEST_MYSQL_SCHEMA должен быть absent, missing-key, required-column, read-only, schema-read-only, generated-column или ready")
 	}
 	cfg, err := config.Load()
 	if err != nil {
@@ -91,6 +91,18 @@ func TestMySQLHealth(t *testing.T) {
 		var readOnly bool
 		if err := db.QueryRowContext(t.Context(), "SELECT @@GLOBAL.read_only").Scan(&readOnly); err != nil || !readOnly {
 			t.Fatal("ожидался режим read_only")
+		}
+		check(503)
+		return
+	}
+	if phase == "schema-read-only" {
+		var options string
+		var otherReadOnly bool
+		err := db.QueryRowContext(t.Context(), `SELECT options,
+            @@GLOBAL.read_only OR @@GLOBAL.innodb_read_only OR @@SESSION.transaction_read_only
+            FROM information_schema.schemata_extensions WHERE schema_name = DATABASE()`).Scan(&options, &otherReadOnly)
+		if err != nil || otherReadOnly || !strings.Contains(options, "READ ONLY=1") {
+			t.Fatal("ожидался запрет записи только для текущей базы")
 		}
 		check(503)
 		return
