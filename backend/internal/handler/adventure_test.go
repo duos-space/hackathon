@@ -210,16 +210,16 @@ func TestRestartDuplicateCookies(t *testing.T) {
 	for _, extra := range []string{path + "/", path + "/restart"} {
 		t.Run(extra, func(t *testing.T) {
 			store := &testStore{state: model.InitialState(), revision: 7}
-			var sessionGeneration string
 			h := testAdventure(t, store)
 			jar, _ := cookiejar.New(nil)
+			var tag string
 			request := func(method, source string, status int, code string) *httptest.ResponseRecorder {
 				t.Helper()
 				r := httptest.NewRequest("GET", origin+path, nil)
 				if method == "POST" {
 					r = httptest.NewRequest("POST", origin+path+"/restart", strings.NewReader(`{"revision":7}`))
 					r.Header.Set("Origin", source)
-					r.Header.Set(generationHeader, sessionGeneration)
+					r.Header.Set(generationHeader, tag)
 					r.Header.Set("Content-Type", "application/json")
 				}
 				for _, cookie := range jar.Cookies(r.URL) {
@@ -229,7 +229,7 @@ func TestRestartDuplicateCookies(t *testing.T) {
 				jar.SetCookies(r.URL, w.Result().Cookies())
 				return w
 			}
-			sessionGeneration = request("GET", "", 200, "").Header().Get(generationHeader)
+			tag = request("GET", "", 200, "").Header().Get(generationHeader)
 			key := store.key
 			u, _ := url.Parse(origin + path + "/restart")
 			jar.SetCookies(u, []*http.Cookie{{Name: sessionCookie, Value: strings.Repeat("A", 43), Path: extra}})
@@ -244,6 +244,7 @@ func TestRestartDuplicateCookies(t *testing.T) {
 			if store.creates != 1 || store.key != key || !strings.Contains(restored.Body.String(), `"revision":7`) {
 				t.Fatal("не восстановлена исходная сессия")
 			}
+			tag = restored.Header().Get(generationHeader)
 			restarted := request("POST", origin, 200, "")
 			if store.changes != 1 || !strings.Contains(restarted.Body.String(), `"revision":8`) {
 				t.Fatal("повторный перезапуск должен увеличить ревизию ровно на один")
