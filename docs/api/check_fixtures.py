@@ -263,26 +263,53 @@ def allocate(amount, bases):
     return shares
 
 
+def allocate_discount(amount, bases, totals):
+    """Доли общей скидки за все раунды, включая нули для исчерпанных услуг."""
+    shares = dict.fromkeys(bases, 0)
+    while amount > 0:
+        active = {sid: base for sid, base in bases.items() if totals[sid] > shares[sid]}
+        if not active:
+            raise ValueError("Общая скидка превышает остаток стоимости услуг")
+        for sid, part in allocate(amount, active).items():
+            applied = min(part, totals[sid] - shares[sid])
+            shares[sid] += applied
+            amount -= applied
+    return shares
+
+
 def check_quote(quote):
     bases = {line["serviceId"]: line["baseKopecks"] for line in quote["lines"]}
     if len(bases) != len(quote["lines"]):
         raise ValueError("Повтор строки расчета")
     totals = bases.copy()
-    for fee in quote["adjustments"]:
+    adjustments = quote["adjustments"]
+    if len({fee["id"] for fee in adjustments}) != len(adjustments):
+        raise ValueError("Повтор идентификатора начисления")
+
+    def priority(fee):
+        # Сначала все сборы, затем индивидуальные скидки, затем общие по ID.
+        return fee["kind"] == "discount", "serviceId" not in fee, fee["id"]
+
+    for fee in sorted(adjustments, key=priority):
+        discount = fee["kind"] == "discount"
         if "serviceId" in fee and (fee["shares"] or fee["serviceId"] not in bases):
             raise ValueError("Некорректное начисление услуги")
         if fee["included"]:
+            if discount or fee["shares"]:
+                raise ValueError("Включенное начисление не допускает скидку или доли")
             continue
         if "serviceId" in fee:
             shares = {fee["serviceId"]: fee["amountKopecks"]}
         else:
-            shares = allocate(fee["amountKopecks"], bases)
+            shares = (allocate_discount(fee["amountKopecks"], bases, totals) if discount
+                      else allocate(fee["amountKopecks"], bases))
             actual = {s["serviceId"]: s["amountKopecks"] for s in fee["shares"]}
             if len(actual) != len(fee["shares"]) or actual != shares:
                 raise ValueError("Неверные доли общего начисления")
-        sign = -1 if fee["kind"] == "discount" else 1
         for sid, amount in shares.items():
-            totals[sid] += sign * amount
+            totals[sid] += -amount if discount else amount
+            if totals[sid] < 0:
+                raise ValueError("Индивидуальная скидка превышает стоимость услуги")
     if (totals != {line["serviceId"]: line["totalKopecks"] for line in quote["lines"]}
             or sum(totals.values()) != quote["totalKopecks"]):
         raise ValueError("Итоги строк не соответствуют начислениям")
@@ -667,6 +694,61 @@ class MVPContract(unittest.TestCase):
         self.assertEqual(allocate(2, {"c": 0, "b": 0, "a": 0}), {"a": 1, "b": 1, "c": 0})
         self.assertEqual(allocate(1, {"b": 2, "a": 2}), {"a": 1, "b": 0})
         self.assertEqual(allocate(1, {"a": 1, "b": 2}), {"a": 0, "b": 1})
+        self.assertEqual(allocate_discount(3, {"a": 2, "b": 0, "c": 0}, {"a": 0, "b": 1, "c": 4}),
+                         {"a": 0, "b": 1, "c": 2})
+
+    def test_invalid_adjustments(self):
+        quote = sample("ready")["quote"]
+        fee, tax = quote["adjustments"]
+        for change in (dict(kind="discount"), dict(id=fee["id"]), dict(shares=fee["shares"])):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                check_quote(dict(quote, adjustments=[fee, dict(tax, **change)]))
+
+    def test_discount_rounds(self):
+        # TC-11.1. После индивидуальных скидок остаются 1, 27, 35 и 100 копеек.
+        # Первая общая скидка исчерпывает три услуги за четыре раунда.
+        def discount(key, amount, shares=(), **fields):
+            return dict(id=key, kind="discount", amountKopecks=amount, included=False,
+                        recipient="Сервис", shares=[dict(serviceId=s, amountKopecks=n)
+                                                   for s, n in zip("abcd", shares)], **fields)
+
+        totals = dict(a=0, b=0, c=0, d=53)
+        quote = dict(version=1, currency="RUB", totalKopecks=53, changes=[],
+                     lines=[dict(serviceId=s, baseKopecks=100, totalKopecks=n)
+                            for s, n in totals.items()],
+                     adjustments=[discount("2", 10, (0, 0, 0, 10)),
+                                  discount("a", 99, serviceId="a"),
+                                  discount("b", 73, serviceId="b"),
+                                  discount("c", 65, serviceId="c"),
+                                  discount("1", 100, (1, 27, 35, 37))])
+        check_mvp({"$ref": "#/components/schemas/Quote"}, quote)
+        self.assertEqual(check_quote(quote), totals)
+        quote["adjustments"].reverse()
+        self.assertEqual(check_quote(quote), totals)
+        # Сохранить сумму каждой скидки и итог каждой услуги, подменив доли.
+        for adjustment, delta in [(quote["adjustments"][0], -1), (quote["adjustments"][-1], 1)]:
+            adjustment["shares"][2]["amountKopecks"] += delta
+            adjustment["shares"][3]["amountKopecks"] -= delta
+        with self.assertRaisesRegex(ValueError, "доли"):
+            check_quote(quote)
+
+    def test_excess_discount(self):
+        # TC-11.2. К первой услуге относится сбор 2 копейки сверх тарифа.
+        quote = dict(version=1, currency="RUB", totalKopecks=0, changes=[],
+                     lines=[dict(serviceId=s, baseKopecks=10, totalKopecks=0) for s in "ab"])
+        fee = dict(id="fee", kind="fee", serviceId="a", amountKopecks=2,
+                   recipient="Сервис", included=False, shares=[])
+        individual = dict(fee, id="sale", kind="discount", amountKopecks=12)
+        common = dict(id="all", kind="discount", amountKopecks=10, included=False,
+                      recipient="Сервис", shares=[dict(serviceId="a", amountKopecks=0),
+                                                 dict(serviceId="b", amountKopecks=10)])
+        quote["adjustments"] = [common, individual, fee]
+        self.assertEqual(check_quote(quote), {"a": 0, "b": 0})
+        for adjustment, error in [(individual, "Индивидуальная скидка"), (common, "Общая скидка")]:
+            adjustment["amountKopecks"] += 1
+            with self.subTest(discount=adjustment["id"]), self.assertRaisesRegex(ValueError, error):
+                check_quote(quote)
+            adjustment["amountKopecks"] -= 1
 
     def test_paid_orders(self):
         for name in ["ready", "partial", "cancelled"]:
