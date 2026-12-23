@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,9 @@ import (
 )
 
 const schemaVersion = 1
+
+const insertSession = `INSERT INTO adventures
+		(session_hash, schema_version, catalog_version, state) VALUES (?, ?, ?, ?)`
 
 type Sessions struct {
 	BoardingTime   func() time.Time
@@ -31,8 +35,7 @@ func (s Sessions) Create(ctx context.Context, key [32]byte) (model.Session, erro
 	if err != nil {
 		return model.Session{}, err
 	}
-	_, err = s.DB.ExecContext(ctx, `INSERT INTO adventures
-		(session_hash, schema_version, catalog_version, state) VALUES (?, ?, ?, ?)`,
+	_, err = s.DB.ExecContext(ctx, insertSession,
 		key[:], schemaVersion, s.CatalogVersion, data)
 	return session, err
 }
@@ -218,17 +221,8 @@ func (s Sessions) change(ctx context.Context, key, token [32]byte, revision uint
 	if err != nil {
 		return model.Session{}, err
 	}
-	result, err := tx.ExecContext(ctx, `UPDATE adventures SET state = ?, catalog_version = ?, revision = revision + 1
-		WHERE session_hash = ? AND revision = ?`, data, session.CatalogVersion, key[:], revision)
-	if err != nil {
+	if err := updateSession(ctx, tx, key, revision, session.CatalogVersion, data); err != nil {
 		return model.Session{}, err
-	}
-	n, err := result.RowsAffected()
-	if err != nil {
-		return model.Session{}, err
-	}
-	if n != 1 {
-		return model.Session{}, model.ErrRevisionConflict
 	}
 	if tripID != "" {
 		if next.Stage == "form" {
@@ -266,4 +260,43 @@ func (s Sessions) change(ctx context.Context, key, token [32]byte, revision uint
 	session.Revision++
 	session.State = next
 	return session, nil
+}
+
+func updateSession(ctx context.Context, tx *sql.Tx, key [32]byte, revision uint64, catalogVersion string, data []byte) error {
+	result, err := tx.ExecContext(ctx, `UPDATE adventures SET state = ?, catalog_version = ?, revision = revision + 1
+		WHERE session_hash = ? AND revision = ?`, data, catalogVersion, key[:], revision)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return model.ErrRevisionConflict
+	}
+	return nil
+}
+
+// CheckSessionWrites проверяет права на те же столбцы, что и игровые команды.
+// Случайный ключ и обычный INSERT исключают изменение существующей сессии.
+func CheckSessionWrites(ctx context.Context, db *sql.DB, catalogVersion string) error {
+	var key [32]byte
+	rand.Read(key[:])
+	data, err := json.Marshal(model.InitialState())
+	if err != nil {
+		return err
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, insertSession, key[:], schemaVersion, catalogVersion, data); err != nil {
+		return err
+	}
+	if err := updateSession(ctx, tx, key, 0, catalogVersion, data); err != nil {
+		return err
+	}
+	return tx.Rollback()
 }
