@@ -116,6 +116,7 @@ func (a Adventure) command(prepare func(parameters) model.Command) http.HandlerF
 	return func(w http.ResponseWriter, r *http.Request) {
 		key, ok := sessionKey(r)
 		if !ok {
+			clearDuplicateCookies(w, r)
 			a.respond(w, model.Session{}, model.ErrSessionRequired)
 			return
 		}

@@ -224,3 +224,46 @@ func TestRestartValidation(t *testing.T) {
 	store.err = model.ErrActionUnavailable
 	send(t, h, request(valid), 409, "action_unavailable")
 }
+
+func TestCommandDuplicateCookies(t *testing.T) {
+	for _, extra := range []string{path + "/", path + "/restart"} {
+		t.Run(extra, func(t *testing.T) {
+			store := &testStore{state: model.InitialState()}
+			h := testAdventure(t, store)
+			const endpoint = "https://demo.test" + path
+			jar, _ := cookiejar.New(nil)
+			request := func(method, suffix string) *http.Request {
+				r := httptest.NewRequest(method, endpoint+suffix, strings.NewReader(`{"revision":7}`))
+				for _, c := range jar.Cookies(r.URL) {
+					r.AddCookie(c)
+				}
+				return r
+			}
+			initial := request("GET", "")
+			first := send(t, h, initial, 200, "")
+			jar.SetCookies(initial.URL, first.Result().Cookies())
+			jar.SetCookies(initial.URL, []*http.Cookie{{Name: sessionCookie, Value: strings.Repeat("A", 43), Path: extra}})
+			generation := first.Header().Get(generationHeader)
+			restart := func() *http.Request {
+				r := request("POST", "/restart")
+				r.Header.Set("Origin", "https://demo.test")
+				r.Header.Set("Content-Type", "application/json")
+				r.Header.Set(generationHeader, generation)
+				return r
+			}
+			send(t, h, request("GET", ""), 200, "")
+			r := restart()
+			w := send(t, h, r, 401, "")
+			var problem apiError
+			if json.Unmarshal(w.Body.Bytes(), &problem) != nil || problem.Code != "session_required" || store.changes != 0 {
+				t.Fatal("при дубликате команда должна вернуть session_required без записи")
+			}
+			jar.SetCookies(r.URL, w.Result().Cookies())
+			restored := send(t, h, request("GET", ""), 200, "")
+			if store.creates != 1 || restored.Header().Get(generationHeader) != generation {
+				t.Fatal("потеряна исходная сессия")
+			}
+			send(t, h, restart(), 200, "")
+		})
+	}
+}

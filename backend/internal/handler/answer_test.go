@@ -107,3 +107,19 @@ func TestAnswer(t *testing.T) {
 	store.state.Stage = "finished"
 	submit("tula-3", `["b"]`, 409, "")
 }
+
+func TestAnswerFromPreviousSession(t *testing.T) {
+	store := &testStore{state: model.State{Stage: "travelling", RouteID: "route-tula", Position: 1}}
+	h := testAdventure(t, store)
+	old := send(t, h, httptest.NewRequest("GET", path, nil), 200, "")
+	current := send(t, h, httptest.NewRequest("GET", path, nil), 200, "")
+	r := httptest.NewRequest("POST", path+"/answer", strings.NewReader(`{"revision":0,"pointId":"tula-0","answerIds":["b"]}`))
+	r.AddCookie(current.Result().Cookies()[0])
+	r.Header.Set(generationHeader, old.Header().Get(generationHeader))
+	r.Header.Set("Sec-Fetch-Site", "same-origin")
+	r.Header.Set("Content-Type", "application/json")
+	send(t, h, r, 409, "revision_conflict")
+	if len(store.state.Results) != 0 {
+		t.Fatal("ответ из старой вкладки изменил результаты новой поездки")
+	}
+}

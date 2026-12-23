@@ -269,7 +269,11 @@ components:
                 properties:
                   position: { type: integer, minimum: 1 }
     Unauthorized:
-      description: Нет действующей сессии. Получить состояние через GET.
+      description: Нет действующей сессии или передано несколько cookie adventure_session. Получить состояние через GET без автоматического повтора команды.
+      headers:
+        Set-Cookie:
+          description: При дубликатах удалить cookie на перекрывающих путях, включая путь команды, сохранив /api/v1.
+          schema: { type: string }
       content:
         application/json:
           schema:
