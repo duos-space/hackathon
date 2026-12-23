@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 320" width="480" height="320" stroke-linejoin="round" stroke-linecap="round">
+<title>Владимир · Под аркой Золотых ворот</title>
+<defs>
+<linearGradient id="sky" x2="0" y2="1">
+<stop stop-color="#243766"/>
+<stop offset="1" stop-color="#8eafdb"/>
+</linearGradient>
+</defs>
+<rect x="0" y="0" width="480" height="320" rx="0" fill="#fff4d9"/>
+<rect x="10" y="10" width="460" height="256" rx="2" fill="url(#sky)"/>
+<g transform="translate(240 0)">
+<g transform="translate(56 71)">
+<path fill="#ffe399" stroke="none" stroke-width="2" d="M0 -12L2 -2L9 0L2 2L0 12L-2 2L-9 0L-2 -2Z"/>
+</g>
+<g transform="translate(119 45)">
+<path fill="#ffe399" stroke="none" stroke-width="2" d="M0 -12L2 -2L9 0L2 2L0 12L-2 2L-9 0L-2 -2Z"/>
+</g>
+<g transform="translate(98 124)">
+<path fill="#ffe399" stroke="none" stroke-width="2" d="M0 -12L2 -2L9 0L2 2L0 12L-2 2L-9 0L-2 -2Z"/>
+</g>
+<g transform="scale(-1 1)">
+<g transform="translate(56 71)">
+<path fill="#ffe399" stroke="none" stroke-width="2" d="M0 -12L2 -2L9 0L2 2L0 12L-2 2L-9 0L-2 -2Z"/>
+</g>
+<g transform="translate(119 45)">
+<path fill="#ffe399" stroke="none" stroke-width="2" d="M0 -12L2 -2L9 0L2 2L0 12L-2 2L-9 0L-2 -2Z"/>
+</g>
+<g transform="translate(98 124)">
+<path fill="#ffe399" stroke="none" stroke-width="2" d="M0 -12L2 -2L9 0L2 2L0 12L-2 2L-9 0L-2 -2Z"/>
+</g>
+</g>
+</g>
+<path fill="#485785" stroke="none" stroke-width="2" d="M10 179Q71 133 185 211T470 168V260H10Z"/>
+<circle cx="240" cy="138" r="111" fill="#8ddacc"/>
+<path fill="#d7efea" stroke="none" stroke-width="2" d="M10 209Q78 190 208 230T470 199V260H10Z"/>
+<g transform="translate(56 249) scale(0.58)">
+<path fill="#243766" stroke="none" stroke-width="2" d="M0 -96L-18 -57H-10L-26 -31H-15L-33 -1H33L15 -31H26L10 -57H18Z"/>
+<path fill="#d7efea" stroke="none" stroke-width="2" d="M0 -96L-18 -57L0 -68L18 -57Z"/>
+</g>
+<g transform="translate(87 249) scale(0.71)">
+<path fill="#243766" stroke="none" stroke-width="2" d="M0 -96L-18 -57H-10L-26 -31H-15L-33 -1H33L15 -31H26L10 -57H18Z"/>
+<path fill="#d7efea" stroke="none" stroke-width="2" d="M0 -96L-18 -57L0 -68L18 -57Z"/>
+</g>
+<g transform="translate(393 249) scale(0.84)">
+<path fill="#243766" stroke="none" stroke-width="2" d="M0 -96L-18 -57H-10L-26 -31H-15L-33 -1H33L15 -31H26L10 -57H18Z"/>
+<path fill="#d7efea" stroke="none" stroke-width="2" d="M0 -96L-18 -57L0 -68L18 -57Z"/>
+</g>
+<g transform="translate(424 249) scale(0.97)">
+<path fill="#243766" stroke="none" stroke-width="2" d="M0 -96L-18 -57H-10L-26 -31H-15L-33 -1H33L15 -31H26L10 -57H18Z"/>
+<path fill="#d7efea" stroke="none" stroke-width="2" d="M0 -96L-18 -57L0 -68L18 -57Z"/>
+</g>
+<path fill="#fff4d9" stroke="none" stroke-width="2" d="M10 232Q68 252 203 229T470 245V267H10Z"/>
+<ellipse cx="240" cy="235" rx="104" ry="7" fill="#dfcfae"/>
+<g transform="translate(240 137)">
+<rect x="-74" y="-14" width="148" height="90" rx="1" fill="#fff4d9"/>
+<rect x="-64" y="-26" width="128" height="19" rx="1" fill="#d7efea"/>
+<rect x="-74" y="-18" width="148" height="9" rx="0" fill="#ffc458"/>
+<path fill="#bf5d34" stroke="none" stroke-width="2" d="M-40 76V35A40 40 0 0 1 40 35V76Z"/>
+<path fill="#162e43" stroke="none" stroke-width="2" d="M-32 76V35A32 32 0 0 1 32 35V76Z"/>
+<rect x="50" y="-8" width="17" height="85" rx="0" fill="#d7efea"/>
+<rect x="45" y="0" width="27" height="8" rx="1" fill="#fff4d9"/>
+<rect x="46" y="66" width="26" height="11" rx="1" fill="#fff4d9"/>
+<g transform="scale(-1 1)">
+<rect x="50" y="-8" width="17" height="85" rx="0" fill="#d7efea"/>
+<rect x="45" y="0" width="27" height="8" rx="1" fill="#fff4d9"/>
+<rect x="46" y="66" width="26" height="11" rx="1" fill="#fff4d9"/>
+</g>
+<rect x="-31" y="-62" width="62" height="36" rx="1" fill="#fff4d9"/>
+<path fill="#147877" stroke="none" stroke-width="2" d="M-40 -53Q-29 -72 -16 -64Q0 -84 16 -64Q31 -72 40 -53Z"/>
+<rect x="-12" y="-82" width="24" height="15" rx="2" fill="#d7efea"/>
+<path fill="#ffc458" stroke="none" stroke-width="2" d="M-14 -80Q-19 -89 0 -99Q20 -89 14 -80Z"/>
+<path fill="none" stroke="#ffc458" stroke-width="2" d="M0 -109v11M-5 -105h10"/>
+<rect x="-22" y="-47" width="8" height="16" rx="3" fill="#162e43"/>
+<rect x="-4" y="-47" width="8" height="16" rx="3" fill="#162e43"/>
+<rect x="14" y="-47" width="8" height="16" rx="3" fill="#162e43"/>
+</g>
+<path fill="none" stroke="#bf5d34" stroke-width="2" d="M33 286H82M398 286H447"/>
+<text x="240" y="294" text-anchor="middle" font-family="Georgia, serif" font-weight="bold" font-size="26" fill="#243766">Владимир</text>
+</svg>
