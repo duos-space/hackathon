@@ -33,16 +33,16 @@ func (v *Version) ValidateSearch(s model.Search) map[string]string {
 
 	start, fromErr := time.Parse(time.DateOnly, s.DateFrom)
 	end, toErr := time.Parse(time.DateOnly, s.DateTo)
-	if fromErr != nil {
+	if fromErr != nil || start.Year() == 0 {
 		fields["dateFrom"] = "Укажите дату начала в формате ГГГГ-ММ-ДД."
 	}
-	if toErr != nil {
+	if toErr != nil || end.Year() == 0 {
 		fields["dateTo"] = "Укажите дату окончания в формате ГГГГ-ММ-ДД."
 	}
 	if s.DurationDays < 1 {
 		fields["durationDays"] = "Укажите не менее одного дня."
 	}
-	if fromErr == nil && toErr == nil {
+	if fields["dateFrom"] == "" && fields["dateTo"] == "" {
 		if end.Before(start) {
 			fields["dateTo"] = "Дата окончания не может быть раньше начала."
 		} else if s.DurationDays > 0 && !fits(s.DateFrom, s.DateTo, s.DurationDays) {
@@ -60,6 +60,16 @@ func (v *Version) ValidateSearch(s model.Search) map[string]string {
 	}
 	if s.MaxTravelMinutes < 1 {
 		fields["maxTravelMinutes"] = "Укажите положительное время в пути."
+	}
+	// React повторно проверяет все числа при чтении сохраненной анкеты.
+	const maxSafeInteger = 1<<53 - 1
+	for name, value := range map[string]int{
+		"durationDays": s.DurationDays, "budgetRub": s.BudgetRub, "adults": s.Adults,
+		"children": s.Children, "maxTravelMinutes": s.MaxTravelMinutes,
+	} {
+		if int64(value) > maxSafeInteger {
+			fields[name] = "Укажите целое число не больше 9007199254740991."
+		}
 	}
 	return fields
 }

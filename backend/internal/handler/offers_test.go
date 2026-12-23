@@ -56,6 +56,8 @@ func TestSearchValidation(t *testing.T) {
 		value any
 	}{
 		{"originCityId", "tula"}, {"dateFrom", "2026-02-29"}, {"dateTo", "2026-12-23"},
+		{"dateFrom", "0000-12-24"}, {"dateTo", "0000-12-26"},
+		{"budgetRub", 1 << 53}, {"adults", 1 << 53}, {"children", 1 << 53}, {"maxTravelMinutes", 1 << 53},
 		{"durationDays", 4}, {"durationDays", 0}, {"budgetRub", 0}, {"adults", 0}, {"children", -1},
 		{"maxTravelMinutes", 0}, {"transport", "unknown"}, {"mood", "unknown"}, {"excludedCityIds", []string{"bad"}},
 		{"visitedCityIds", []string{"tula", "tula"}}, {"excludedCityIds", []any{nil}},

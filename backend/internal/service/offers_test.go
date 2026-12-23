@@ -3,7 +3,6 @@ package service
 import (
 	"encoding/json"
 	"errors"
-	"math"
 	"reflect"
 	"slices"
 	"testing"
@@ -28,6 +27,7 @@ func TestSearch(t *testing.T) {
 		prices []int
 	}{
 		{"inclusive", func(*model.Search) {}, []int{9000, 6000, 12000}},
+		{"maximum safe budget", func(s *model.Search) { s.BudgetRub = 1<<53 - 1 }, []int{9000, 6000, 12000}},
 		{"budget", func(s *model.Search) { s.BudgetRub-- }, []int{9000, 6000}},
 		{"travel", func(s *model.Search) { s.MaxTravelMinutes-- }, []int{9000, 6000}},
 		{"group", func(s *model.Search) { s.Children = 0; s.Adults = 1 }, []int{3000, 2000, 4000}},
@@ -42,7 +42,7 @@ func TestSearch(t *testing.T) {
 		{"origin", func(s *model.Search) { s.OriginCityID = "tula" }, nil},
 		{"transport", func(s *model.Search) { s.Transport = "bus" }, nil},
 		{"children", func(s *model.Search) { s.Children++ }, nil},
-		{"adults", func(s *model.Search) { s.Adults++; s.BudgetRub = math.MaxInt }, nil},
+		{"adults", func(s *model.Search) { s.Adults++; s.BudgetRub = 1<<53 - 1 }, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := d.Demo
