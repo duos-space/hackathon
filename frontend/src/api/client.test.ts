@@ -240,7 +240,7 @@ it('не принимает подтверждение движения, про�
 })
 
 it.each<[object, Command]>([
-  [form, { action: 'start', accountId: 'owner-1', tripId: 'trip-01' }],
+  [form, { action: 'start', checkout: { accountId: 'owner-1', offlineBinding: 'session-1', tripId: 'trip-01' } }],
   [empty, { action: 'reveal', data: { offerId: 'gone' } }],
   [journey('revealed'), { action: 'search', data: demoSearch }],
   [journey('travelling', 1), { action: 'answer', data: { pointId: 'p2', answerIds: ['a'] } }],

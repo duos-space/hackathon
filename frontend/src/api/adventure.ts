@@ -43,11 +43,14 @@ export type Journey = {
 
 export type Adventure = SearchPage | Journey
 
+export type OwnerBinding = { accountId: string; offlineBinding: string }
+export type CheckoutTrip = OwnerBinding & { tripId: string }
+
 export type Command =
   | { action: 'search'; data: Search }
   | { action: 'reveal'; data: { offerId: string } }
   | { action: 'answer'; data: { pointId: string; answerIds: string[] } }
-  | { action: 'start'; accountId: string; tripId: string }
+  | { action: 'start'; checkout: CheckoutTrip }
   | { action: 'start'; demo: true }
   | { action: 'advance' | 'finish' | 'restart' }
 

@@ -1,4 +1,4 @@
-import { canSend, isText, parseAdventure, resultStage, type Adventure, type Command } from './adventure'
+import { canSend, isText, parseAdventure, resultStage, type Adventure, type Command, type OwnerBinding } from './adventure'
 import { generationKey, readAdventure, sessionMarker, WebLocksUnavailable, withSessionLock } from './session'
 import type { Errors } from './search'
 import { AccessLost, AccountLost, openEvents, positionEvent, readOwner, readTracking, type OwnerAccess, type Tracking } from './tripEvents'
@@ -101,7 +101,7 @@ function sessionChannel() {
   }
 }
 
-async function expireCopy(access: OwnerAccess, tripId?: string) {
+async function expireCopy(access: OwnerBinding, tripId?: string) {
   const revision = copyRevision()
   if (!revision?.startsWith(ownerKey(access))) return
   if (tripId) {
@@ -113,7 +113,7 @@ async function expireCopy(access: OwnerAccess, tripId?: string) {
 }
 
 // Закрытие канала с кодом 1008 или смена игровой cookie сами по себе не означают выход.
-async function checkSavedSession(access: OwnerAccess) {
+async function checkSavedSession(access: OwnerBinding) {
   if (!navigator.onLine || !copyRevision()?.startsWith(ownerKey(access))) return
   try {
     await readOwner(AbortSignal.timeout(8000), access)
@@ -269,6 +269,8 @@ export function createAdventureClient() {
     active = controller
     readingGeneration = undefined
     const action = command?.action
+    // До первого GET /session владельца знаем только из показанного заказа.
+    const checkout = command?.action === 'start' && 'checkout' in command ? command.checkout : undefined
     // Номер относится только к этому выбору. После GET маршрут показывается сразу.
     const envelopeNumber = command?.action === 'reveal' && previous
       ? previous.offers.findIndex(offer => offer.offerId === command.data.offerId) + 1
@@ -312,8 +314,9 @@ export function createAdventureClient() {
       if (!result || active !== controller) return
       const { response, marker } = result
       if (response.status === 401 || response.status === 403) {
-        if (owner) {
-          void checkSavedSession(owner)
+        const binding = checkout ?? owner
+        if (binding) {
+          void checkSavedSession(binding)
           return revoke()
         }
         publish({ adventure: undefined, generation: undefined, envelopeNumber: undefined, warning: command
@@ -378,7 +381,6 @@ export function createAdventureClient() {
         setOwner()
       } else if (!command || action === 'start') {
         if (!navigator.onLine) throw new Error()
-        const checkout = command?.action === 'start' && !('demo' in command)
         // Вход в другой вкладке меняет cookie аккаунта без смены локальной метки игры.
         // Для финала нет снимка движения, поэтому подтверждаем игру после чтения прав.
         const confirmGame = async () => {
@@ -389,13 +391,12 @@ export function createAdventureClient() {
           if (confirmed.stage !== next.stage || confirmed.revision !== next.revision) throw new AccessLost()
           next = confirmed
         }
-        const access = await readOwner(controller.signal, owner, checkout ? undefined : confirmGame)
+        const access = await readOwner(controller.signal, checkout ?? owner, checkout ? undefined : confirmGame)
         if (active !== controller) return
         if (checkout) {
-          if (!access || access.accountId !== command.accountId ||
-              (access.tripId !== undefined && access.tripId !== command.tripId)) throw new AccessLost()
+          if (!access || (access.tripId !== undefined && access.tripId !== checkout.tripId)) throw new AccessLost()
           // В GET /session может не быть tripId. Берем его из подтвержденного заказа.
-          access.tripId = command.tripId
+          access.tripId = checkout.tripId
         }
         // Обработчик storage должен сравнивать с меткой именно этого чтения.
         if (access && replacedByAnotherTab(marker)) return invalidateSession()
@@ -441,7 +442,8 @@ export function createAdventureClient() {
     } catch (error) {
       if (active !== controller) return
       if (error instanceof AccessLost) {
-        if (owner && (error instanceof AccountLost || error.tripId)) void expireCopy(owner, error.tripId)
+        const binding = checkout ?? owner
+        if (binding && (error instanceof AccountLost || error.tripId)) void expireCopy(binding, error.tripId)
         return revoke()
       }
       publish({ warning: error instanceof WebLocksUnavailable ? error.message : failureMessage(action) })

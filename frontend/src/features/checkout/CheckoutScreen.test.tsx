@@ -580,6 +580,51 @@ it.each([
   expect(request.mock.calls.map(([url]) => url)).toEqual(['/api/v1/adventure/start', '/api/v1/session'])
 })
 
+it.each([
+  ['отзыв сессии', 401, session, true],
+  ['смена привязки', 200, session, true],
+  ['копия нового входа', 401, { ...session, offlineBinding: 'new' }, false],
+  ['копия другого владельца', 401, { ...session, accountId: 'other' }, false],
+  ['временный сбой', 503, session, false],
+] as const)('после старта сверяет копию с владельцем заказа до открытия карты - %s', async (_, status, saved, revoke) => {
+  const { replies, writes } = setup(ready)
+  const start = await screen.findByText('Начать поездку')
+  const expired = vi.fn()
+  window.addEventListener('account-expired', expired)
+  localStorage.setItem(marker, ownerKey(saved) + '1:copy')
+  try {
+    replies['/session'] = status === 200 ? { ...session, offlineBinding: 'new' } : new Response(null, { status })
+    fireEvent.click(start)
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(status === 503 ? 'Не удалось подтвердить действие' : 'Доступ к поездке завершен')
+    expect(screen.queryByText('Поездка идет')).toBeNull()
+    expect(expired).toHaveBeenCalledTimes(revoke ? 1 : 0)
+    expect(writes.map(w => w.body)).toEqual([{ revision: 2 }])
+  } finally {
+    window.removeEventListener('account-expired', expired)
+    localStorage.removeItem(marker)
+  }
+})
+
+it.each([200, 401])('при отказе игровой сессии на старте сверяет доступ к копии через GET /session (%i)', async status => {
+  const { request, replies } = setup(ready, { '/adventure/start': new Response(null, { status: 401 }) })
+  const start = await screen.findByText('Начать поездку')
+  const expired = vi.fn()
+  window.addEventListener('account-expired', expired)
+  localStorage.setItem(marker, ownerKey(session) + '1:copy')
+  try {
+    if (status === 401) replies['/session'] = new Response(null, { status })
+    request.mockClear()
+    fireEvent.click(start)
+    expect(await screen.findByRole('alert')).toHaveTextContent('Доступ к поездке завершен')
+    expect(request.mock.calls.map(([url]) => url)).toEqual(['/api/v1/adventure/start', '/api/v1/session'])
+    expect(expired).toHaveBeenCalledTimes(status === 401 ? 1 : 0)
+  } finally {
+    window.removeEventListener('account-expired', expired)
+    localStorage.removeItem(marker)
+  }
+})
+
 it('после отказа старта читает обновленный заказ и сохраняет revealed', async () => {
   const { writes, replies } = setup(ready, { '/adventure/start': new Response(null, { status: 409 }) })
   fireEvent.click(await screen.findByText('Начать поездку'))

@@ -118,7 +118,7 @@ export function SearchScreen({ aboutOpen = false, onStageChange }: SearchScreenP
           generation && <CheckoutScreen key={[sessionVersion, readVersion, page.revision].join(':')}
             page={page} generation={generation} envelopeNumber={envelopeNumber}
             blocked={blocked} onReload={() => void client.load()}
-            onStart={(accountId, tripId) => void client.send(page, { action: 'start', accountId, tripId })}
+            onStart={checkout => void client.send(page, { action: 'start', checkout })}
             onRestart={() => client.send(page, { action: 'restart' })} />
         )
       )}

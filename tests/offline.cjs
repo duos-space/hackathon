@@ -63,6 +63,10 @@ async function check(width, scenario) {
         res.setHeader('X-Adventure-Generation', 'a'.repeat(43))
         return send(revealed)
       }
+      if (scenario === 'start' && path === '/api/v1/adventure/start' && req.method === 'POST') {
+        checkout.expired = true
+        return send(trip.adventure)
+      }
       if (path === '/api/v1/adventure/itinerary') return send(trip.itinerary)
       if (path === '/api/v1/session') {
         if (checkout.expired) {
@@ -618,7 +622,7 @@ async function check(width, scenario) {
     if (scenario === 'text') return await savedText()
     if (scenario === 'game-only') return await gameOnly()
     if (scenario === 'denied-file' || scenario === 'newer-file') return await deniedFile()
-    checkout = { tripId: trip.tripId, current: scenario === 'owner' ? order : { ...order, documents: [] } }
+    checkout = { tripId: trip.tripId, current: ['owner', 'start'].includes(scenario) ? order : { ...order, documents: [] } }
     await launch(false)
     await button('Сохранить поездку').waitFor()
     pdf = await page.pdf()
@@ -629,6 +633,17 @@ async function check(width, scenario) {
       checkout.tripId = undefined
     }
     await openOrder(page, checkout.tripId && 'order-01')
+    if (scenario === 'start') {
+      const viewer = await viewDocument('Открыть и сохранить')
+      const before = calls.length
+      await button('Начать поездку').click()
+      await page.getByText(/Доступ к поездке завершен/).waitFor()
+      assert.deepEqual(calls.slice(before), ['POST /api/v1/adventure/start', 'GET /api/v1/session'])
+      await viewer.getByText(/Доступ закрыт/).waitFor()
+      await checkNoAccess(viewer)
+      console.log('OK', width, 'px, отзыв копии и документа при старте')
+      return
+    }
     if (scenario === 'owner') await changeOwner()
     else await lateOrder()
     assert.ok(calls.every(path => path.startsWith('GET ')))
@@ -645,7 +660,7 @@ async function check(width, scenario) {
 }
 
 async function main() {
-  const scenarios = ['baseline', 'owner', 'issued', 'revoked', 'text', 'denied-file', 'newer-file', 'game-only', 'map']
+  const scenarios = ['baseline', 'owner', 'issued', 'revoked', 'text', 'denied-file', 'newer-file', 'game-only', 'map', 'start']
   const selected = process.argv.slice(2)
   for (const scenario of selected.length ? selected : scenarios) {
     assert.ok(scenarios.includes(scenario), 'Неизвестный сценарий ' + scenario)

@@ -5,7 +5,7 @@ import {
   agree, changeOrder, CheckoutError, download, pay, readCheckout,
   type CheckoutState, type Selection,
 } from '@/api/checkout'
-import type { Journey } from '@/api/adventure'
+import type { CheckoutTrip, Journey } from '@/api/adventure'
 import type { Errors } from '@/api/search'
 import { RestartDialog } from '@/components/RestartDialog'
 import { RoutePreview } from '@/features/envelopes/RoutePreview'
@@ -21,7 +21,7 @@ type Props = {
   generation: string
   envelopeNumber?: number
   blocked: boolean
-  onStart: (accountId: string, tripId: string) => void
+  onStart: (trip: CheckoutTrip) => void
   onRestart: () => Promise<Errors | undefined>
   onReload: () => void
 }
@@ -194,7 +194,9 @@ export function CheckoutScreen({ page, generation, envelopeNumber, blocked, onSt
   }, [owner])
 
   function onStart() {
-    if (owner && order) startTrip(owner.accountId, order.tripId)
+    if (owner && order) {
+      startTrip({ accountId: owner.accountId, offlineBinding: owner.offlineBinding, tripId: order.tripId })
+    }
   }
 
   async function payment(signal: AbortSignal) {

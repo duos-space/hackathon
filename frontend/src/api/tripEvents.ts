@@ -1,14 +1,9 @@
-import { isText, parseAdventure, type Journey } from './adventure'
+import { isText, parseAdventure, type Journey, type OwnerBinding } from './adventure'
 
 export type Coordinate = { lat: number; lon: number }
 export type Geometry = { points: (Coordinate & { pointId: string })[]; line: Coordinate[]; originName?: string }
 export type Travelling = Extract<Journey, { stage: 'travelling' }>
-export type OwnerAccess = {
-  tripId?: string
-  accountId: string
-  offlineBinding: string
-  expires: number
-}
+export type OwnerAccess = OwnerBinding & { tripId?: string; expires: number }
 export type Tracking = {
   tripId: string
   sequence: number
@@ -81,7 +76,7 @@ async function currentTrip(destination: string, signal: AbortSignal) {
   }
 }
 
-export async function readOwner(signal: AbortSignal, previous?: OwnerAccess, confirmGuest?: () => Promise<void>): Promise<OwnerAccess | undefined> {
+export async function readOwner(signal: AbortSignal, previous?: OwnerBinding, confirmGuest?: () => Promise<void>): Promise<OwnerAccess | undefined> {
   const session = await get('session', signal, previous ? undefined : { confirmGuest })
   if (session === undefined) return
   const { accountId, offlineBinding, expiresAt, idleExpiresAt } = session
