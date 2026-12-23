@@ -189,6 +189,10 @@ func (s Sessions) change(ctx context.Context, key, token [32]byte, revision uint
 			return model.Session{}, model.ErrActionUnavailable
 		}
 	}
+	// Снимок и журнал фиксируются одной командой, включая копию у владельца.
+	if session.State.Stage == "travelling" && next.Position == session.State.Position+1 {
+		next.Steps = append(session.State.Steps, model.Step{Revision: revision + 1, OccurredAt: time.Now().UTC()})
+	}
 	data, err := json.Marshal(next)
 	if err != nil {
 		return model.Session{}, err

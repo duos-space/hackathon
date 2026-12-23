@@ -129,9 +129,11 @@
     {
       "id": "rail-north",
       "destinationCityId": "yaroslavl",
+      "origin": {"lat": 55.7784, "lon": 37.65676},
       "points": [
         {
           "pointId": "p1",
+          "coordinates": {"lat": 56.30197, "lon": 38.13663},
           "name": "Сергиев Посад",
           "x": 0.08,
           "y": 0.85,
@@ -170,6 +172,7 @@
         },
         {
           "pointId": "p2",
+          "coordinates": {"lat": 56.39725, "lon": 38.70297},
           "name": "Александров",
           "x": 0.28,
           "y": 0.55,
@@ -203,6 +206,7 @@
         },
         {
           "pointId": "p3",
+          "coordinates": {"lat": 57.19835, "lon": 39.40726},
           "name": "Ростов Великий",
           "x": 0.52,
           "y": 0.63,
@@ -236,6 +240,7 @@
         },
         {
           "pointId": "p4",
+          "coordinates": {"lat": 57.30691, "lon": 39.53682},
           "name": "Семибратово",
           "x": 0.7,
           "y": 0.34,
@@ -271,6 +276,7 @@
         },
         {
           "pointId": "p5",
+          "coordinates": {"lat": 57.6256, "lon": 39.8353},
           "name": "Ярославль",
           "x": 0.92,
           "y": 0.16,
@@ -312,9 +318,11 @@
     {
       "id": "rail-south",
       "destinationCityId": "tula",
+      "origin": {"lat": 55.75768, "lon": 37.66279},
       "points": [
         {
           "pointId": "t1",
+          "coordinates": {"lat": 55.4318, "lon": 37.56542},
           "name": "Подольск",
           "x": 0.62,
           "y": 0.1,
@@ -348,6 +356,7 @@
         },
         {
           "pointId": "t2",
+          "coordinates": {"lat": 55.14867, "lon": 37.49009},
           "name": "Чехов",
           "x": 0.43,
           "y": 0.31,
@@ -383,6 +392,7 @@
         },
         {
           "pointId": "t3",
+          "coordinates": {"lat": 54.93471, "lon": 37.45184},
           "name": "Серпухов",
           "x": 0.27,
           "y": 0.49,
@@ -421,6 +431,7 @@
         },
         {
           "pointId": "t4",
+          "coordinates": {"lat": 54.73472, "lon": 37.40083},
           "name": "Тарусская",
           "x": 0.39,
           "y": 0.65,
@@ -454,6 +465,7 @@
         },
         {
           "pointId": "t5",
+          "coordinates": {"lat": 54.19986, "lon": 37.57726},
           "name": "Тула",
           "x": 0.72,
           "y": 0.9,
@@ -495,9 +507,11 @@
     {
       "id": "rail-east",
       "destinationCityId": "vladimir",
+      "origin": {"lat": 55.75768, "lon": 37.66279},
       "points": [
         {
           "pointId": "v1",
+          "coordinates": {"lat": 55.75252, "lon": 37.85844},
           "name": "Реутов",
           "x": 0.1,
           "y": 0.61,
@@ -531,6 +545,7 @@
         },
         {
           "pointId": "v2",
+          "coordinates": {"lat": 55.77579, "lon": 38.67396},
           "name": "Павловский Посад",
           "x": 0.32,
           "y": 0.44,
@@ -566,6 +581,7 @@
         },
         {
           "pointId": "v3",
+          "coordinates": {"lat": 55.79531, "lon": 38.97568},
           "name": "Орехово-Зуево",
           "x": 0.46,
           "y": 0.57,
@@ -604,6 +620,7 @@
         },
         {
           "pointId": "v4",
+          "coordinates": {"lat": 55.92466, "lon": 39.46251},
           "name": "Петушки",
           "x": 0.61,
           "y": 0.39,
@@ -643,6 +660,7 @@
         },
         {
           "pointId": "v5",
+          "coordinates": {"lat": 56.12953, "lon": 40.41999},
           "name": "Владимир",
           "x": 0.9,
           "y": 0.29,

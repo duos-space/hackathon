@@ -23,6 +23,10 @@ SELECT
         WHERE schema_name = DATABASE() AND options LIKE '%READ ONLY=1%'),
     EXISTS (SELECT 1 FROM information_schema.tables
         WHERE table_schema = DATABASE() AND table_name = 'adventures' AND engine = 'InnoDB')
+    AND EXISTS (SELECT 1 FROM information_schema.tables
+        WHERE table_schema = DATABASE() AND table_name = 'trip_connections' AND engine = 'InnoDB')
+    AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE()
+        AND table_name='trip_connections' AND column_name='closing' AND is_nullable='NO' AND column_default='0')
     AND (SELECT COUNT(*) = 8 FROM information_schema.tables
         WHERE table_schema = DATABASE() AND engine = 'InnoDB' AND table_name IN (
             'accounts', 'account_sessions', 'account_trips', 'manager_operations', 'manager_audit', 'manager_case_assignments',
