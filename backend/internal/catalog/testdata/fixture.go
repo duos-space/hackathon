@@ -30,7 +30,7 @@ func Fixture(t *testing.T) (Dataset, fstest.MapFS) {
 	}
 	public := fstest.MapFS{}
 	for i, dest := range []string{"yaroslavl", "tula", "vladimir"} {
-		r := model.CatalogRoute{ID: "route-" + dest, DestinationCityID: dest}
+		r := model.CatalogRoute{ID: []string{"rail-north", "rail-south", "rail-east"}[i], DestinationCityID: dest}
 		for j, kind := range []string{"single", "multiple", "order", "single", "multiple"} {
 			id := fmt.Sprintf("%s-%d", dest, j)
 			x, y := float64(j)/4, 1-float64(j)/4
@@ -45,11 +45,11 @@ func Fixture(t *testing.T) (Dataset, fstest.MapFS) {
 			})
 		}
 		d.Routes = append(d.Routes, r)
-		price := []int{3000, 2000, 4000}[i]
+		price := []int{3600, 2400, 4800}[i]
 		d.Offers = append(d.Offers, model.CatalogOffer{
 			ID: "offer-" + dest, RouteID: r.ID, OriginCityID: "moscow", Transport: "train",
 			DateFrom: "2026-12-24", DateTo: "2026-12-26", DurationDays: 3, TravelMinutes: []int{155, 120, 240}[i],
-			MaxAdults: 2, MaxChildren: 1, AdultPriceRub: price, ChildPriceRub: price,
+			MaxAdults: 2, MaxChildren: 1, AdultPriceRub: price, ChildPriceRub: price / 2,
 			Mood: d.Dictionaries.Moods[i].ID, Atmosphere: "Зима", Hints: []string{"Парк"},
 		})
 	}

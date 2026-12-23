@@ -1,8 +1,8 @@
 openapi: 3.0.3
 info:
   title: Туту Приключение - аккаунт, поездки и заказы
-  version: 0.3.0
-  description: Расширение игрового API 0.3.0. Только демонстрационные данные. Правила переходов в mvp.md.
+  version: 0.4.0
+  description: Расширение игрового API 0.4.0. Только демонстрационные данные. Правила переходов в mvp.md.
 servers:
   - url: /
 security: [{ account: [] }]
@@ -847,6 +847,11 @@ components:
     Id: { type: string, minLength: 1 }
     Version: { type: integer, minimum: 1, maximum: 9007199254740991 }
     Money: { type: integer, minimum: 0, maximum: 9007199254740991, description: Целые копейки RUB }
+    OrderAmount:
+      description: Итог заказа в копейках после сборов и скидок.
+      allOf:
+        - { $ref: '#/components/schemas/Money' }
+        - { type: integer, minimum: 1 }
     Time: { type: string, format: date-time }
     Permissions:
       type: array
@@ -1033,7 +1038,7 @@ components:
         hotel: { $ref: '#/components/schemas/Id' }
         checkIn: { type: string, format: date }
         checkOut: { type: string, format: date }
-        totalKopecks: { $ref: '#/components/schemas/Money' }
+        totalKopecks: { $ref: '#/components/schemas/OrderAmount' }
         cancellationTerms: { $ref: '#/components/schemas/Id' }
         earlyDisclosure: { type: boolean }
     Leg:
@@ -1120,7 +1125,7 @@ components:
       required: [quoteVersion, totalKopecks, currency]
       properties:
         quoteVersion: { $ref: '#/components/schemas/Version' }
-        totalKopecks: { $ref: '#/components/schemas/Money' }
+        totalKopecks: { $ref: '#/components/schemas/OrderAmount' }
         currency: { type: string, enum: [RUB] }
     Cancellation:
       type: object
@@ -1144,7 +1149,7 @@ components:
       properties:
         version: { $ref: '#/components/schemas/Version' }
         currency: { type: string, enum: [RUB] }
-        totalKopecks: { $ref: '#/components/schemas/Money' }
+        totalKopecks: { $ref: '#/components/schemas/OrderAmount' }
         lines: { type: array, minItems: 1, uniqueItems: true, items: { $ref: '#/components/schemas/Fare' } }
         adjustments: { type: array, uniqueItems: true, items: { $ref: '#/components/schemas/Adjustment' } }
         validUntil: { $ref: '#/components/schemas/Time' }
@@ -1183,7 +1188,7 @@ components:
       properties:
         paymentId: { $ref: '#/components/schemas/Id' }
         quoteVersion: { $ref: '#/components/schemas/Version' }
-        amountKopecks: { $ref: '#/components/schemas/Money' }
+        amountKopecks: { $ref: '#/components/schemas/OrderAmount' }
         currency: { type: string, enum: [RUB] }
         status: { type: string, enum: [pending, checking, failed, confirmed, refund_pending, partially_refunded, refunded] }
         checkoutUrl: { type: string, format: uri, pattern: '^https://' }
