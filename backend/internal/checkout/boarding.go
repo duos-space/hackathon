@@ -113,7 +113,9 @@ func (s Snapshot) Inspect(checks map[string]Check, stage, status string, now tim
 func (r Inspection) Apply(view map[string]any) {
 	view["readiness"] = r.Readiness
 	view["documents"] = r.Documents
-	view["acceptedVersion"] = view["quote"].(Quote).Version
+	if _, accepted := view["acceptedVersion"]; !accepted {
+		view["acceptedVersion"] = view["quote"].(Quote).Version
+	}
 	for _, item := range view["services"].([]object) {
 		c := r.Services[item["serviceId"].(string)]
 		if c.Status == "" {

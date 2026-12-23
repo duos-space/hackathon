@@ -111,6 +111,37 @@ func (p Profile) lockHolds(o order) error {
 	return nil
 }
 
+// Проверка поставщика выполняется вне транзакции. После сетевого вызова
+// повторно читаем текущую версию и блокируем ее резервы до принятия решения.
+func (c Checkout) payingOrder(ctx context.Context, tx *sql.Tx, id string) (Profile, order, error) {
+	var owner string
+	if err := tx.QueryRowContext(ctx, "SELECT account_id FROM account_trips WHERE order_id=?", id).Scan(&owner); err != nil {
+		return Profile{}, order{}, err
+	}
+	p := Profile{ctx: ctx, tx: tx, owner: owner, games: c.Games}
+	o, err := p.loadOrder(id)
+	if err == nil && o.OrderStatus != "paying" {
+		err = model.ErrQuoteChanged
+	}
+	return p, o, err
+}
+
+func (c Checkout) verifyPayment(ctx context.Context, id string, paid checkout.Approval) (order, error) {
+	tx, err := c.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return order{}, err
+	}
+	p, o, err := c.payingOrder(ctx, tx, id)
+	tx.Rollback()
+	if err != nil {
+		return order{}, err
+	}
+	if !o.Matches(paid) {
+		return o, model.ErrQuoteChanged
+	}
+	return o, o.Verify(ctx, c.Game, c.Supplier, p.owner, o.Session)
+}
+
 // BeforeIssue вызывается только из серверной сверки подтвержденного платежа.
 // Неполный ответ оставляет paying до следующей сверки в пределах срока.
 // Решение и запись задания на выписку или возврат фиксируются вместе.
@@ -118,44 +149,22 @@ func (c Checkout) BeforeIssue(ctx context.Context, id string, paid checkout.Appr
 	if record == nil || !validProfileID(id) {
 		return model.ErrInvalidInput
 	}
-	var owner string
-	if err := c.DB.QueryRowContext(ctx, "SELECT account_id FROM account_trips WHERE order_id=?", id).Scan(&owner); err != nil {
-		return err
-	}
-	load := func(tx *sql.Tx) (order, error) {
-		p := Profile{ctx: ctx, tx: tx, owner: owner, games: c.Games}
-		o, err := p.loadOrder(id)
-		if err != nil {
-			return o, err
-		}
-		if o.OrderStatus != "paying" {
-			return o, model.ErrQuoteChanged
-		}
-		return o, nil
+	o, check := c.verifyPayment(ctx, id, paid)
+	if check != nil && o.OrderID == "" {
+		return check
 	}
 	tx, err := c.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
-	o, err := load(tx)
-	tx.Rollback()
-	if err != nil {
-		return err
-	}
-	check := o.Verify(ctx, c.Game, c.Supplier, owner, o.Session)
-	tx, err = c.DB.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
 	defer tx.Rollback()
-	current, err := load(tx)
+	p, current, err := c.payingOrder(ctx, tx, id)
 	if err != nil {
 		return err
 	}
 	if current.BookingID != o.BookingID || !current.Matches(paid) || !o.Matches(paid) {
 		check = model.ErrQuoteChanged
 	}
-	p := Profile{ctx: ctx, tx: tx, owner: owner, games: c.Games}
 	if err = p.lockHolds(current); err != nil {
 		if !errors.Is(err, model.ErrQuoteChanged) {
 			return err
@@ -171,7 +180,7 @@ func (c Checkout) BeforeIssue(ctx context.Context, id string, paid checkout.Appr
 		return check
 	}
 	if check != nil {
-		if _, err = tx.ExecContext(ctx, "UPDATE checkout_holds SET state='releasing' WHERE booking_id=?", o.BookingID); err != nil {
+		if _, err = tx.ExecContext(ctx, "UPDATE checkout_holds SET state='releasing' WHERE order_id=? AND state='held'", id); err != nil {
 			return err
 		}
 		err = changeStatus(ctx, tx, id, "cancelled", nil, current.Trip.Cancellation)
