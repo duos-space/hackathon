@@ -26,8 +26,12 @@ const reserved = {
   balanceKopecks: 0, documents: [], notifications: [],
   quote: { ...partial.quote, validUntil: until, changes: ['Цена изменилась'] },
   services: partial.services.map(s => ({ ...s, status: 'reserved', caseId: undefined,
+    details: s.details.segments
+      ? { ...s.details, segments: s.details.segments.map(seg => ({ ...seg, status: 'reserved' })) }
+      : s.details,
     verification: 'pending', reservation: { status: 'held', expiresAt: until } })),
 }
+const paying = { ...reserved, status: 'paying', acceptedVersion: reserved.quote.version, payment: operation }
 const draft = { ...reserved, status: 'draft', quote: { ...reserved.quote, version: 1 }, passengers: [], consents: [] }
 const base = '/orders/order-01'
 const button = (name: string) => screen.getByRole('button', { name })
@@ -164,6 +168,102 @@ it('после конфликта оплаты и обрыва сети не и�
   act(() => { window.dispatchEvent(new Event('online')) })
   await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
   expect(writes).toHaveLength(1)
+})
+
+it('после правок и 422 сохраняет пассажиров, но исключает оплату прежней версии', async () => {
+  const { replies, writes } = setup(reserved, {
+    [base + '/refresh']: Response.json({ fields: { consents: 'Уточните полномочия' } }, { status: 422 }),
+  })
+  fireEvent.click(await screen.findByLabelText(/Подтверждаю условия/))
+  select('Взрослый 1', 2)
+  select('Взрослый 2', 1)
+  select('Ребенок 1', 3)
+  click('Обновить все брони')
+  expect(await screen.findByRole('alert')).toHaveTextContent('Уточните полномочия')
+  expect(screen.getByLabelText('Взрослый 1')).toHaveValue('traveller-2')
+  expect(screen.queryByLabelText(/Подтверждаю условия/)).toBeNull()
+  expect(screen.queryByText('Перейти к тестовой оплате')).toBeNull()
+  replies[base + '/refresh'] = { ...reserved, quote: { ...reserved.quote, version: 3 } }
+  click('Обновить все брони')
+  expect(await screen.findByLabelText(/Подтверждаю условия.*№ 3/)).not.toBeChecked()
+  expect(button('Перейти к тестовой оплате')).toBeDisabled()
+  expect(writes.map(w => w.url)).toEqual([base + '/refresh', base + '/refresh'])
+})
+
+it('после первой правки позволяет явно сбросить ввод без повторного подтверждения за пользователя', async () => {
+  const { writes } = setup(reserved)
+  fireEvent.click(await screen.findByLabelText(/Подтверждаю условия/))
+  fireEvent.change(screen.getByLabelText('Взрослый 1'), { target: { value: 'traveller-2' } })
+  expect(screen.queryByLabelText(/Подтверждаю условия/)).toBeNull()
+  click('Сбросить правки')
+  expect(screen.getByLabelText('Взрослый 1')).toHaveValue('')
+  expect(screen.getByLabelText(/Подтверждаю условия/)).not.toBeChecked()
+  expect(writes).toHaveLength(0)
+})
+
+it.each(['ночь', 'участок', 'повтор', 'подмена', 'дата выезда'] as const)(
+  'не разрешает оплату неполного маршрута, случай %s', defect => {
+    const value = order.parse(reserved)
+    const hotel = value.services[3]!.details
+    const ticket = value.services[1]!.details
+    if (!('nights' in hotel && 'segments' in ticket)) throw new Error('Нужны отель и билет')
+    if (defect === 'ночь') hotel.nights.pop()
+    if (defect === 'дата выезда') hotel.nights[1]!.date = itinerary.checkOut
+    if (defect === 'участок') ticket.segments[1]!.status = 'cancelled'
+    if (defect === 'повтор') ticket.segments[1] = { ...ticket.segments[0]! }
+    if (defect === 'подмена') ticket.segments[1]!.number = 'Другой поезд'
+    expect(canPay(value, itinerary, Date.now())).toBe(false)
+  },
+)
+
+it.each(['сумма', 'бронь', 'версия', 'состав'] as const)(
+  'запрещает продолжить pending при расхождении, случай %s', async defect => {
+    const value = order.parse(paying)
+    if (defect === 'сумма') value.quote.lines[0]!.totalKopecks++
+    if (defect === 'бронь') value.services[1]!.reservation.expiresAt = '2000-01-01T00:00:00Z'
+    if (defect === 'версия') value.acceptedVersion = 1
+    if (defect === 'состав') value.consents.pop()
+    const { writes } = setup(value)
+    await screen.findByText('Ожидаем оплату')
+    expect(screen.queryByText('Продолжить тестовую оплату')).toBeNull()
+    expect(writes).toHaveLength(0)
+  },
+)
+
+it('показывает продолжение корректного pending без создания второго платежа', async () => {
+  const { writes } = setup(paying)
+  expect(await screen.findByText('Продолжить тестовую оплату')).toBeEnabled()
+  expect(screen.queryByText('Перейти к тестовой оплате')).toBeNull()
+  expect(writes).toHaveLength(0)
+})
+
+it('после 401 маршрута восстанавливает игру и принимает новую гостевую сессию', async () => {
+  const { request, writes } = setup(ready, { '/adventure/itinerary?revision=2': new Response(null, { status: 401 }) })
+  await screen.findByRole('alert')
+  request.mockResolvedValueOnce(readResponse(form, 'b'.repeat(43)))
+  click('Обновить заказ')
+  expect(await screen.findByLabelText('Бюджет на всех, ₽')).toBeVisible()
+  expect(request.mock.calls.map(([url]) => url)).toEqual([
+    '/api/v1/adventure', '/api/v1/adventure/itinerary?revision=2', '/api/v1/adventure',
+  ])
+  expect(writes).toHaveLength(0)
+})
+
+it('после 401 маршрута использует новое поколение и отличает гостевой 401 аккаунта', async () => {
+  const { request, replies } = setup(undefined, {
+    '/adventure/itinerary?revision=2': new Response(null, { status: 401 }),
+    '/session': new Response(null, { status: 401 }),
+  })
+  await screen.findByRole('alert')
+  const nextGeneration = 'c'.repeat(43)
+  request.mockResolvedValueOnce(readResponse({ ...revealed, revision: 7 }, nextGeneration))
+  replies['/adventure/itinerary?revision=7'] = itinerary
+  click('Обновить заказ')
+  expect(await screen.findByText(/Войдите в аккаунт/)).toBeVisible()
+  const [url, options] = request.mock.calls.at(-2)!
+  expect(url).toBe('/api/v1/adventure/itinerary?revision=7')
+  expect(new Headers(options?.headers).get('X-Adventure-Generation')).toBe(nextGeneration)
+  expect(screen.queryByRole('alert')).toBeNull()
 })
 
 it('привязка с существующим заказом не вызывает повторного согласования даже при двойном нажатии', async () => {

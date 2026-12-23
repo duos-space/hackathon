@@ -25,6 +25,7 @@ export function CheckoutScreen({ selection, blocked, onStart, onRestart, onReloa
   const [state, setState] = useState<CheckoutState>()
   const [busy, setBusy] = useState(false)
   const [stale, setStale] = useState(false)
+  const [editing, setEditing] = useState(false)
   const [message, setMessage] = useState('')
   const [snapshot, setSnapshot] = useState(0)
   const summary = useRef<HTMLDivElement>(null)
@@ -35,6 +36,7 @@ export function CheckoutScreen({ selection, blocked, onStart, onRestart, onReloa
 
   function replace(next: CheckoutState) {
     setState(next)
+    setEditing(false)
     setStale(false)
     setSnapshot(n => n + 1)
   }
@@ -54,9 +56,12 @@ export function CheckoutScreen({ selection, blocked, onStart, onRestart, onReloa
         setMessage(error.message)
       } else if (error instanceof CheckoutError && [401, 403].includes(error.status)) {
         setState(undefined)
+        setEditing(false)
+        setStale(error.status === 401)
         setMessage('Доступ к поездке закрыт. Проверьте вход и обновите данные.')
       } else if (error instanceof CheckoutError && error.status === 409) {
         setState(undefined)
+        setEditing(false)
         setMessage(error.message + ' Проверьте актуальные условия.')
         setStale(true)
       } else {
@@ -72,9 +77,12 @@ export function CheckoutScreen({ selection, blocked, onStart, onRestart, onReloa
   }
 
   function refresh() {
+    if (stale) return onReload()
     void run(signal => readCheckout(selection, signal, state))
   }
-  const restore = useEffectEvent(refresh)
+  const restore = useEffectEvent(() => {
+    if (!editing || stale) refresh()
+  })
 
   useEffect(() => {
     title.current?.focus()
@@ -123,13 +131,14 @@ export function CheckoutScreen({ selection, blocked, onStart, onRestart, onReloa
       active.current = null
       setBusy(false)
       setState(undefined)
+      setEditing(false)
       setMessage('Время входа истекло. Войдите снова и обновите данные.')
     }, Math.max(0, expires - Date.now()))
     return () => window.clearTimeout(timeout)
   }, [owner])
 
   async function payment(signal: AbortSignal) {
-    if (!order || !state || !canPay(order, state.route, Date.now())) throw new Error()
+    if (editing || !order || !state || !canPay(order, state.route, Date.now())) throw new Error()
     const result = await pay(order, signal)
     signal.throwIfAborted()
     const url = paymentUrl(order, result)
@@ -151,8 +160,9 @@ export function CheckoutScreen({ selection, blocked, onStart, onRestart, onReloa
           <p>{selection.destination}</p>
         </div>
         <Button variant="outline" size="sm" disabled={busy || blocked}
-          onClick={stale ? onReload : refresh}>
-          <RefreshCw size={17} aria-hidden />{busy ? 'Проверяем данные…' : 'Обновить заказ'}
+          onClick={refresh}>
+          <RefreshCw size={17} aria-hidden />
+          {busy ? 'Проверяем данные…' : editing ? 'Сбросить правки и обновить заказ' : 'Обновить заказ'}
         </Button>
       </header>
       <p>Демонстрационная поездка. Цены, расписание, оплата и документы тестовые.</p>
@@ -184,8 +194,10 @@ export function CheckoutScreen({ selection, blocked, onStart, onRestart, onReloa
           </div>
           <div ref={summary} tabIndex={-1}>
             {order ? <>
-              <Summary key={snapshot} order={order} route={route} onPay={() => void run(payment)} onStart={onStart} />
+              <Summary key={[snapshot, editing].join(':')} order={order} route={route} onPay={() => void run(payment)} onStart={onStart}
+                onDiscard={editing ? () => { setMessage(''); replace(state) } : undefined} />
               {state.options && <Passengers key={'people' + snapshot} route={route} options={state.options}
+                onEdit={() => setEditing(true)}
                 onRefresh={consents => void run(signal => changeOrder(state, 'refresh', { consents }, signal))} />}
             </> : <section className="order-panel">
               <h2>Оформление в Туту</h2>

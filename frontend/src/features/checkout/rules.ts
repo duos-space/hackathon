@@ -18,29 +18,44 @@ export function deadline({ quote, services }: Order) {
     service.reservation.status === 'held' ? Date.parse(service.reservation.expiresAt ?? '') : NaN))
 }
 
+function legKey({ from, to, number, departure, arrival }: Itinerary['legs'][number]) {
+  return JSON.stringify([from, to, number, Date.parse(departure), Date.parse(arrival)])
+}
+
 function coversGroup({ services, passengers }: Order, route: Itinerary) {
-  const ids = new Set(passengers.map(p => p.passengerId))
-  if (ids.size !== passengers.length) return false
-  const guests = new Set<string>()
-  const segments = new Map<string, number>()
+  // Даты отеля календарные. Считаем ночи без переходов часового пояса браузера.
+  const nights = (Date.parse(route.checkOut) - Date.parse(route.checkIn)) / 86_400_000
+  const legs = route.legs.map(legKey)
+  const coverage = new Map(passengers.map(p => [
+    p.passengerId, { missing: new Set(legs), nights: new Set<string>() },
+  ]))
+  if (coverage.size !== passengers.length || nights <= 0) return false
   for (const { details } of services) {
     if ('segments' in details) {
-      if (!ids.has(details.passengerId)) return false
-      segments.set(details.passengerId, (segments.get(details.passengerId) ?? 0) + details.segments.length)
+      const person = coverage.get(details.passengerId)
+      if (!person) return false
+      for (const segment of details.segments) {
+        if (segment.status !== 'reserved' || !person.missing.delete(legKey(segment))) return false
+      }
     } else {
+      if (details.property !== route.hotel || !details.guestIds.length) return false
       for (const id of details.guestIds) {
-        if (!ids.has(id)) return false
-        guests.add(id)
+        const person = coverage.get(id)
+        if (!person) return false
+        for (const night of details.nights) {
+          if (night.date < route.checkIn || night.date >= route.checkOut) return false
+          person.nights.add(night.date)
+        }
       }
     }
   }
-  return passengers.every(p => guests.has(p.passengerId) && segments.get(p.passengerId) === route.legs.length)
+  return [...coverage.values()].every(person => !person.missing.size && person.nights.size === nights)
 }
 
-export function canPay(order: Order, route: Itinerary, now: number) {
+function validReservation(order: Order, route: Itinerary, now: number) {
   const { passengers, consents, services, quote } = order
   const ids = new Set(services.map(s => s.serviceId))
-  return order.status === 'reserved' && !order.payment && deadline(order) > now &&
+  return deadline(order) > now &&
     passengers.filter(p => p.category === 'adult').length === route.adults &&
     passengers.filter(p => p.category === 'child').length === route.children &&
     coversGroup(order, route) &&
@@ -52,6 +67,17 @@ export function canPay(order: Order, route: Itinerary, now: number) {
     quote.adjustments.reduce((sum, item) => sum + (item.included ? 0n :
       BigInt(item.kind === 'discount' ? -item.amountKopecks : item.amountKopecks)),
     quote.lines.reduce((sum, line) => sum + BigInt(line.baseKopecks), 0n)) === BigInt(quote.totalKopecks)
+}
+
+export function canPay(order: Order, route: Itinerary, now: number) {
+  return order.status === 'reserved' && !order.payment && validReservation(order, route, now)
+}
+
+export function resumePaymentUrl(order: Order, route: Itinerary, now: number) {
+  if (order.status !== 'paying' || order.payment?.status !== 'pending' ||
+      (order.acceptedVersion !== undefined && order.acceptedVersion !== order.quote.version) ||
+      !validReservation(order, route, now)) return
+  return paymentUrl(order, order.payment)
 }
 
 export function paymentUrl(order: Order, payment?: Payment) {

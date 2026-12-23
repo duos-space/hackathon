@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { Itinerary, Order } from '@/api/order'
 import { Button } from '@/components/ui/button'
-import { canPay, canStart, date, deadline, paymentUrl, price } from './rules'
+import { canPay, canStart, date, deadline, price, resumePaymentUrl } from './rules'
 
 const statuses = {
   draft: 'Выберите пассажиров', reserved: 'Проверьте расчет', paying: 'Оплата', issuing: 'Оформляем услуги',
@@ -19,9 +19,9 @@ const reasons = {
   already_started: 'Поездка уже началась',
 }
 
-type Props = { order: Order; route: Itinerary; onPay: () => void; onStart: () => void }
+type Props = { order: Order; route: Itinerary; onPay: () => void; onStart: () => void; onDiscard?: () => void }
 
-export function Summary({ order, route, onPay, onStart }: Props) {
+export function Summary({ order, route, onPay, onStart, onDiscard }: Props) {
   const { quote, payment, readiness } = order
   const [accepted, setAccepted] = useState(false)
   const [now, setNow] = useState(Date.now)
@@ -31,7 +31,11 @@ export function Summary({ order, route, onPay, onStart }: Props) {
     const timer = window.setTimeout(() => setNow(Date.now()), Math.min(until - Date.now(), 2147483647))
     return () => window.clearTimeout(timer)
   }, [until, now])
-  const url = until > now && paymentUrl(order, payment)
+  function resume() {
+    const url = resumePaymentUrl(order, route, Date.now())
+    if (url) window.location.assign(url)
+    else setNow(Date.now())
+  }
   return (
     <section className="order-panel" aria-live="polite">
       <p>Заказ № {order.orderId}</p>
@@ -40,7 +44,10 @@ export function Summary({ order, route, onPay, onStart }: Props) {
         {quote.changes.map((change, i) => <p className="order-note" key={i}>{change}</p>)}
         {route.totalKopecks !== quote.totalKopecks && <p>При выборе {price(route.totalKopecks)}</p>}
         {quote.validUntil && <p>Расчет действует до {date(quote.validUntil)}</p>}
-        {canPay(order, route, now) ? <>
+        {onDiscard ? <>
+          <p className="order-note">Вы изменили данные пассажиров. Для оплаты обновите все брони или сбросьте правки.</p>
+          <Button size="sm" variant="outline" onClick={onDiscard}>Сбросить правки</Button>
+        </> : canPay(order, route, now) ? <>
           <label><input type="checkbox" checked={accepted} onChange={event => setAccepted(event.target.checked)} />
             Подтверждаю условия и сумму {price(quote.totalKopecks)} по расчету № {quote.version}</label>
           <Button disabled={!accepted} onClick={onPay}>Перейти к тестовой оплате</Button>
@@ -49,7 +56,9 @@ export function Summary({ order, route, onPay, onStart }: Props) {
       </>}
       {payment && <>
         <strong>{payments[payment.status]}</strong>
-        {url && <Button onClick={() => { if (until > Date.now()) window.location.assign(url) }}>Продолжить тестовую оплату</Button>}
+        {payment.status === 'pending' && (resumePaymentUrl(order, route, now)
+          ? <Button onClick={resume}>Продолжить тестовую оплату</Button>
+          : <p className="order-note">Не удалось подтвердить условия оплаты. Обновите заказ.</p>)}
         <dl className="order-pairs">
           <dt>Оплачено</dt><dd>{price(order.paidKopecks)}</dd>
           <dt>Возвращено</dt><dd>{price(order.refundedKopecks)}</dd>

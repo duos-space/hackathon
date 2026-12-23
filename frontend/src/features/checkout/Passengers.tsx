@@ -5,12 +5,13 @@ import { Button } from '@/components/ui/button'
 type Props = {
   route: Itinerary
   options: PassengerOptions
+  onEdit: () => void
   onRefresh: (consents: Consent[]) => void
 }
 
 type Choice = { id: string; authority: Consent['authority']; accepted: boolean }
 
-export function Passengers({ route, options, onRefresh }: Props) {
+export function Passengers({ route, options, onEdit, onRefresh }: Props) {
   const { people, profiles, policy } = options
   const [choices, setChoices] = useState<Choice[]>(() =>
     Array.from({ length: Math.min(route.adults + route.children, people.length) }, (_, i) => ({
@@ -18,6 +19,7 @@ export function Passengers({ route, options, onRefresh }: Props) {
     })))
 
   function update(index: number, patch: Partial<Choice>) {
+    onEdit()
     setChoices(choices.map((item, i) => i === index ? { ...item, accepted: false, ...patch } : item))
   }
 
