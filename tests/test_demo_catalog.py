@@ -59,6 +59,17 @@ class DemoCatalogTest(unittest.TestCase):
                     actual.append(dict(envelope, priceRub=price))
             self.assertEqual(actual, expected)
 
+    def test_envelopes_open_their_destinations(self):
+        routes = {route["id"]: route for route in self.data["routes"]}
+        cities = {city["id"]: city["label"] for city in self.data["dictionaries"]["cities"]}
+        expected = ["yaroslavl", "tula", "vladimir"]
+        self.assertEqual(len(self.data["offers"]), len(expected))
+        for offer, city_id in zip(self.data["offers"], expected):
+            with self.subTest(offer=offer["id"]):
+                route = routes[offer["routeId"]]
+                self.assertEqual(route["destinationCityId"], city_id)
+                self.assertEqual(route["points"][-1]["name"], cities[city_id])
+
     def test_points_tasks_and_postcards(self):
         point_ids, paths = set(), set()
         for route in self.data["routes"]:
