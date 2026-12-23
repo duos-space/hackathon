@@ -4,6 +4,7 @@
 # ///
 """Проверка общих данных без запуска Go, React и MySQL."""
 
+from collections import Counter
 from copy import deepcopy
 from datetime import date, datetime
 import json
@@ -332,16 +333,20 @@ def check_consents(order):
 
 def check_notifications(order):
     # В общих данных выписка билетов и открытие документов дают по одному событию на группу.
-    expected = {"payment", "issue", "document", "boarding"}
-    if any(h["status"] == "waiting" for h in order["history"]):
-        expected.add("waiting")
+    # После отмены или успешного повтора услуга уже не в waiting, но событие сохраняется.
+    waited = {s["serviceId"] for s in order["services"] if s["status"] == "waiting" or s["retries"] > 0}
+    recorded = [h.get("serviceId") for h in order["history"] if h["status"] == "waiting"]
+    if Counter(recorded) != Counter(waited):
+        raise ValueError("Неполная или неверная история ожидания услуг")
+    expected = Counter(["payment", "issue", "document", "boarding"])
+    expected["waiting"] = len(waited)
     if any(s.get("caseId") for s in order["services"]):
-        expected.add("support")
+        expected["support"] = 1
     if order["refunds"]:
         expected.update(("cancellation", "refund"))
     events = order["notifications"]
     if (len({e["eventId"] for e in events}) != len(events)
-            or sorted(e["kind"] for e in events) != sorted(expected)):
+            or Counter(e["kind"] for e in events) != expected):
         raise ValueError("Неполная история уведомлений или повтор события")
 
 
@@ -677,6 +682,28 @@ class MVPContract(unittest.TestCase):
         self.assertIn("caseId", pending[0])
         self.assertNotIn("nextRetryAt", pending[0])
         self.assertEqual(sample("cancelled")["refunds"][0]["serviceIds"], [pending[0]["serviceId"]])
+
+    def test_missing_waiting_history(self):
+        for name in ("partial", "cancelled"):
+            order = sample(name)
+            history = [h for h in order["history"] if h["status"] != "waiting"]
+            notifications = [e for e in order["notifications"] if e["kind"] != "waiting"]
+            for events in (notifications, order["notifications"]):
+                with self.subTest(name=name, remaining=len(events)), self.assertRaisesRegex(
+                        ValueError, "история ожидания"):
+                    check_paid_order(dict(order, history=history, notifications=events))
+
+        first_failure = sample("partial")
+        waiting = next(s for s in first_failure["services"] if s["status"] == "waiting")
+        waiting["retries"] = 0
+        del waiting["caseId"]
+        waiting["nextRetryAt"] = "2026-12-23T10:13:01+03:00"
+        first_failure["notifications"] = [e for e in first_failure["notifications"] if e["kind"] != "support"]
+        check_notifications(first_failure)
+        change = next(h for h in first_failure["history"] if h["status"] == "waiting")
+        change["serviceId"] = "s1"
+        with self.assertRaisesRegex(ValueError, "история ожидания"):
+            check_notifications(first_failure)
 
     def test_missing_notifications(self):
         for name in ("ready", "partial", "cancelled"):
