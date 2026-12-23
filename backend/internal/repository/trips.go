@@ -124,16 +124,18 @@ func (p Profile) SelectTrip(key string, guest [32]byte, in SelectionRequest, gam
 	if in.ExpectedAccountID != p.owner || in.Generation == "" {
 		return nil, model.ErrRevisionConflict
 	}
-	var owner, binding string
-	err = p.tx.QueryRowContext(p.ctx, "SELECT account_id,COALESCE(game_binding,'') FROM account_trips WHERE session_hash=? FOR UPDATE", guest[:]).Scan(&owner, &binding)
+	var owner, activeID string
+	err = p.tx.QueryRowContext(p.ctx, "SELECT account_id,id FROM account_trips WHERE session_hash=? FOR UPDATE", guest[:]).Scan(&owner, &activeID)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
 	if owner != "" && owner != p.owner {
 		return nil, model.ErrForbidden
 	}
-	if owner != "" && binding != p.binding {
-		return nil, model.ErrSessionRequired
+	if owner != "" {
+		if err = requireTripSession(p.ctx, p.tx, p.token, p.owner, activeID); err != nil {
+			return nil, err
+		}
 	}
 	return p.Once(key, in, func() (any, error) {
 		if current.Revision != in.Revision {
@@ -141,11 +143,15 @@ func (p Profile) SelectTrip(key string, guest [32]byte, in SelectionRequest, gam
 		}
 		id := in.TripID
 		if id == "" {
-			id, err = p.games.Bind(p.ctx, p.tx, guest, in.Revision, p.owner, p.binding, [32]byte{})
+			id, err = p.games.Bind(p.ctx, p.tx, guest, in.Revision, p.owner, p.token)
 		} else {
 			err = p.resume(guest, current.Revision, id)
 		}
 		if err != nil {
+			return nil, err
+		}
+		// Перенос игры и разрешение команд в текущем входе атомарны.
+		if _, err = p.tx.ExecContext(p.ctx, "UPDATE account_sessions SET trip_id=? WHERE token_hash=? AND account_id=?", id, p.token[:], p.owner); err != nil {
 			return nil, err
 		}
 		return p.TripView(id, game)
@@ -191,7 +197,7 @@ func (p Profile) resume(guest [32]byte, revision uint64, id string) error {
  WHERE t.id=? AND t.account_id=? AND a.session_hash<>?`, id, p.owner, guest[:]); err != nil {
 		return err
 	}
-	if _, err = p.tx.ExecContext(p.ctx, `UPDATE account_trips SET session_hash=NULL,game_binding=NULL
+	if _, err = p.tx.ExecContext(p.ctx, `UPDATE account_trips SET session_hash=NULL
  WHERE session_hash=? AND account_id=?`, guest[:], p.owner); err != nil {
 		return err
 	}
@@ -200,6 +206,6 @@ func (p Profile) resume(guest [32]byte, revision uint64, id string) error {
  WHERE a.session_hash=?`, id, p.owner, next, guest[:]); err != nil {
 		return err
 	}
-	_, err = p.tx.ExecContext(p.ctx, "UPDATE account_trips SET session_hash=?,game_binding=?,revision=? WHERE id=? AND account_id=?", guest[:], p.binding, next, id, p.owner)
+	_, err = p.tx.ExecContext(p.ctx, "UPDATE account_trips SET session_hash=?,revision=? WHERE id=? AND account_id=?", guest[:], next, id, p.owner)
 	return err
 }

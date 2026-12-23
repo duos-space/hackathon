@@ -11,7 +11,7 @@ import (
 
 // Bind и Change сериализуются на одной строке adventures. Уникальный ключ
 // дополнительно запрещает создание двух поездок из одного выбора.
-func (s Sessions) Bind(ctx context.Context, tx *sql.Tx, key [32]byte, revision uint64, accountID, binding string, previous [32]byte) (string, error) {
+func (s Sessions) Bind(ctx context.Context, tx *sql.Tx, key [32]byte, revision uint64, accountID string, previous [32]byte) (string, error) {
 	game, err := s.scan(tx.QueryRowContext(ctx, selectSession+" FOR UPDATE", key[:]))
 	if errors.Is(err, model.ErrSessionRequired) {
 		return "", model.ErrRevisionConflict
@@ -22,60 +22,50 @@ func (s Sessions) Bind(ctx context.Context, tx *sql.Tx, key [32]byte, revision u
 	if game.Revision != revision || game.State.Stage != "revealed" {
 		return "", model.ErrRevisionConflict
 	}
-	var id, owner, active string
-	err = tx.QueryRowContext(ctx, "SELECT id,account_id,COALESCE(game_binding,'') FROM account_trips WHERE session_hash=? FOR UPDATE", key[:]).Scan(&id, &owner, &active)
+	var id, owner string
+	err = tx.QueryRowContext(ctx, "SELECT id,account_id FROM account_trips WHERE session_hash=? FOR UPDATE", key[:]).Scan(&id, &owner)
 	if err == nil {
 		if owner != accountID {
 			return "", model.ErrForbidden
 		}
-		if active == binding {
-			return id, nil
-		}
-		// Повторный вход с выбором переносит только действующую привязку.
-		var valid bool
-		err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM account_sessions
- WHERE token_hash=? AND account_id=? AND offline_binding=?
- AND expires_at>UTC_TIMESTAMP(6) AND idle_expires_at>UTC_TIMESTAMP(6))`, previous[:], accountID, active).Scan(&valid)
-		if err != nil {
+		// Повтор с ротацией токена допустим только для еще активной привязки.
+		if err := requireTripSession(ctx, tx, previous, owner, id); err != nil {
+			if errors.Is(err, model.ErrSessionRequired) {
+				return "", model.ErrRevisionConflict
+			}
 			return "", err
 		}
-		if !valid {
-			return "", model.ErrRevisionConflict
-		}
-		_, err = tx.ExecContext(ctx, "UPDATE account_trips SET game_binding=? WHERE id=?", binding, id)
-		return id, err
+		return id, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return "", err
 	}
 	id = newID()
-	_, err = tx.ExecContext(ctx, `INSERT INTO account_trips(id,account_id,game_binding,session_hash,revision,schema_version,catalog_version,state)
- SELECT ?,?,?,session_hash,revision,schema_version,catalog_version,state FROM adventures WHERE session_hash=?`, id, accountID, binding, key[:])
+	_, err = tx.ExecContext(ctx, `INSERT INTO account_trips(id,account_id,session_hash,revision,schema_version,catalog_version,state)
+ SELECT ?,?,session_hash,revision,schema_version,catalog_version,state FROM adventures WHERE session_hash=?`, id, accountID, key[:])
 	return id, err
 }
 
 // Вызывается после блокировки игры. Выход конкурирует с командой за строку токена.
 func lockedTrip(ctx context.Context, tx *sql.Tx, key, token [32]byte) (string, error) {
-	var id, owner, binding string
-	err := tx.QueryRowContext(ctx, "SELECT id,account_id,COALESCE(game_binding,'') FROM account_trips WHERE session_hash=? FOR UPDATE", key[:]).Scan(&id, &owner, &binding)
+	var id, owner string
+	err := tx.QueryRowContext(ctx, "SELECT id,account_id FROM account_trips WHERE session_hash=? FOR UPDATE", key[:]).Scan(&id, &owner)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
 	if err != nil {
 		return "", err
 	}
-	var expires, idle time.Time
-	err = tx.QueryRowContext(ctx, `SELECT expires_at,idle_expires_at FROM account_sessions
- WHERE token_hash=? AND account_id=? AND offline_binding=? FOR SHARE`, token[:], owner, binding).Scan(&expires, &idle)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", model.ErrSessionRequired
+	return id, requireTripSession(ctx, tx, token, owner, id)
+}
+
+// Новая сессия того же владельца не наследует выбор из старой вкладки.
+func requireTripSession(ctx context.Context, tx *sql.Tx, token [32]byte, owner, id string) error {
+	var session model.AccountSession
+	err := tx.QueryRowContext(ctx, `SELECT expires_at,idle_expires_at FROM account_sessions
+		WHERE token_hash=? AND account_id=? AND trip_id=? FOR UPDATE`, token[:], owner, id).Scan(&session.ExpiresAt, &session.IdleExpiresAt)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && !session.Active(time.Now()) {
+		return model.ErrSessionRequired
 	}
-	if err != nil {
-		return "", err
-	}
-	now := time.Now()
-	if !now.Before(expires) || !now.Before(idle) {
-		return "", model.ErrSessionRequired
-	}
-	return id, nil
+	return err
 }
