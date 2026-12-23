@@ -37,6 +37,8 @@ services:
       DB_USER: ${DB_USER:-hackathon}
       DB_PASSWORD: ${DB_PASSWORD:?Run sh scripts/init-env.sh}
       DB_TLS: ${DB_TLS:-false}
+      TWILIO_TEST_ACCOUNT_SID: ${TWILIO_TEST_ACCOUNT_SID:-}
+      TWILIO_TEST_AUTH_TOKEN: ${TWILIO_TEST_AUTH_TOKEN:-}
     ports:
       - "127.0.0.1:${PORT:-8080}:${PORT:-8080}"
 
