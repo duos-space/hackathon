@@ -124,7 +124,7 @@ it.each([403, 503])('при возврате из кеша и ответе %i н
   cachedPage('pageshow')
   await screen.findByRole('alert')
   expect(screen.queryByText('Заказ № order-01')).toBeNull()
-  expect(screen.queryByText('Скачать оригинал PDF')).toBeNull()
+  expect(screen.queryByText('Скачать оригинал')).toBeNull()
   expect(writes).toHaveLength(0)
 })
 
@@ -228,7 +228,7 @@ it('сохраняет билеты при ожидании отеля, подт
   const { writes, replies } = setup(partial)
   await screen.findByText('Обращение № case-01')
   expect(button('Начать поездку')).toBeDisabled()
-  expect(screen.getAllByText('Скачать оригинал PDF')).toHaveLength(3)
+  expect(screen.getAllByText('Скачать оригинал')).toHaveLength(3)
   fireEvent.click(screen.getByLabelText(/Отменить услугу «Демо-отель/))
   expect(button('Отменить без штрафа')).toBeDisabled()
   fireEvent.click(screen.getByLabelText(/Подтверждаю отмену/))
@@ -247,12 +247,65 @@ it('сохраняет билеты при ожидании отеля, подт
   expect(button('Дальше')).toBeEnabled()
 })
 
+it.each([
+  ['text/plain; charset=utf-8', 'document.txt', 'ДЕМО\nКвитанция <билет>'],
+  ['application/pdf', 'document.pdf', '%PDF-1.7'],
+])('скачивает %s без изменения содержимого и раскрытия маршрута в имени', async (type, filename, content) => {
+  const createObjectURL = vi.fn<(file: Blob) => string>(() => 'blob:original')
+  vi.stubGlobal('URL', class extends URL {
+    static createObjectURL = createObjectURL
+    static revokeObjectURL = vi.fn()
+  })
+  const link = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+  try {
+    const url = base + '/documents/d1/versions/1'
+    const { request } = setup(ready, {
+      [url]: new Response(content, { headers: { 'Content-Type': type, 'Content-Disposition': 'attachment; filename=city.pdf' } }),
+    })
+    fireEvent.click(await screen.findByText('Квитанция · Пассажир 1'))
+    expect(screen.getAllByText(/Оригинал может раскрыть направление/)[0]).toBeVisible()
+    expect(request.mock.calls.some(([path]) => String(path).includes('/documents/'))).toBe(false)
+    fireEvent.click(screen.getAllByText('Скачать оригинал')[0]!)
+    await waitFor(() => expect(link).toHaveBeenCalledTimes(1))
+    expect(request.mock.calls.at(-1)?.[0]).toBe('/api/v1' + url)
+    expect(link.mock.contexts[0]).toMatchObject({ download: filename, href: 'blob:original' })
+    const file = createObjectURL.mock.calls[0]![0]
+    expect([...new Uint8Array(await file.arrayBuffer())]).toEqual([...new TextEncoder().encode(content)])
+  } finally {
+    link.mockRestore()
+  }
+})
+
+it.each([
+  ['text/html', '<b>ДЕМО</b>'], ['image/svg+xml', '<svg/>'], ['text/plain; charset=utf-16', 'ДЕМО'],
+  ['text/plain', ''], ['application/pdf', ''],
+])('отклоняет недопустимый или пустой файл %s', async (type, content) => {
+  const createObjectURL = vi.fn()
+  vi.stubGlobal('URL', class extends URL { static createObjectURL = createObjectURL })
+  setup(ready, { [base + '/documents/d1/versions/1']: new Response(content, { headers: { 'Content-Type': type } }) })
+  fireEvent.click(await screen.findByText('Квитанция · Пассажир 1'))
+  fireEvent.click(screen.getAllByText('Скачать оригинал')[0]!)
+  expect(await screen.findByRole('alert')).toBeVisible()
+  expect(createObjectURL).not.toHaveBeenCalled()
+})
+
+it('после использования отеля скрывает ожидание ваучера и сохраняет допуск к поездке', async () => {
+  const value = order.parse(ready)
+  const hotel = value.services.find(s => 'property' in s.details)!
+  hotel.status = 'used'
+  hotel.verification = 'pending'
+  setup(value)
+  await screen.findByText('Использовано')
+  expect(screen.queryByText(/Ваучер откроется|Ваучер ·|Проверяем$/)).toBeNull()
+  expect(button('Начать поездку')).toBeEnabled()
+})
+
 it('отозванный оригинал закрывает заказ, перезапуск игры не отменяет его', async () => {
   const { writes, replies } = setup(ready, {
     [base + '/documents/d1/versions/1']: new Response(null, { status: 403 }),
   })
   await screen.findByText('Заказ № order-01')
-  const file = screen.getAllByText('Скачать оригинал PDF')[0]!
+  const file = screen.getAllByText('Скачать оригинал')[0]!
   expect(file).not.toBeVisible()
   fireEvent.click(screen.getByText('Квитанция · Пассажир 1'))
   expect(file).toBeVisible()
@@ -417,7 +470,7 @@ it('при полной отмене отправляет все услуги о
   click('Отменить без штрафа')
   expect(await screen.findByText('Возврат в обработке')).toBeVisible()
   expect(button('Начать поездку')).toBeDisabled()
-  expect(screen.queryByText('Скачать оригинал PDF')).toBeNull()
+  expect(screen.queryByText('Скачать оригинал')).toBeNull()
   expect(writes).toHaveLength(1)
   expect(writes[0]?.body).toEqual({ quoteVersion: 2, serviceIds: ['s1', 's2', 's3', 's4'] })
 })

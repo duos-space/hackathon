@@ -1,5 +1,6 @@
 import { CircleCheck, CloudOff, LoaderCircle, RefreshCw, RotateCcw, WifiOff } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { cn } from '@/components/ui/utils'
 
 const messages = {
   loading: {
@@ -60,7 +61,10 @@ export function ConnectionStatus({ state, onRetry }: ConnectionStatusProps) {
       <Button
         variant={state.status === 'ready' ? 'outline' : 'default'}
         size={state.status === 'ready' ? 'sm' : 'default'}
-        className="mt-[min(3.5svh,1.75rem)] px-5 text-base shadow-lg shadow-blue-950/25 sm:px-8 sm:text-lg"
+        className={cn(
+          'mt-[min(3.5svh,1.75rem)] px-5 text-base shadow-lg shadow-blue-950/25 sm:px-8 sm:text-lg',
+          state.status === 'ready' && 'bg-[#142451]/75 hover:bg-[#233c77]',
+        )}
         aria-disabled={pending}
         onClick={pending ? undefined : onRetry}
       >

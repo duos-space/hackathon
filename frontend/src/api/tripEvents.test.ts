@@ -141,6 +141,64 @@ it('не раскрывает личную карту как гостевую п
   expect(Socket.all).toHaveLength(0)
 })
 
+it.each(['storage', 'command'])('после смены сессии закрывает карту и не отправляет шаг из старой поездки (%s)', async trigger => {
+  const { client, state, calls } = setup()
+  await client.load()
+  const previous = state().adventure!
+  const other = createAdventureClient()
+  vi.mocked(fetch).mockResolvedValueOnce(newSessionResponse())
+  await other.load()
+  if (trigger === 'storage') {
+    window.dispatchEvent(new StorageEvent('storage'))
+    expect(state().adventure).toBeUndefined()
+  }
+  await client.send(previous, { action: 'advance' })
+  expect(calls()).toEqual([...reads, '/api/v1/adventure'])
+  expect(Socket.all[0]!.close).toHaveBeenCalledOnce()
+  expect(state().adventure).toBeUndefined()
+  expect(state().tracking).toBeUndefined()
+  expect(state().generation).toBeUndefined()
+  other.dispose()
+  client.dispose()
+})
+
+it('после завершения поездки реагирует на смену сессии, но не на постороннюю запись', async () => {
+  const { client, state } = setup(5)
+  await client.load()
+  await client.send(state().adventure!, { action: 'finish' })
+  window.dispatchEvent(new StorageEvent('storage', { key: 'other' }))
+  expect(state().adventure?.stage).toBe('finished')
+  const other = createAdventureClient()
+  vi.mocked(fetch).mockResolvedValueOnce(newSessionResponse())
+  await other.load()
+  window.dispatchEvent(new StorageEvent('storage'))
+  expect(state().adventure).toBeUndefined()
+  expect(Socket.all).toHaveLength(1)
+  other.dispose()
+  client.dispose()
+})
+
+it('если другая вкладка сменила сессию во время чтения позиции, не открывает старую подписку', async () => {
+  const { client, state } = setup()
+  const fetcher = vi.mocked(fetch)
+  const original = fetcher.getMockImplementation()!
+  fetcher.mockImplementation(async (url, options) => {
+    const reply = await original(url, options)
+    if (String(url).endsWith('/position')) {
+      fetcher.mockResolvedValueOnce(newSessionResponse())
+      const other = createAdventureClient()
+      await other.load()
+      other.dispose()
+    }
+    return reply
+  })
+  await client.load()
+  expect(state().adventure).toBeUndefined()
+  expect(state().tracking).toBeUndefined()
+  expect(Socket.all).toHaveLength(0)
+  client.dispose()
+})
+
 it.each(['binding', 'account', '401', '403', '404', 'expiry'])('закрывает прежнюю поездку после потери доступа (%s)', async reason => {
   const { client, state, server } = setup()
   await client.load()

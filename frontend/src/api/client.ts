@@ -1,5 +1,5 @@
 import { canSend, isText, parseAdventure, resultStage, type Adventure, type Command } from './adventure'
-import { readAdventure, WebLocksUnavailable } from './session'
+import { readAdventure, sessionMarker, WebLocksUnavailable, withSessionLock } from './session'
 import type { Errors } from './search'
 import { AccessLost, openEvents, positionEvent, readOwner, readTracking, type OwnerAccess, type Tracking } from './tripEvents'
 
@@ -93,6 +93,12 @@ export function createAdventureClient() {
   let retry: number | undefined
   let retryDelay = 0
   const listeners = new Set<() => void>()
+  let localMarker: string | null = null
+
+  function replacedByAnotherTab(expected = localMarker) {
+    const current = sessionMarker()
+    return current !== null && current !== expected
+  }
 
   function publish(change: Partial<Snapshot>) {
     state = { ...state, ...change }
@@ -107,10 +113,19 @@ export function createAdventureClient() {
     stream = undefined
   }
 
+  function checkOwnerSession() {
+    if (owner && replacedByAnotherTab()) revoke()
+  }
+
   function setOwner(access?: OwnerAccess) {
     window.clearTimeout(expiry)
     owner = access
-    if (owner) expiry = window.setTimeout(revoke, owner.expires - Date.now())
+    if (owner) {
+      window.addEventListener('storage', checkOwnerSession)
+      expiry = window.setTimeout(revoke, owner.expires - Date.now())
+    } else {
+      window.removeEventListener('storage', checkOwnerSession)
+    }
   }
 
   function revoke(): undefined {
@@ -182,10 +197,20 @@ export function createAdventureClient() {
         const data = 'data' in command ? command.data : {}
         options.body = JSON.stringify({ ...data, revision: previous?.revision })
       }
-      const response = action
-        ? await fetch(endpoint + '/' + action, options)
+      const result = action
+        ? await withSessionLock(controller.signal, async () => {
+            if (active !== controller || state.adventure !== previous || state.warning) return
+            if (replacedByAnotherTab()) {
+              if (owner || action === 'start') return revoke()
+              publish({ warning: 'В другой вкладке началась новая сессия. Обновите данные.' })
+              return
+            }
+            const response = await fetch(endpoint + '/' + action, options)
+            return { response, marker: localMarker }
+          })
         : await readAdventure(controller.signal)
-      if (active !== controller) return
+      if (!result || active !== controller) return
+      const { response, marker } = result
       if (response.status === 401 || response.status === 403) {
         if (owner) return revoke()
         publish({ adventure: undefined, generation: undefined, envelopeNumber: undefined, warning: command
@@ -246,7 +271,7 @@ export function createAdventureClient() {
         const access = await readOwner(controller.signal, owner, command ? undefined : async () => {
           // Между чтением игры и 401 у владельца могла истечь сессия.
           // В этом случае Go при повторном GET создает новую гостевую игру.
-          const check = await readAdventure(controller.signal)
+          const { response: check } = await readAdventure(controller.signal)
           if (check.status !== 200 || check.headers.get(generationHeader) !== nextGeneration ||
               check.headers.get('X-Adventure-Session-Created') === 'true') throw new AccessLost()
           const guest = parseAdventure(await check.json())
@@ -278,6 +303,9 @@ export function createAdventureClient() {
       }
       const restarted = !command && !replaced && previous?.stage === 'travelling' &&
         next.stage === 'travelling' && !continuesTrip(previous, next)
+      // Пока читали права и позицию, другая вкладка могла создать новую сессию.
+      if (owner && replacedByAnotherTab(marker)) return revoke()
+      localMarker = marker
       publish({
         adventure: next, generation: nextGeneration, tracking, positionTime, warning: '',
         readVersion: state.readVersion + (command ? 0 : 1),

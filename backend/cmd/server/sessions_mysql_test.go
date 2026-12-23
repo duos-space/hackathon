@@ -19,6 +19,28 @@ import (
 	"github.com/duos-space/hackathon/backend/internal/repository"
 )
 
+// При замене гостевой сессии вместе с новым токеном приходят удаления старых cookie.
+func replacementCookie(t *testing.T, w *httptest.ResponseRecorder) *http.Cookie {
+	t.Helper()
+	var active *http.Cookie
+	for _, c := range w.Result().Cookies() {
+		if c.Name != "adventure_session" {
+			t.Fatal("при замене игровой сессии затронута посторонняя cookie")
+		}
+		if c.Path != "/api/v1" && c.MaxAge < 0 {
+			continue
+		}
+		if active != nil || c.Path != "/api/v1" || c.MaxAge < 0 || c.Value == "" {
+			t.Fatal("ожидалась одна действующая игровая cookie на /api/v1")
+		}
+		active = c
+	}
+	if active == nil {
+		t.Fatal("нет новой игровой cookie")
+	}
+	return active
+}
+
 func bundledCatalog(t *testing.T) *catalog.Catalog {
 	t.Helper()
 	t.Chdir("../..") // Сервер запускается из backend.

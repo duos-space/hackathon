@@ -141,3 +141,16 @@ it('после 409 заменяет черновик выдачей другой
   await user.click(screen.getByRole('button', { name: 'Найти направления' }))
   expect(request.mock.calls[3]?.[1]?.headers).toMatchObject({ 'X-Adventure-Generation': other })
 })
+
+it('при поврежденной метке сохраняет черновик и проверяет ревизию следующего ответа', async () => {
+  const { user, request } = await editOffers(503, readResponse(form, 'bad'), '7100')
+  expect(await screen.findByRole('alert')).toHaveTextContent('Не удалось загрузить поездку')
+  request.mockResolvedValueOnce(readResponse(form))
+  await user.click(screen.getByRole('button', { name: 'Обновить данные' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('устаревший ответ')
+  expect(screen.getByRole('button', { name: 'Найти направления' })).toBeDisabled()
+  request.mockResolvedValueOnce(readResponse(empty))
+  await user.click(screen.getByRole('button', { name: 'Обновить данные' }))
+  expect(screen.getByLabelText('Бюджет на всех, ₽')).toHaveValue('7100')
+  expect(screen.getByRole('button', { name: 'Найти направления' })).toBeEnabled()
+})

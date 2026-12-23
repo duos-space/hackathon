@@ -211,6 +211,13 @@ func TestMySQL(t *testing.T) {
 			if b.Services[0].Segments[0].BoardingAt == nil {
 				t.Fatal("нет посадки")
 			}
+			exchange := Command{Action: "exchange", BookingID: key, ServiceID: "ticket-a1"}
+			c.send(prefix+"exchange", "lost", &exchange, 0)
+			b = c.send(prefix+"exchange", "", &exchange, 200)
+			if b.Services[0].Documents[0].Version != 2 || b.Services[0].Segments[0].BoardingAt != nil ||
+				!reflect.DeepEqual(b, c.send(prefix+"issue", "", nil, 200)) {
+				t.Fatal("повтор после обрыва ответа изменил версию или сохранил прежнюю посадку")
+			}
 			for _, svc := range b.Services {
 				cancel := Command{Action: "cancel", BookingID: key, ServiceID: svc.ID}
 				c.send(prefix+"cancel-"+svc.ID, "", &cancel, 200)
