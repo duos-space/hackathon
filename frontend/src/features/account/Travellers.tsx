@@ -26,9 +26,10 @@ async function loadPage(cursor?: string, signal?: AbortSignal) {
   return page
 }
 
-export function Travellers({ selected, onSelect }: {
+export function Travellers({ selected, onSelect, disabled }: {
   selected: string[]
   onSelect: (ids: string[]) => void
+  disabled: boolean
 }) {
   const [page, setPage] = useState<Page>({ items: [] })
   const [profiles, setProfiles] = useState<Profile[]>([])
@@ -49,7 +50,7 @@ export function Travellers({ selected, onSelect }: {
   }, [refresh])
 
   async function run(work: () => Promise<void>) {
-    if (busy) return
+    if (disabled || busy) return
     setBusy(true)
     try {
       await work()
@@ -97,7 +98,7 @@ export function Travellers({ selected, onSelect }: {
 
   if (error) return <div className="account-stack">
     <p role="alert">{error}</p>
-    <button className="account-secondary" onClick={() => {
+    <button className="account-secondary" disabled={disabled} onClick={() => {
       setBusy(true)
       setError('')
       onSelect([])
@@ -105,7 +106,7 @@ export function Travellers({ selected, onSelect }: {
     }}>Обновить список</button>
   </div>
 
-  return <fieldset disabled={busy} className="account-stack min-w-0">
+  return <fieldset disabled={disabled || busy} className="account-stack min-w-0">
     <p>Выбирайте только вымышленные профили. Изменения не затронут выписанные билеты.</p>
     {busy && <p role="status">Загружаем данные…</p>}
     {action ? <form className="account-stack" onSubmit={event => {

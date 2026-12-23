@@ -10,6 +10,7 @@ type Props = {
   period: 'current' | 'past'
   navigate: (path: string) => void
   onResume: (tripId: string) => void
+  recovery?: { warning: string; reload: () => void }
 }
 
 const stages = { revealed: 'Маршрут открыт', travelling: 'В пути', finished: 'Поездка завершена' }
@@ -30,7 +31,7 @@ type Trip = {
   }
 }
 
-export function Trips({ tripId, period, navigate, onResume }: Props) {
+export function Trips({ tripId, period, navigate, onResume, recovery }: Props) {
   const [page, setPage] = useState<Page>({ items: [] })
   const [cursor, setCursor] = useState('')
   const [trip, setTrip] = useState<Trip>()
@@ -74,8 +75,10 @@ export function Trips({ tripId, period, navigate, onResume }: Props) {
     return () => controller.abort()
   }, [tripId, period, cursor, loading])
 
-  const resume = trip && !past && trip.adventure.stage !== 'finished' &&
-    <button className="account-primary" onClick={() => onResume(trip.tripId)}>Продолжить поездку</button>
+  const resume = trip && !past && trip.adventure.stage !== 'finished' && (recovery ? <>
+    <p role="alert">{recovery.warning}</p>
+    <button className="account-primary" onClick={recovery.reload}>Обновить данные игры</button>
+  </> : <button className="account-primary" onClick={() => onResume(trip.tripId)}>Продолжить поездку</button>)
 
   return (
     <div className="account-stack">

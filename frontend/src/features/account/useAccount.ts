@@ -1,8 +1,12 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { createAdventureClient } from '@/api/client'
 import { AccountError, accountRequest, clearRequests, deadline, GameSessionRequired, readSession, segment, type Session } from './client'
 
 export type Game = ReturnType<typeof createAdventureClient>
+
+function sameSession(current: Session | undefined, expected: Session) {
+  return current?.accountId === expected.accountId && current.offlineBinding === expected.offlineBinding
+}
 
 function route() {
   const path = location.hash.slice(1)
@@ -12,6 +16,7 @@ function route() {
 export function useAccount(game: Game, search: boolean) {
   const [path, setPath] = useState(route)
   const [session, setSession] = useState<Session>()
+  const gameWarning = useSyncExternalStore(game.subscribe, () => game.getSnapshot().warning)
   const [checking, setChecking] = useState(true)
   const [sending, setSending] = useState(false)
   const busy = checking || sending
@@ -21,6 +26,17 @@ export function useAccount(game: Game, search: boolean) {
   const owner = useRef<Session | undefined>(undefined)
   const operation = useRef(0)
   const verification = useRef<Promise<void> | undefined>(undefined)
+
+  const acceptSession = useCallback((next: Session, atRequest?: Session) => {
+    const current = owner.current
+    // Ответ на фоновое чтение может прийти после подтвержденного продления той же сессии.
+    if (atRequest && current && current !== atRequest && sameSession(current, next) &&
+        Date.parse(current.idleExpiresAt) > Date.parse(next.idleExpiresAt)) {
+      next = { ...next, idleExpiresAt: current.idleExpiresAt }
+    }
+    owner.current = next
+    setSession(next)
+  }, [])
 
   const navigate = useCallback((next: string) => {
     const url = location.pathname + location.search + (next ? '#' + next : '')
@@ -52,17 +68,17 @@ export function useAccount(game: Game, search: boolean) {
     // Фоновое чтение не отменяет команду. Смену владельца обрабатывает forget.
     if (verification.current) return verification.current
     const id = operation.current
+    const atRequest = owner.current
     setChecking(true)
     if (!owner.current) setError('')
     const check = readSession().then(next => {
       if (id !== operation.current) return
       const previous = owner.current
-      if (previous && (previous.accountId !== next.accountId || previous.offlineBinding !== next.offlineBinding)) {
+      if (previous && !sameSession(previous, next)) {
         forget()
         if (search) void game.load()
       }
-      owner.current = next
-      setSession(next)
+      acceptSession(next, atRequest)
     }).catch(e => {
       if (id !== operation.current) return
       if (owner.current) expire()
@@ -75,7 +91,7 @@ export function useAccount(game: Game, search: boolean) {
     })
     verification.current = check
     return check
-  }, [expire, forget, game, search])
+  }, [acceptSession, expire, forget, game, search])
 
   useEffect(() => {
     const sync = () => setPath(route())
@@ -125,19 +141,18 @@ export function useAccount(game: Game, search: boolean) {
         return
       }
       if (pending || !navigator.onLine || (event instanceof KeyboardEvent && event.repeat)) return
-      const id = operation.current
+      const activeSession = owner.current
       pending = true
       void readSession('/session/activity', { method: 'POST' }).then(next => {
-        if (id !== operation.current) return
-        if (next.accountId !== owner.current?.accountId || next.offlineBinding !== owner.current.offlineBinding) {
+        if (!sameSession(owner.current, activeSession)) return
+        if (!sameSession(next, activeSession)) {
           expire()
           return
         }
-        owner.current = next
-        setSession(next)
+        acceptSession(next, activeSession)
       }).catch(e => {
         // При потере сети остается в силе только ранее подтвержденный срок.
-        if (id === operation.current && e.status === 401) expire()
+        if (sameSession(owner.current, activeSession) && e.status === 401) expire()
       }).finally(() => { pending = false })
     }
     function visible() {
@@ -154,7 +169,7 @@ export function useAccount(game: Game, search: boolean) {
       document.removeEventListener('click', activity, true)
       document.removeEventListener('keydown', activity, true)
     }
-  }, [expire, restore])
+  }, [acceptSession, expire, restore])
 
   async function perform(action: (id: number) => Promise<void>) {
     if (busy) return
@@ -170,6 +185,7 @@ export function useAccount(game: Game, search: boolean) {
         if (id !== operation.current) return
         if (e instanceof GameSessionRequired) game.forget()
         if (search || e instanceof GameSessionRequired) await game.load()
+        if (session && game.getSnapshot().warning) return
       }
       if (id === operation.current) setError((e as Error).message)
     } finally {
@@ -191,8 +207,7 @@ export function useAccount(game: Game, search: boolean) {
         body: JSON.stringify({ login, password, guestRevision: choice?.revision }),
       })
       if (id !== operation.current) return
-      owner.current = next
-      setSession(next)
+      acceptSession(next)
       channel.current?.postMessage('changed')
       if (choice) await game.load()
     })
@@ -241,5 +256,9 @@ export function useAccount(game: Game, search: boolean) {
     })
   }
 
-  return { session, busy, path, navigate, error, restore, login, logout, logoutState, resume }
+  const gameRecovery = gameWarning ? {
+    warning: gameWarning,
+    reload: () => perform(async () => { await game.load() }),
+  } : undefined
+  return { session, busy, path, navigate, error, restore, login, logout, logoutState, resume, gameRecovery }
 }

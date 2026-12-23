@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 import { App } from '@/App'
@@ -17,11 +17,12 @@ function owner() {
   }
 }
 
-function start(path: string, respond: (path: string, request: RequestInit) => Response | Promise<Response>) {
+function start(path: string, respond: (path: string, request: RequestInit) => Response | Promise<Response>,
+  activity: () => Response | Promise<Response> = () => Response.json(owner())) {
   window.history.replaceState(null, '', path)
   const fetcher = vi.fn(async (url: string, request: RequestInit) => {
     if (url === '/health') return Response.json({ status: 'ok' })
-    if (url === '/api/v1/session/activity') return Response.json(owner())
+    if (url === '/api/v1/session/activity') return activity()
     return respond(url.replace('/api/v1', ''), request)
   })
   vi.stubGlobal('fetch', fetcher)
@@ -110,6 +111,39 @@ it('читает следующую страницу, выбирает груп�
   expect(keys.every(Boolean)).toBe(true)
   expect(new Set(keys).size).toBe(3)
   expect(fetcher.mock.calls.some(([url]) => url.includes('/orders'))).toBe(false)
+})
+
+it.each([true, false])('блокирует форму до проверки владельца, смена аккаунта %s', async changed => {
+  const user = userEvent.setup()
+  const check = Promise.withResolvers<Response>()
+  const activity = Promise.withResolvers<Response>()
+  let checking = false
+  const requests = start('/#/travellers', (path, req) => {
+    if (path === '/session') return checking ? check.promise : Response.json(owner())
+    if (path === '/checkout') return Response.json({ profiles: [person] })
+    return Response.json(req.method ? person : { items: [] })
+  }, () => checking ? activity.promise : Response.json(owner()))
+  await user.click(await button('Добавить путешественника'))
+  await user.selectOptions(await screen.findByRole('combobox'), 'a')
+  const save = await button('Сохранить')
+  checking = true
+  act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+  expect(save).toBeDisabled()
+  await user.click(save)
+  fireEvent.submit(save.closest('form')!)
+  const writes = () => requests.mock.calls.filter(([url, req]) => url.endsWith('/travellers') && req.method)
+  expect(writes()).toHaveLength(0)
+  const next = changed ? { ...owner(), accountId: 'other', offlineBinding: 'new' } : owner()
+  await act(async () => { check.resolve(Response.json(next)) })
+  if (changed) {
+    expect(screen.queryByRole('combobox')).toBeNull()
+    expect(await button('Добавить путешественника')).toBeEnabled()
+  } else {
+    expect(save).toBeEnabled()
+    expect(screen.getByRole('combobox')).toHaveValue('a')
+  }
+  await act(async () => { activity.resolve(Response.json(owner())) })
+  expect(writes()).toHaveLength(0)
 })
 
 it('при выходе игнорирует запоздалый ответ первого владельца даже при возврате по ссылке', async () => {
@@ -214,6 +248,72 @@ it.each([
     }
     expect(requests.mock.calls.filter(([url]) => url.endsWith('/resume'))).toHaveLength(1)
   })
+
+it.each([false, true])('сохраняет продление при продолжении поездки, параллельное чтение сессии %s', async checking => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+  const session = owner()
+  const resume = Promise.withResolvers<Response>()
+  const activity = Promise.withResolvers<Response>()
+  const check = Promise.withResolvers<Response>()
+  let checks = 0
+  const requests = start('/?search#/trips/current/trip-01', path => {
+    if (path === '/session') return ++checks === 1 ? Response.json(session) : check.promise
+    if (path === '/adventure') return readResponse(form)
+    if (path.endsWith('/resume')) return resume.promise
+    return Response.json({ ...trip, orderId: undefined })
+  }, () => activity.promise)
+  await act(async () => { await vi.advanceTimersByTimeAsync(29000) })
+  const submit = screen.getByRole('button', { name: 'Продолжить поездку' })
+  fireEvent.click(submit)
+  const command = requests.mock.calls.find(([url]) => url.endsWith('/resume'))![1]
+  if (checking) act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+  await act(async () => {
+    activity.resolve(Response.json({ ...session, idleExpiresAt: new Date(Date.now() + 30000).toISOString() }))
+  })
+  await act(async () => {
+    if (checking) check.resolve(Response.json(session))
+    await vi.advanceTimersByTimeAsync(1000)
+  })
+  expect(command.signal?.aborted).toBe(false)
+  expect(submit).toBeDisabled()
+  expect(screen.queryByLabelText('Логин')).toBeNull()
+  await act(async () => { resume.resolve(Response.json(trip)) })
+  expect(screen.queryByRole('dialog')).toBeNull()
+  await act(async () => { await vi.advanceTimersByTimeAsync(29000) })
+  expect(screen.getByText(/Срок входа истек/)).toBeVisible()
+})
+
+it('после 401 и 503 дает перечитать игру в диалоге без автоматической команды продолжения', async () => {
+  const user = userEvent.setup()
+  let reads = 0
+  const attempts: RequestInit[] = []
+  const url = '/?search#/trips/current/trip-01'
+  start(url, (path, req) => {
+    if (path === '/session') return Response.json(owner())
+    if (path === '/adventure') {
+      reads++
+      if (reads === 1) return readResponse(form)
+      if (reads === 2) return new Response(null, { status: 503 })
+      return reads === 3 ? newSessionResponse() : readResponse(trip.adventure, 'b'.repeat(43))
+    }
+    if (path.endsWith('/resume')) {
+      attempts.push(req)
+      return attempts.length === 1
+        ? Response.json({ code: 'session_required' }, { status: 401 }) : Response.json(trip)
+    }
+    return Response.json({ ...trip, orderId: undefined })
+  })
+  await user.click(await button('Продолжить поездку'))
+  const dialog = within(screen.getByRole('dialog'))
+  await user.click(await dialog.findByRole('button', { name: 'Обновить данные игры' }))
+  const submit = await dialog.findByRole('button', { name: 'Продолжить поездку' })
+  expect(location.pathname + location.search + location.hash).toBe(url)
+  expect(reads).toBe(3)
+  expect(attempts).toHaveLength(1)
+  await user.click(submit)
+  expect(attempts).toHaveLength(2)
+  expect(new Headers(attempts[1]!.headers).get('X-Adventure-Generation')).toBe('b'.repeat(43))
+})
 
 it('при потере игровой cookie сохраняет раздел и продолжает с новой версией только по второму нажатию', async () => {
   const user = userEvent.setup()

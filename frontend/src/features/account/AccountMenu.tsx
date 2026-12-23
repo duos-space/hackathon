@@ -72,10 +72,10 @@ function Personal({ account }: { account: Account }) {
       <Dialog.Close className="account-primary">Вернуться в игру</Dialog.Close>
     </>}
     {section === '/travellers' &&
-      <Travellers selected={selected} onSelect={setSelected} />}
+      <Travellers selected={selected} onSelect={setSelected} disabled={busy} />}
     {section === '/trips' &&
       <fieldset className="min-w-0" disabled={busy}>
-        <Trips key={path} tripId={tripFromPath(path)} navigate={navigate}
+        <Trips key={path} tripId={tripFromPath(path)} navigate={navigate} recovery={account.gameRecovery}
           period={path.startsWith('/trips/past') ? 'past' : 'current'} onResume={account.resume} />
       </fieldset>}
     <button className="account-secondary flex items-center justify-center gap-2" disabled={busy}
