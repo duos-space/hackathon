@@ -41,6 +41,7 @@ func (a Adventure) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/adventure/reveal", a.command(a.reveal))
 	mux.HandleFunc("POST /api/v1/adventure/start", a.command(revisionOnly(service.Start)))
 	mux.HandleFunc("POST /api/v1/adventure/advance", a.command(revisionOnly(service.Advance)))
+	mux.HandleFunc("POST /api/v1/adventure/answer", a.command(a.answer))
 	mux.HandleFunc("POST /api/v1/adventure/finish", a.command(revisionOnly(service.Finish)))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")

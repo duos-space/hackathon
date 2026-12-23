@@ -60,6 +60,14 @@ func (a Adventure) reveal(fields parameters) model.Command {
 	return func(session model.Session) (model.State, error) { return a.Game.Reveal(session, id) }
 }
 
+func (a Adventure) answer(fields parameters) model.Command {
+	var pointID string
+	var ids []string
+	fields["pointId"] = &pointID
+	fields["answerIds"] = &ids
+	return func(session model.Session) (model.State, error) { return a.Game.Answer(session, pointID, ids) }
+}
+
 func readCommand(w http.ResponseWriter, r *http.Request, fields parameters) service.ValidationError {
 	invalid := service.ValidationError{"body": "Передайте один JSON-объект с полями команды."}
 	mediaType, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
