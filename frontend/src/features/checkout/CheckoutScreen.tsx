@@ -3,7 +3,7 @@ import { flushSync } from 'react-dom'
 import { ArrowRight, BedDouble, RefreshCw } from 'lucide-react'
 import {
   agree, changeOrder, CheckoutError, download, pay, readCheckout,
-  type CheckoutState, type Selection,
+  type CheckoutState, type CheckoutView, type Selection,
 } from '@/api/checkout'
 import type { Journey } from '@/api/adventure'
 import { RoutePreview } from '@/features/envelopes/RoutePreview'
@@ -24,7 +24,7 @@ type Props = {
   onReload: () => void
 }
 
-type Operation = (signal: AbortSignal) => Promise<CheckoutState | void>
+type Operation = (signal: AbortSignal) => Promise<CheckoutView | void>
 
 function expiresAt(owner: NonNullable<CheckoutState['owner']>) {
   return Math.min(Date.parse(owner.idleExpiresAt), Date.parse(owner.expiresAt))
@@ -42,7 +42,8 @@ function sameDraftContext(before: CheckoutState | undefined, after: CheckoutStat
 export function CheckoutScreen({ page, generation, envelopeNumber, blocked, onStart, onRestart, onReload }: Props) {
   const selection: Selection = { generation, revision: page.revision, destination: page.route.destination }
   const [opening, setOpening] = useState(envelopeNumber)
-  const [state, setState] = useState<CheckoutState>()
+  const [view, setView] = useState<CheckoutView>()
+  const state = view && 'route' in view ? view : undefined
   const [busy, setBusy] = useState(false)
   const [stale, setStale] = useState(false)
   const [draft, setDraft] = useState<PassengerChoice[]>()
@@ -55,9 +56,9 @@ export function CheckoutScreen({ page, generation, envelopeNumber, blocked, onSt
   const notice = useRef<HTMLDivElement>(null)
   const order = state?.order
 
-  function replace(next: CheckoutState, restoreDraft = false) {
-    setState(next)
-    setDraft(restoreDraft && draft && sameDraftContext(state, next) ? draft : undefined)
+  function replace(next: CheckoutView, restoreDraft = false) {
+    setView(next)
+    setDraft(restoreDraft && draft && 'route' in next && sameDraftContext(state, next) ? draft : undefined)
     setSuspended(false)
     setStale(false)
     setSnapshot(n => n + 1)
@@ -79,12 +80,12 @@ export function CheckoutScreen({ page, generation, envelopeNumber, blocked, onSt
       if (error instanceof CheckoutError && error.status === 422) {
         setMessage(error.message)
       } else if (error instanceof CheckoutError && [401, 403].includes(error.status)) {
-        setState(undefined)
+        setView(undefined)
         setDraft(undefined)
         setStale(error.status === 401)
         setMessage('Доступ к поездке закрыт. Проверьте вход и обновите данные.')
       } else if (error instanceof CheckoutError && error.status === 409) {
-        setState(undefined)
+        setView(undefined)
         setDraft(undefined)
         setMessage(error.message + ' Проверьте актуальные условия.')
         setStale(true)
@@ -120,7 +121,7 @@ export function CheckoutScreen({ page, generation, envelopeNumber, blocked, onSt
       setBusy(false)
       setMessage('')
       if (returning) {
-        setState(undefined)
+        setView(undefined)
         setDraft(undefined)
       }
     })
@@ -175,7 +176,7 @@ export function CheckoutScreen({ page, generation, envelopeNumber, blocked, onSt
     if (order && snapshot > 1) summary.current?.focus()
   }, [order, snapshot])
 
-  const owner = state?.owner
+  const owner = view?.owner
   useEffect(() => {
     if (!owner) return
     const expires = expiresAt(owner)
@@ -183,7 +184,7 @@ export function CheckoutScreen({ page, generation, envelopeNumber, blocked, onSt
       active.current?.abort()
       active.current = null
       setBusy(false)
-      setState(undefined)
+      setView(undefined)
       setDraft(undefined)
       setMessage('Время входа истекло. Войдите снова и обновите данные.')
     }, Math.max(0, expires - Date.now()))
@@ -205,6 +206,14 @@ export function CheckoutScreen({ page, generation, envelopeNumber, blocked, onSt
 
   const disabled = busy || blocked || stale
   const route = !suspended && state?.route
+  if (!suspended && view && 'gameOnly' in view && !stale) {
+    return <div className="checkout">
+      <RoutePreview route={page.route} envelopeNumber={opening} />
+      <p>Игра сохранена без расчета стоимости. Для оформления нужен новый подбор.</p>
+      <Button disabled={disabled} onClick={onStart}>Начать игру</Button>
+      <Button disabled={disabled} variant="outline" onClick={onRestart}>Новый подбор</Button>
+    </div>
+  }
   return (
     <div className="checkout">
       {!suspended && <RoutePreview route={page.route} envelopeNumber={opening} />}

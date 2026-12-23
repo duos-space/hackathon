@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
 import { ChevronRight } from 'lucide-react'
+import { z } from 'zod'
 import { isText, parseAdventure, type Journey } from '@/api/adventure'
+import { gameOnlyTrip, pricedTrip } from '@/api/order'
 import { Passport } from '@/features/trip/Passport'
 import { accountRequest, segment } from './client'
 import { OrderDetails, orderStatus } from './TripDetails'
@@ -21,15 +23,8 @@ type Summary = {
   orderStatus?: keyof typeof orderStatus
 }
 type Page = { items: Summary[]; nextCursor?: string }
-type Leg = { from: string; to: string; departure: string; arrival: string; number: string }
-type Trip = {
-  tripId: string
-  orderId?: string
-  adventure: Journey
-  itinerary: {
-    legs: Leg[]; hotel: string; checkIn: string; checkOut: string; cancellationTerms: string; earlyDisclosure: boolean
-  }
-}
+const tripDetails = z.union([pricedTrip, gameOnlyTrip])
+type Trip = z.infer<typeof tripDetails> & { adventure: Journey }
 
 export function Trips({ tripId, period, navigate, onResume, recovery }: Props) {
   const [page, setPage] = useState<Page>({ items: [] })
@@ -45,15 +40,11 @@ export function Trips({ tripId, period, navigate, onResume, recovery }: Props) {
     const { signal } = controller
     async function load() {
       if (tripId) {
-        const data = await accountRequest<Trip>('/trips/' + segment(tripId), { signal })
-        const game = parseAdventure(data.adventure)
-        const { legs, hotel, checkIn, checkOut, cancellationTerms, earlyDisclosure } = data.itinerary
-        if (data.tripId !== tripId || game.stage === 'form' || game.stage === 'offers' ||
-            !Array.isArray(legs) || !legs.length || !legs.every(leg =>
-              [leg.from, leg.to, leg.departure, leg.arrival, leg.number].every(isText)) ||
-            typeof earlyDisclosure !== 'boolean' || ![hotel, checkIn, checkOut, cancellationTerms].every(isText)) throw new Error()
-        if (data.orderId !== undefined) segment(data.orderId)
-        if (!signal.aborted) setTrip(data)
+        const data = await accountRequest<{ adventure: unknown }>('/trips/' + segment(tripId), { signal })
+        const details = tripDetails.parse(data)
+        const adventure = parseAdventure(data.adventure)
+        if (details.tripId !== tripId || adventure.stage === 'form' || adventure.stage === 'offers') throw new Error()
+        if (!signal.aborted) setTrip({ ...details, adventure })
       } else {
         const params = new URLSearchParams({ period })
         if (cursor) params.set('cursor', cursor)
@@ -140,7 +131,7 @@ function Route({ trip: { adventure: game, itinerary } }: { trip: Trip }) {
         <h3 className="text-2xl font-bold">{route.destination}</h3>
         <p>{stages[game.stage]} · Демо</p>
       </div>
-      <div className="account-card space-y-2">
+      {itinerary ? <div className="account-card space-y-2">
         {itinerary.legs.map((leg, index) => (
           <p key={index}>
             <strong>{leg.number} · {leg.from} - {leg.to}</strong><br />
@@ -149,7 +140,7 @@ function Route({ trip: { adventure: game, itinerary } }: { trip: Trip }) {
         ))}
         <p>{itinerary.hotel} · {itinerary.checkIn} - {itinerary.checkOut}</p>
         <p>Условия отмены. {itinerary.cancellationTerms}</p>
-      </div>
+      </div> : <p>Игра сохранена без расчета стоимости. Для оформления нужен новый подбор.</p>}
       <ol className="list-inside list-decimal space-y-2" aria-label="Маршрут">
         {route.points.map(point => (
           <li key={point.pointId}>

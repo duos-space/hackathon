@@ -133,6 +133,32 @@ it.each([new Response(null, { status: 403 }), Response.json({ ...order, tripId: 
   },
 )
 
+it('сохраняет маршрут и продолжение старой игры без расчета и заказа', async () => {
+  const request = vi.fn().mockResolvedValueOnce(Response.json({
+    ...trip, itinerary: undefined, orderId: undefined, gameOnly: true,
+  }))
+  vi.stubGlobal('fetch', request)
+  const { onResume } = open(trip.tripId)
+  fireEvent.click(await screen.findByText('Продолжить поездку'))
+  expect(onResume).toHaveBeenCalledWith(trip.tripId)
+  expect(screen.getByText(/Для оформления нужен новый подбор/)).toBeVisible()
+  expect(screen.getByRole('list', { name: 'Маршрут' }).children).toHaveLength(5)
+  expect(request).toHaveBeenCalledTimes(1)
+})
+
+it.each([
+  { itinerary: undefined, orderId: undefined },
+  { gameOnly: true, orderId: undefined },
+  { gameOnly: true, itinerary: undefined },
+])('отклоняет несогласованный снимок поездки без чтения заказа, случай %#', async fields => {
+  const request = vi.fn().mockResolvedValueOnce(Response.json({ ...trip, ...fields }))
+  vi.stubGlobal('fetch', request)
+  open(trip.tripId)
+  expect(await screen.findByRole('alert')).toBeVisible()
+  expect(screen.queryByText('Продолжить поездку')).toBeNull()
+  expect(request).toHaveBeenCalledTimes(1)
+})
+
 it('отклоняет снимок с заданием будущей точки до запроса заказа', async () => {
   const adventure = { ...trip.adventure, route: finished.route }
   const request = vi.fn().mockResolvedValueOnce(Response.json({ ...trip, adventure }))

@@ -170,11 +170,17 @@ func TestMySQLAccounts(t *testing.T) {
 	// Новый сервер и сохраненная браузером cookie, без локального состояния.
 	h = routes(db, versions)
 	restored := read(request("GET", "/session", "", "", active))
+	if restored.TripID != session.TripID {
+		t.Fatal("чтение сессии потеряло привязку поездки")
+	}
 	if !restored.IdleExpiresAt.Equal(session.IdleExpiresAt) || restored.OfflineBinding != session.OfflineBinding {
 		t.Fatal("фоновое чтение изменило вход")
 	}
 	check(request("POST", "/session/activity", "{}", "", active), 422)
 	updated := read(request("POST", "/session/activity", "", "", active))
+	if updated.TripID != session.TripID {
+		t.Fatal("продление входа потеряло привязку поездки")
+	}
 	if !updated.IdleExpiresAt.After(restored.IdleExpiresAt) || !updated.ExpiresAt.Equal(restored.ExpiresAt) {
 		t.Fatal("неверное продление")
 	}
@@ -195,6 +201,9 @@ func TestMySQLAccounts(t *testing.T) {
 	check(request("POST", path+"/orders", `{"revision":2,"routeVersion":"demo-v1","mode":"checkout"}`, "", active), 409)
 	check(request("POST", "/adventure/start", `{"revision":2}`, gen, game, active), 200)
 	check(request("POST", "/adventure/restart", `{"revision":3}`, gen, game, active), 200)
+	if read(request("GET", "/session", "", "", active)).TripID != "" {
+		t.Fatal("после сброса сессия по-прежнему указывает на поездку")
+	}
 	var n int
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM account_trips WHERE id=? AND account_id=?
  AND session_hash IS NULL AND revision=3 AND state->>'$.stage'='travelling'`, s.TripID, s.AccountID).Scan(&n); err != nil || n != 1 {
@@ -209,6 +218,9 @@ func TestMySQLAccounts(t *testing.T) {
 		if json.Unmarshal(w.Body.Bytes(), &data) != nil || data["gameOnly"] != true || data["itinerary"] != nil || data["orderId"] != nil || data["tripId"] != s.TripID {
 			t.Fatal("старая игра потеряна или получила вымышленные условия")
 		}
+	}
+	if read(request("GET", "/session", "", "", active)).TripID != s.TripID {
+		t.Fatal("после продолжения сессия не указывает на выбранную поездку")
 	}
 	check(request("POST", "/adventure/advance", `{"revision":5}`, gen, game, active), 200)
 	exit := request("DELETE", "/session", "", "", active)

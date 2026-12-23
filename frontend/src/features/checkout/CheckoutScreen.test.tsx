@@ -409,6 +409,34 @@ it('при полной отмене отправляет все услуги о
   expect(writes[0]?.body).toEqual({ quoteVersion: 2, serviceIds: ['s1', 's2', 's3', 's4'] })
 })
 
+it('разрешает начать старую игру только после подтверждения поездки без расчета', async () => {
+  const { writes } = setup(undefined, {
+    '/adventure/itinerary?revision=2': Response.json({ code: 'action_unavailable' }, { status: 409 }),
+    '/session': session,
+    '/trips/trip-01': { ...trip, itinerary: undefined, gameOnly: true },
+  })
+  fireEvent.click(await screen.findByRole('button', { name: 'Начать игру' }))
+  expect(await screen.findByText('Поездка идет')).toBeVisible()
+  expect(writes.map(write => write.url)).toEqual(['/adventure/start'])
+})
+
+it.each([
+  ['revision_conflict', {}],
+  ['action_unavailable', { tripId: 'other' }],
+  ['action_unavailable', { adventure: { ...revealed, revision: 3 } }],
+  ['action_unavailable', { orderId: 'order-01' }],
+] as const)('не дает начать игру без подтверждения поездки и ревизии, случай %#', async (code, change) => {
+  const { writes, request } = setup(undefined, {
+    '/adventure/itinerary?revision=2': Response.json({ code }, { status: 409 }),
+    '/session': session,
+    '/trips/trip-01': { ...trip, itinerary: undefined, gameOnly: true, ...change },
+  })
+  expect(await screen.findByRole('alert')).toBeVisible()
+  expect(screen.queryByRole('button', { name: 'Начать игру' })).toBeNull()
+  if (code === 'revision_conflict') expect(request).toHaveBeenCalledTimes(2)
+  expect(writes).toHaveLength(0)
+})
+
 it('после отказа старта читает обновленный заказ и сохраняет revealed', async () => {
   const { writes, replies } = setup(ready, { '/adventure/start': new Response(null, { status: 409 }) })
   fireEvent.click(await screen.findByText('Начать поездку'))

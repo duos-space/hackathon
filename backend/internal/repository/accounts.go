@@ -88,8 +88,9 @@ func (a Accounts) Authenticate(ctx context.Context, tx *sql.Tx, token [32]byte) 
 	if err != nil {
 		return s, err
 	}
-	err = tx.QueryRowContext(ctx, `SELECT offline_binding,expires_at,idle_expires_at FROM account_sessions
- WHERE token_hash=? AND account_id=? FOR UPDATE`, token[:], id).Scan(&s.OfflineBinding, &s.ExpiresAt, &s.IdleExpiresAt)
+	err = tx.QueryRowContext(ctx, `SELECT offline_binding,expires_at,idle_expires_at,COALESCE(trip_id,'')
+ FROM account_sessions WHERE token_hash=? AND account_id=? FOR UPDATE`, token[:], id).
+		Scan(&s.OfflineBinding, &s.ExpiresAt, &s.IdleExpiresAt, &s.TripID)
 	if errors.Is(err, sql.ErrNoRows) || err == nil && !s.Active(time.Now()) {
 		return model.AccountSession{}, model.ErrLoginRequired
 	}
