@@ -96,7 +96,7 @@ func TestMySQLPayments(t *testing.T) {
 	for _, outcome := range []string{
 		"issue", "failed", "release", "late", "changed", "version", "unknown", "window",
 		"rejected", "retry-rejected", "expired", "superseded", "lost-hold", "lost-supplier", "different-fare", "refund-window", "unsent",
-		"unsent-lost", "unsent-unknown", "unsent-fare", "pending-lost", "pending-unknown",
+		"unsent-lost", "unsent-unknown", "unsent-fare", "pending-lost", "pending-unknown", "staff",
 	} {
 		t.Run(outcome, func(t *testing.T) { checkCheckout(t, "payment-"+outcome) })
 	}
@@ -119,7 +119,7 @@ type paidOrder struct {
 	Notifications []struct{ Kind, Status string }
 }
 
-func checkPayment(t *testing.T, b repository.Billing, provider *testProvider, holds *testHolds, token [32]byte, id string, total int64, outcome string, request func(string, string, string, string, int, any), replayAgreement func()) {
+func checkPayment(t *testing.T, api http.Handler, b repository.Billing, provider *testProvider, holds *testHolds, token [32]byte, id string, total int64, outcome string, request func(string, string, string, string, int, any), replayAgreement func()) {
 	t.Helper()
 	ctx := t.Context()
 	db := b.DB
@@ -216,6 +216,52 @@ func checkPayment(t *testing.T, b repository.Billing, provider *testProvider, ho
 		if o := read(); o.Status != "draft" || o.Payment.Status != "failed" || o.Payment.URL != "" ||
 			len(provider.calls) != 0 || provider.lookups != 0 || holds.held {
 			t.Fatal("первичный запрос без брони", o.Status, o.Payment.Status, len(provider.calls))
+		}
+		return
+	}
+	if outcome == "payment-staff" {
+		provider.status = "pending"
+		var first repository.Payment
+		request("POST", path+"/payments", body, "pay", 200, &first)
+		if first.Status != "pending" || first.URL == "" {
+			t.Fatal("нет ссылки для владельца")
+		}
+		manager := rand.Text()
+		var raw [32]byte
+		rand.Read(raw[:])
+		cookie := base64.RawURLEncoding.EncodeToString(raw[:])
+		hash := sha256.Sum256([]byte(cookie))
+		exec("INSERT INTO accounts(id,login,password_hash,role,permissions) VALUES (?,?,?,'manager',JSON_ARRAY('view'))", manager, manager, []byte{1})
+		defer exec("DELETE FROM accounts WHERE id=?", manager)
+		exec(`INSERT INTO account_sessions(token_hash,account_id,offline_binding,expires_at,idle_expires_at)
+ VALUES(?,?,?,UTC_TIMESTAMP(6)+INTERVAL 1 HOUR,UTC_TIMESTAMP(6)+INTERVAL 1 HOUR)`, hash[:], manager, rand.Text())
+		defer exec("DELETE FROM account_sessions WHERE account_id=?", manager)
+		get := staffReader(t, api, cookie)
+		want := first
+		want.URL = ""
+		for _, protected := range []bool{false, true} {
+			if protected {
+				exec("UPDATE accounts SET permissions=JSON_ARRAY('view','protected') WHERE id=?", manager)
+			}
+			var card struct {
+				Payment    repository.Payment
+				Passengers []checkout.Passenger
+				Consents   []checkout.ConsentRecord
+				Documents  []checkout.Document
+			}
+			response := get(path, 200, &card)
+			if card.Payment != want || strings.Contains(response, `"checkoutUrl"`) {
+				t.Fatalf("protected=%t: нужен текущий платеж без ссылки, статус %q", protected, card.Payment.Status)
+			}
+			if !protected && (len(card.Documents) != 0 || len(card.Consents) != 0 || len(card.Passengers) == 0 || card.Passengers[0].DisplayName != "Пассажир №1") {
+				t.Fatal("нет маскирования данных пассажиров")
+			}
+			if protected && len(card.Consents) == 0 {
+				t.Fatal("не применилось право protected")
+			}
+		}
+		if read().Payment != first || len(provider.calls) != 1 {
+			t.Fatal("после просмотра менеджером платеж владельца изменился")
 		}
 		return
 	}

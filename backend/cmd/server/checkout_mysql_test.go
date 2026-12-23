@@ -406,7 +406,7 @@ func checkCheckout(t *testing.T, outcome string) {
 		provider := &testProvider{}
 		var b repository.Billing
 		api, b = billingRoutes(db, versions, holds.source, config.DefaultLimits(), holds, provider, make(chan struct{}, 1), time.Now)
-		checkPayment(t, b, provider, holds, token, id, order.Quote.TotalKopecks, outcome, request, func() {
+		checkPayment(t, api, b, provider, holds, token, id, order.Quote.TotalKopecks, outcome, request, func() {
 			if outcome == "payment-rejected" {
 				refresh(2, "new-reservation", 200)
 				if order.Status != "reserved" || order.Quote.Version != 3 {
