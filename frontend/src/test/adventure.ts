@@ -1,24 +1,16 @@
 import { demoSearch } from '@/features/search/search'
 import type { Adventure, Offer } from '@/api/adventure'
+import { dictionaries } from '../../../docs/api/fixtures/form.json'
 
 export const form = {
   revision: 0, stage: 'form', position: 0, offers: [], passport: [],
-  dictionaries: {
-    catalogVersion: 'demo-v1',
-    cities: [
-      { id: 'vladimir', label: 'Владимир' }, { id: 'kaluga', label: 'Калуга' },
-      { id: 'moscow', label: 'Москва' }, { id: 'tula', label: 'Тула' },
-      { id: 'yaroslavl', label: 'Ярославль' },
-    ],
-    originCityIds: ['moscow'],
-    transports: [{ id: 'train', label: 'Поезд' }],
-    moods: [
-      { id: 'discovery', label: 'Открытия' }, { id: 'calm', label: 'Спокойствие' },
-      { id: 'festive', label: 'Праздник' },
-    ],
-  },
+  dictionaries,
 } satisfies Adventure
 export const empty = { ...form, stage: 'offers', revision: 1, search: { ...demoSearch, budgetRub: 5999 } } satisfies Adventure
+
+export function newSessionResponse(body: unknown = form) {
+  return Response.json(body, { headers: { 'X-Adventure-Session-Created': 'true' } })
+}
 
 export function offer(id: number): Offer {
   return { offerId: String(id), atmosphere: 'Праздник', priceRub: 6000, travelMinutes: 120, hints: ['Снег'] }

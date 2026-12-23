@@ -1,16 +1,6 @@
 import { expect, it } from 'vitest'
-import { demoSearch, hasDemo, readSearch, type Dictionaries } from './search'
-
-const dictionaries: Dictionaries = {
-  catalogVersion: 'demo-v1',
-  cities: [
-    { id: 'moscow', label: 'Москва' },
-    { id: 'kaluga', label: 'Калуга' },
-  ],
-  originCityIds: ['moscow'],
-  transports: [{ id: 'train', label: 'Поезд' }],
-  moods: [{ id: 'discovery', label: 'Открытия' }],
-}
+import { dictionaries } from '../../../../docs/api/fixtures/form.json'
+import { demoSearch, hasDemo, readSearch } from './search'
 
 function read(changes: Record<string, string | string[]>) {
   const form = new FormData()
@@ -24,6 +14,8 @@ it('принимает демоанкету и не предлагает ее д
   expect(read({})).toEqual({ search: demoSearch, errors: {} })
   expect(hasDemo(dictionaries)).toBe(true)
   expect(hasDemo({ ...dictionaries, catalogVersion: 'other' })).toBe(false)
+  expect(hasDemo({ ...dictionaries, cities: dictionaries.cities.filter(city => city.id !== 'kaluga') })).toBe(false)
+  expect(hasDemo({ ...dictionaries, originCityIds: ['tula'] })).toBe(false)
 })
 
 it('принимает один день, граничные значения и пустые списки', () => {

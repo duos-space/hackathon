@@ -83,7 +83,7 @@ function JourneyStatus({ page, paused }: { page: Journey; paused: boolean }) {
 
 export function SearchScreen() {
   const [client] = useState(createAdventureClient)
-  const { adventure: page, pending, paused, warning, sessionLost } = useSyncExternalStore(
+  const { adventure: page, pending, paused, warning, sessionVersion } = useSyncExternalStore(
     client.subscribe, client.getSnapshot,
   )
   const alert = useRef<HTMLDivElement>(null)
@@ -113,10 +113,11 @@ export function SearchScreen() {
         </div>
       )}
       {!page && !warning && <p role="status">Загружаем условия поездки…</p>}
-      {page && !sessionLost && (
+      {page && (
         page.stage === 'form' || page.stage === 'offers' ? (
-          <SearchStep key={page.dictionaries.catalogVersion + ':' + page.revision} page={page} busy={pending === 'search'}
-            blocked={!!pending || !!warning} onSearch={data => client.send(page, { action: 'search', data })} />
+          <SearchStep key={[sessionVersion, page.dictionaries.catalogVersion, page.revision].join(':')}
+            page={page} busy={pending === 'search'} blocked={!!pending || !!warning}
+            onSearch={data => client.send(page, { action: 'search', data })} />
         ) : (
           <JourneyStatus page={page} paused={paused} />
         )
