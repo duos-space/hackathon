@@ -96,6 +96,90 @@ func TestMySQLPrepaid(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	want := prepareThree(t, p, trips)
+
+	missing := func(profile Profile, trip model.SavedTrip) {
+		t.Helper()
+		if _, err := profile.prepaid(trip); !errors.Is(err, ErrDemoMissing) {
+			t.Fatalf("ожидался отказ в автономном показе, получено %v", err)
+		}
+	}
+	// После нового раскрытия должен вернуться исходный заказ без переноса в новую поездку.
+	for _, trip := range trips {
+		state, err := json.Marshal(trip.Session.State)
+		if err != nil {
+			t.Fatal(err)
+		}
+		trip.ID = newID()
+		exec(`INSERT INTO account_trips(id,account_id,revision,schema_version,catalog_version,state)
+ VALUES (?,?,2,1,?,?)`, trip.ID, p.owner, trip.Session.CatalogVersion, state)
+		in := Agreement{TripID: trip.ID, Mode: "prepaid", Revision: 2, RouteVersion: trip.Session.CatalogVersion}
+		other := in
+		other.RouteVersion += "-other"
+		if _, err := p.Agree(newID(), other); !errors.Is(err, ErrDemoMissing) {
+			t.Fatalf("неверный ответ на другую версию маршрута: %v", err)
+		}
+		key := newID()
+		for range 2 {
+			result, err := p.Agree(key, in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var view struct{ OrderID, TripID, Status string }
+			data, err := json.Marshal(result)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = json.Unmarshal(data, &view); err != nil {
+				t.Fatal(err)
+			}
+			if view.OrderID != want[trip.Session.State.RouteID] || view.TripID == trip.ID || view.Status != "issuing" {
+				t.Fatal("изменена привязка или выбран другой заказ")
+			}
+		}
+		orderID := want[trip.Session.State.RouteID]
+		exec("UPDATE payments SET status='refund_pending' WHERE order_id=?", orderID)
+		if _, err := p.Agree(key, in); !errors.Is(err, ErrDemoMissing) {
+			t.Fatalf("повтор вернул заказ после начала возврата: %v", err)
+		}
+		exec("UPDATE payments SET status='confirmed' WHERE order_id=?", orderID)
+	}
+	trip := trips[0]
+	foreign := p
+	foreign.owner = newID()
+	missing(foreign, trip)
+	trip.OrderID = want[trips[1].Session.State.RouteID]
+	missing(p, trip)
+	trip.OrderID = ""
+	trip.Session.CatalogVersion += "-other"
+	missing(p, trip)
+	trip = trips[0]
+	search := &trip.Session.State.Chosen.Search
+	search.Adults--
+	missing(p, trip)
+	search.Adults++
+	search.Children--
+	missing(p, trip)
+	search.Children++
+	date := search.DateTo
+	search.DateTo = "2026-12-27"
+	missing(p, trip)
+	search.DateTo = date
+	exec("UPDATE payments SET verified_at=NULL WHERE order_id=?", want[trip.Session.State.RouteID])
+	missing(p, trip)
+	exec("UPDATE payments SET verified_at=UTC_TIMESTAMP(6) WHERE order_id=?", want[trip.Session.State.RouteID])
+	exec("UPDATE payments SET status='refund_pending' WHERE order_id=?", want[trip.Session.State.RouteID])
+	missing(p, trip)
+}
+
+func prepareThree(t *testing.T, p Profile, trips []model.SavedTrip) map[string]string {
+	t.Helper()
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := p.tx.ExecContext(p.ctx, q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
 	var group []checkout.Consent
 	for i, id := range []string{"profile-1", "profile-2", "profile-3"} {
 		authority := "representative"
@@ -145,65 +229,57 @@ func TestMySQLPrepaid(t *testing.T) {
 			t.Fatal(err)
 		}
 		exec("UPDATE account_trips SET order_status='issuing' WHERE id=?", id)
+		exec("UPDATE services SET status='issuing' WHERE order_id=?", ticket.OrderID)
+		paymentID := newID()
 		exec(`INSERT INTO payments(payment_id,provider_id,order_id,quote_version,amount_kopecks,status,verified_at,next_check)
- VALUES (?,?,?,2,?,'confirmed',UTC_TIMESTAMP(6),NULL)`, newID(), newID(), ticket.OrderID, ticket.Quote.TotalKopecks)
-	}
-
-	missing := func(profile Profile, trip model.SavedTrip) {
-		t.Helper()
-		if _, err := profile.prepaid(trip); !errors.Is(err, ErrDemoMissing) {
-			t.Fatalf("ожидался отказ в автономном показе, получено %v", err)
+ VALUES (?,?,?,2,?,'confirmed',UTC_TIMESTAMP(6),NULL)`, paymentID, "fixture-"+newID(), ticket.OrderID, ticket.Quote.TotalKopecks)
+		op := operation{payment: paymentID}
+		op.Key = paymentID
+		if err = event(p.ctx, p.tx, op, "payment", "confirmed", "open_order"); err != nil {
+			t.Fatal(err)
 		}
 	}
-	// После нового раскрытия должен вернуться исходный заказ без переноса в новую поездку.
-	for _, trip := range trips {
-		state, err := json.Marshal(trip.Session.State)
+
+	if len(want) != 3 {
+		t.Fatal("ожидались три разных маршрута")
+	}
+	return want
+}
+
+// Только отдельная локальная база фикстур. Никогда не меняем статус
+// существующего заказа и не заменяем реальную проверку провайдера.
+func TestPrepareOfflineFixtures(t *testing.T) {
+	password := os.Getenv("TEST_PREPAID_PASSWORD")
+	if password == "" {
+		t.Skip("подготовка локального стенда отключена")
+	}
+	if os.Getenv("DB_HOST") != "127.0.0.1" || os.Getenv("DB_NAME") != "hackathon_prepaid_test" ||
+		os.Getenv("TEST_MYSQL_SCHEMA") != "ready" || os.Getenv("YOOKASSA_SECRET_KEY") != "" ||
+		!service.ValidCredentials("offline-demo", password) {
+		t.Fatal("нужна отдельная локальная база hackathon_prepaid_test без ключа магазина")
+	}
+	p, trips := prepaidDemo(t)
+	var hash []byte
+	err := p.tx.QueryRowContext(p.ctx, "SELECT id,password_hash FROM accounts WHERE login=? AND role='user' AND deleted_at IS NULL FOR UPDATE", "offline-demo").Scan(&p.owner, &hash)
+	if errors.Is(err, sql.ErrNoRows) {
+		hash, err = service.PasswordHash(password)
 		if err != nil {
 			t.Fatal(err)
 		}
-		trip.ID = newID()
-		exec(`INSERT INTO account_trips(id,account_id,revision,schema_version,catalog_version,state)
- VALUES (?,?,2,1,?,?)`, trip.ID, p.owner, trip.Session.CatalogVersion, state)
-		in := Agreement{TripID: trip.ID, Mode: "prepaid", Revision: 2, RouteVersion: trip.Session.CatalogVersion}
-		key := newID()
-		for range 2 {
-			result, err := p.Agree(key, in)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var view struct{ OrderID, TripID, Status string }
-			if err = json.Unmarshal(result.(json.RawMessage), &view); err != nil {
-				t.Fatal(err)
-			}
-			if view.OrderID != want[trip.Session.State.RouteID] || view.TripID == trip.ID || view.Status != "issuing" {
-				t.Fatal("изменена привязка или выбран другой заказ")
-			}
+		p.owner, err = (Accounts{}).CreateAccount(p.ctx, p.tx, "offline-demo", hash, "user")
+		if err != nil {
+			t.Fatal(err)
+		}
+		prepareThree(t, p, trips)
+	} else if err != nil || !service.PasswordMatches(hash, password) {
+		t.Fatal("не удалось открыть тестовый аккаунт")
+	}
+	for _, trip := range trips {
+		if _, err := p.prepaid(trip); err != nil {
+			t.Fatal(err)
 		}
 	}
-	trip := trips[0]
-	foreign := p
-	foreign.owner = newID()
-	missing(foreign, trip)
-	trip.OrderID = want[trips[1].Session.State.RouteID]
-	missing(p, trip)
-	trip.OrderID = ""
-	trip.Session.CatalogVersion += "-other"
-	missing(p, trip)
-	trip = trips[0]
-	search := &trip.Session.State.Chosen.Search
-	search.Adults--
-	missing(p, trip)
-	search.Adults++
-	search.Children--
-	missing(p, trip)
-	search.Children++
-	date := search.DateTo
-	search.DateTo = "2026-12-27"
-	missing(p, trip)
-	search.DateTo = date
-	exec("UPDATE payments SET verified_at=NULL WHERE order_id=?", want[trip.Session.State.RouteID])
-	missing(p, trip)
-	exec("UPDATE payments SET verified_at=UTC_TIMESTAMP(6) WHERE order_id=?", want[trip.Session.State.RouteID])
-	exec("UPDATE payments SET status='refund_pending' WHERE order_id=?", want[trip.Session.State.RouteID])
-	missing(p, trip)
+	if err := p.tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
 }

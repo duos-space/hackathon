@@ -113,8 +113,9 @@ func (y *yookassa) Sync(ctx context.Context, o Operation) (Result, error) {
 		if err != nil || result.Status == "pending" {
 			return result, err
 		}
-		// Даже при немедленном ответе об успехе подтвердить статус отдельным GET.
-		o.ProviderID = result.ID
+		// Сначала фиксируем ID в MySQL. Окончательное решение принимаем
+		// только после отдельного GET, в том числе при перезапуске.
+		return Result{ID: result.ID, Status: "checking"}, nil
 	}
 	return y.request(ctx, o)
 }

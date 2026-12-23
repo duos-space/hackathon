@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 
 	"github.com/duos-space/hackathon/backend/internal/checkout"
 	"github.com/duos-space/hackathon/backend/internal/notification"
@@ -30,18 +31,18 @@ func (p Profile) paymentView(o order, history []checkout.Event) (any, error) {
 	var paid, refunded int64
 	if payment.Status != "failed" && payment.Status != "pending" && payment.Status != "checking" {
 		paid = payment.Amount
-		// При смене версии до выписки показываем исходные оплаченные позиции.
-		if payment.Version != o.Trip.Quote.Version {
-			var raw []byte
-			if err = p.tx.QueryRowContext(p.ctx, "SELECT snapshot FROM checkout_versions WHERE order_id=? AND quote_version=?", o.OrderID, payment.Version).Scan(&raw); err != nil {
-				return nil, err
-			}
-			var original checkout.Snapshot
-			if err = json.Unmarshal(raw, &original); err != nil {
-				return nil, err
-			}
-			o.Snapshot = original
+	}
+	// До решения по операции показываем именно согласованные позиции.
+	if payment.Status != "failed" && payment.Version != o.Trip.Quote.Version {
+		var raw []byte
+		if err = p.tx.QueryRowContext(p.ctx, "SELECT snapshot FROM checkout_versions WHERE order_id=? AND quote_version=?", o.OrderID, payment.Version).Scan(&raw); err != nil {
+			return nil, err
 		}
+		var original checkout.Snapshot
+		if err = json.Unmarshal(raw, &original); err != nil {
+			return nil, err
+		}
+		o.Snapshot = original
 	}
 	view := o.View(o.ID, o.OrderStatus, history)
 	if o.OrderStatus == "cancelled" {
@@ -93,6 +94,7 @@ func (p Profile) paymentView(o order, history []checkout.Event) (any, error) {
 	for _, note := range notes {
 		history = append(history, checkout.Event{Status: note.Status, Time: note.OccurredAt})
 	}
+	slices.SortStableFunc(history, func(a, b checkout.Event) int { return a.Time.Compare(b.Time) })
 	view["notifications"], view["history"] = notes, history
 	return view, nil
 }
