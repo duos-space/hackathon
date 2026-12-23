@@ -1,0 +1,1156 @@
+openapi: 3.0.3
+info:
+  title: Туту Приключение - аккаунт, поездки и заказы
+  version: 0.3.0
+  description: Расширение игрового API 0.2.0. Только демонстрационные данные. Правила переходов в mvp.md.
+servers:
+  - url: /
+security: [{ account: [] }]
+x-websocket:
+  path: /api/v1/trip-events
+  security: [{ account: [] }]
+  handshake: 101
+  messages:
+    subscribe:
+      examples:
+        subscribe: { externalValue: ./fixtures/mvp/subscribe.json }
+      schema:
+        type: object
+        additionalProperties: false
+        required: [type, tripId, after]
+        properties:
+          type: { type: string, enum: [subscribe] }
+          tripId: { $ref: '#/components/schemas/Id' }
+          after: { $ref: '#/components/schemas/Revision' }
+    position:
+      examples:
+        position: { externalValue: ./fixtures/mvp/position.json }
+      schema:
+        type: object
+        additionalProperties: false
+        required: [type, tripId, sequence, occurredAt, revision, position, pointId, coordinates]
+        properties:
+          type: { type: string, enum: [position] }
+          tripId: { $ref: '#/components/schemas/Id' }
+          sequence: { $ref: '#/components/schemas/Version' }
+          occurredAt: { $ref: '#/components/schemas/Time' }
+          revision: { $ref: '#/components/schemas/Version' }
+          position: { type: integer, minimum: 1, maximum: 5 }
+          pointId: { $ref: '#/components/schemas/Id' }
+          coordinates: { $ref: '#/components/schemas/Coordinate' }
+paths:
+  /api/v1/adventure/itinerary:
+    get:
+      operationId: getItinerary
+      summary: Показать условия раскрытого маршрута до согласования
+      description: Только для revealed. Доступ по гостевой cookie допустим только до привязки. Затем нужны обе сессии владельца.
+      security: [{ guest: [] }, { guest: [], account: [] }]
+      responses:
+        '200':
+          description: Условия без персональных данных и идентификаторов заказа
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Itinerary' }
+              examples:
+                itinerary: { externalValue: ./fixtures/mvp/itinerary.json }
+        '401': { $ref: '#/components/responses/Authentication' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '503': { $ref: './openapi.yaml#/components/responses/Unavailable' }
+  /api/v1/adventure/start:
+    post:
+      operationId: startBookedTrip
+      summary: Проверить владельца, активные услуги, игровой билет и начало посадки
+      security: [{ guest: [], account: [] }]
+      requestBody: { $ref: './openapi.yaml#/components/requestBodies/Command' }
+      responses:
+        '200':
+          description: Поездка началась с нулем открытых точек
+          content:
+            application/json:
+              schema: { $ref: './openapi.yaml#/components/schemas/Started' }
+        '401': { $ref: './openapi.yaml#/components/responses/Unauthorized' }
+        '409': { $ref: './openapi.yaml#/components/responses/Conflict' }
+        '422': { $ref: './openapi.yaml#/components/responses/Invalid' }
+        '503': { $ref: './openapi.yaml#/components/responses/Unavailable' }
+  /api/v1/accounts:
+    post:
+      operationId: registerAccount
+      summary: Создать тестовый аккаунт путешественника и войти
+      security: [{}, { guest: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Credentials' }
+      responses:
+        '200':
+          description: Вход выполнен
+          headers:
+            Set-Cookie: { description: Постоянная account_session с HttpOnly и SameSite=Lax, schema: { type: string } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Session' }
+        '401': { $ref: '#/components/responses/Authentication' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: './openapi.yaml#/components/responses/Invalid' }
+        '503': { $ref: './openapi.yaml#/components/responses/Unavailable' }
+  /api/v1/session:
+    post:
+      operationId: login
+      summary: Войти и однократно закрепить текущий выбор гостя
+      security: [{}, { guest: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Credentials' }
+      responses:
+        '200':
+          description: Вход выполнен
+          headers:
+            Set-Cookie: { description: Постоянная account_session с HttpOnly и SameSite=Lax, schema: { type: string } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Session' }
+        '401': { $ref: '#/components/responses/Authentication' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: './openapi.yaml#/components/responses/Invalid' }
+        '503': { $ref: './openapi.yaml#/components/responses/Unavailable' }
+    get:
+      operationId: getSession
+      summary: Восстановить профиль, сроки и действующие права
+      responses:
+        '200':
+          description: Актуальное состояние
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Session' }
+              examples:
+                session: { externalValue: ./fixtures/mvp/session.json }
+        '401': { $ref: '#/components/responses/Authentication' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: './openapi.yaml#/components/responses/Invalid' }
+        '503': { $ref: './openapi.yaml#/components/responses/Unavailable' }
+    delete:
+      operationId: logout
+      summary: Отозвать сессию и закрыть подписки
+      responses:
+        '204':
+          description: Действие выполнено
+          headers:
+            Set-Cookie: { description: Истечение account_session, schema: { type: string } }
+        '401': { $ref: '#/components/responses/Authentication' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '503': { $ref: './openapi.yaml#/components/responses/Unavailable' }
+  /api/v1/travellers:
+    get:
+      operationId: listTravellers
+      summary: Получить страницу путешественников профиля
+      parameters:
+        - { $ref: '#/components/parameters/Cursor' }
+      responses:
+        '200':
+          description: Актуальное состояние
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Travellers' }
+        '401': { $ref: '#/components/responses/Authentication' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: './openapi.yaml#/components/responses/Invalid' }
+        '503': { $ref: './openapi.yaml#/components/responses/Unavailable' }
+    post:
+      operationId: addTraveller
+      summary: Добавить вымышленный профиль из каталога
+      parameters:
+        - { $ref: '#/components/parameters/Key' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TravellerInput' }
+      responses:
+        '200':
+          description: Актуальное состояние
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Traveller' }
+        '401': { $ref: '#/components/responses/Authentication' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: './openapi.yaml#/components/responses/Invalid' }
+        '503': { $ref: './openapi.yaml#/components/responses/Unavailable' }
+  /api/v1/travellers/{travellerId}:
+    put:
+      operationId: updateTraveller
+      summary: Изменить профиль без изменения пассажира заказа
+      parameters:
+        - { name: travellerId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
+        - { $ref: '#/components/parameters/Key' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TravellerInput' }
+      responses:
+        '200':
+          description: Актуальное состояние
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Traveller' }
+        '401': { $ref: '#/components/responses/Authentication' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: './openapi.yaml#/components/responses/Invalid' }
+        '503': { $ref: './openapi.yaml#/components/responses/Unavailable' }
+    delete:
+      operationId: removeTraveller
+      summary: Удалить запись профиля без изменения билетов
+      parameters:
+        - { name: travellerId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
+        - { $ref: '#/components/parameters/Key' }
+      responses:
+        '204':
+          description: Действие выполнено
+        '401': { $ref: '#/components/responses/Authentication' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: './openapi.yaml#/components/responses/Invalid' }
+        '503': { $ref: './openapi.yaml#/components/responses/Unavailable' }
+  /api/v1/checkout:
+    get:
+      operationId: getCheckout
+      summary: Получить тестовые профили и условия согласия до выбора пассажиров
+      responses:
+        '200':
+          description: Актуальное состояние
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Checkout' }
+        '401': { $ref: '#/components/responses/Authentication' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: './openapi.yaml#/components/responses/Invalid' }
+        '503': { $ref: './openapi.yaml#/components/responses/Unavailable' }
+  /api/v1/trips:
+    get:
+      operationId: listTrips
+      summary: Получить текущие поездки или историю владельца
+      parameters:
+        - { $ref: '#/components/parameters/Cursor' }
+        - { name: period, in: query, required: true, schema: { type: string, enum: [current, past] } }
+      responses:
+        '200':
+          description: Актуальное состояние
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Trips' }
+        '401': { $ref: '#/components/responses/Authentication' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: './openapi.yaml#/components/responses/Invalid' }
+        '503': { $ref: './openapi.yaml#/components/responses/Unavailable' }
+    post:
+      operationId: bindSelection
+      summary: Закрепить раскрытую игру за вошедшим владельцем или вернуть существующую поездку
+      security: [{ account: [], guest: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/Key' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Selection' }
+      responses:
+        '200':
+          description: Актуальное состояние
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Trip' }
+        '401': { $ref: '#/components/responses/Authentication' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: './openapi.yaml#/components/responses/Invalid' }
+        '503': { $ref: './openapi.yaml#/components/responses/Unavailable' }
+  /api/v1/trips/{tripId}:
+    get:
+      operationId: getTrip
+      summary: Восстановить доступную проекцию игры, маршрут и номер события
+      parameters:
+        - { name: tripId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
+      responses:
+        '200':
+          description: Актуальное состояние
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Trip' }
+              examples:
+                trip: { externalValue: ./fixtures/mvp/trip.json }
+        '401': { $ref: '#/components/responses/Authentication' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: './openapi.yaml#/components/responses/Invalid' }
+        '503': { $ref: './openapi.yaml#/components/responses/Unavailable' }
+  /api/v1/trips/{tripId}/resume:
+    post:
+      operationId: resumeTrip
+      summary: Восстановить выбранную поездку владельца в текущей игровой сессии
+      security: [{ account: [], guest: [] }]
+      parameters:
+        - { name: tripId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
+        - { $ref: '#/components/parameters/Key' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Selection' }
+      responses:
+        '200':
+          description: Актуальное состояние
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Trip' }
+        '401': { $ref: '#/components/responses/Authentication' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: './openapi.yaml#/components/responses/Invalid' }
+        '503': { $ref: './openapi.yaml#/components/responses/Unavailable' }
+  /api/v1/trips/{tripId}/orders:
+    post:
+      operationId: agreeRoute
+      summary: Согласовать раскрытый маршрут и получить единственный заказ
+      parameters:
+        - { name: tripId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
+        - { $ref: '#/components/parameters/Key' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Agreement' }
+      responses:
+        '200':
+          description: Актуальное состояние
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Order' }
+        '401': { $ref: '#/components/responses/Authentication' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: './openapi.yaml#/components/responses/Invalid' }
+        '503': { $ref: './openapi.yaml#/components/responses/Unavailable' }
+  /api/v1/orders/{orderId}:
+    get:
+      operationId: getOrder
+      summary: Восстановить заказ, статусы, историю и готовность
+      parameters:
+        - { name: orderId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
+      responses:
+        '200':
+          description: Актуальное состояние
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Order' }
+              examples:
+                ready: { externalValue: ./fixtures/mvp/ready.json }
+                partial: { externalValue: ./fixtures/mvp/partial.json }
+                cancelled: { externalValue: ./fixtures/mvp/cancelled.json }
+        '401': { $ref: '#/components/responses/Authentication' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: './openapi.yaml#/components/responses/Invalid' }
+        '503': { $ref: './openapi.yaml#/components/responses/Unavailable' }
+  /api/v1/orders/{orderId}/refresh:
+    post:
+      operationId: refreshOrder
+      summary: Проверить согласия и обновить все резервы одной версии
+      parameters:
+        - { name: orderId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
+        - { $ref: '#/components/parameters/Key' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Refresh' }
+            examples:
+              consents: { externalValue: ./fixtures/mvp/consents.json }
+      responses:
+        '200':
+          description: Актуальное состояние
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Order' }
+        '401': { $ref: '#/components/responses/Authentication' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: './openapi.yaml#/components/responses/Invalid' }
+        '503': { $ref: './openapi.yaml#/components/responses/Unavailable' }
+  /api/v1/orders/{orderId}/payments:
+    post:
+      operationId: startPayment
+      summary: Подтвердить расчет и открыть единую тестовую оплату
+      parameters:
+        - { name: orderId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
+        - { $ref: '#/components/parameters/Key' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Approval' }
+            examples:
+              approve: { externalValue: ./fixtures/mvp/approve.json }
+      responses:
+        '200':
+          description: Актуальное состояние
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Payment' }
+              examples:
+                payment: { externalValue: ./fixtures/mvp/payment.json }
+                retry: { externalValue: ./fixtures/mvp/retry.json }
+        '401': { $ref: '#/components/responses/Authentication' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: './openapi.yaml#/components/responses/Invalid' }
+        '503': { $ref: './openapi.yaml#/components/responses/Unavailable' }
+  /api/v1/orders/{orderId}/cancellations:
+    post:
+      operationId: cancelServices
+      summary: Отменить указанные услуги до использования и начать возврат
+      parameters:
+        - { name: orderId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
+        - { $ref: '#/components/parameters/Key' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Cancellation' }
+      responses:
+        '200':
+          description: Актуальное состояние
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Order' }
+        '401': { $ref: '#/components/responses/Authentication' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: './openapi.yaml#/components/responses/Invalid' }
+        '503': { $ref: './openapi.yaml#/components/responses/Unavailable' }
+  /api/v1/orders/{orderId}/documents/{documentId}/versions/{version}:
+    get:
+      operationId: downloadDocument
+      summary: Получить действующий оригинал после проверки допуска
+      parameters:
+        - { name: orderId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
+        - { name: documentId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
+        - { name: version, in: path, required: true, schema: { $ref: '#/components/schemas/Version' } }
+      responses:
+        '200':
+          description: Оригинал без изменений. Cache-Control no-store.
+          content:
+            application/pdf:
+              schema: { type: string, format: binary }
+        '401': { $ref: '#/components/responses/Authentication' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: './openapi.yaml#/components/responses/Invalid' }
+        '503': { $ref: './openapi.yaml#/components/responses/Unavailable' }
+  /api/v1/staff/trips:
+    get:
+      operationId: searchTrips
+      summary: Найти поездки всех владельцев по праву view
+      parameters:
+        - { $ref: '#/components/parameters/Cursor' }
+        - { name: period, in: query, required: true, schema: { type: string, enum: [current, past] } }
+        - { name: orderId, in: query, schema: { $ref: '#/components/schemas/Id' } }
+      responses:
+        '200':
+          description: Актуальное состояние
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Trips' }
+        '401': { $ref: '#/components/responses/Authentication' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: './openapi.yaml#/components/responses/Invalid' }
+        '503': { $ref: './openapi.yaml#/components/responses/Unavailable' }
+  /api/v1/staff/trips/{tripId}:
+    patch:
+      operationId: editTrip
+      summary: Изменить состав поездки с правами view и edit
+      parameters:
+        - { name: tripId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
+        - { $ref: '#/components/parameters/Key' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Edit' }
+      responses:
+        '200':
+          description: Актуальное состояние
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Trip' }
+        '401': { $ref: '#/components/responses/Authentication' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: './openapi.yaml#/components/responses/Invalid' }
+        '503': { $ref: './openapi.yaml#/components/responses/Unavailable' }
+  /api/v1/staff/cases:
+    get:
+      operationId: listCases
+      summary: Получить очередь обращений поддержки
+      parameters:
+        - { $ref: '#/components/parameters/Cursor' }
+      responses:
+        '200':
+          description: Актуальное состояние
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Cases' }
+        '401': { $ref: '#/components/responses/Authentication' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: './openapi.yaml#/components/responses/Invalid' }
+        '503': { $ref: './openapi.yaml#/components/responses/Unavailable' }
+  /api/v1/staff/cases/{caseId}/actions:
+    post:
+      operationId: handleCase
+      summary: Выполнить разрешенное действие по обращению
+      parameters:
+        - { name: caseId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
+        - { $ref: '#/components/parameters/Key' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CaseCommand' }
+      responses:
+        '200':
+          description: Актуальное состояние
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Case' }
+        '401': { $ref: '#/components/responses/Authentication' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: './openapi.yaml#/components/responses/Invalid' }
+        '503': { $ref: './openapi.yaml#/components/responses/Unavailable' }
+  /api/v1/staff/managers:
+    get:
+      operationId: listManagers
+      summary: Получить список менеджеров для супервайзера
+      parameters:
+        - { $ref: '#/components/parameters/Cursor' }
+      responses:
+        '200':
+          description: Актуальное состояние
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Managers' }
+        '401': { $ref: '#/components/responses/Authentication' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: './openapi.yaml#/components/responses/Invalid' }
+        '503': { $ref: './openapi.yaml#/components/responses/Unavailable' }
+    post:
+      operationId: createManager
+      summary: Создать менеджера без прав от имени супервайзера
+      parameters:
+        - { $ref: '#/components/parameters/Key' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Credentials' }
+      responses:
+        '200':
+          description: Актуальное состояние
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Manager' }
+        '401': { $ref: '#/components/responses/Authentication' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: './openapi.yaml#/components/responses/Invalid' }
+        '503': { $ref: './openapi.yaml#/components/responses/Unavailable' }
+  /api/v1/staff/managers/{managerId}/permissions:
+    put:
+      operationId: setPermissions
+      summary: Заменить права менеджера от имени супервайзера
+      parameters:
+        - { name: managerId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
+        - { $ref: '#/components/parameters/Key' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Grants' }
+      responses:
+        '200':
+          description: Актуальное состояние
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Manager' }
+        '401': { $ref: '#/components/responses/Authentication' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: './openapi.yaml#/components/responses/Invalid' }
+        '503': { $ref: './openapi.yaml#/components/responses/Unavailable' }
+  /api/v1/staff/managers/{managerId}:
+    delete:
+      operationId: removeManager
+      summary: Отозвать служебный доступ и вернуть незакрытые обращения в очередь
+      parameters:
+        - { name: managerId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
+        - { $ref: '#/components/parameters/Key' }
+      responses:
+        '204':
+          description: Действие выполнено
+        '401': { $ref: '#/components/responses/Authentication' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: './openapi.yaml#/components/responses/Invalid' }
+        '503': { $ref: './openapi.yaml#/components/responses/Unavailable' }
+components:
+  securitySchemes:
+    account: { type: apiKey, in: cookie, name: account_session }
+    guest: { type: apiKey, in: cookie, name: adventure_session }
+  parameters:
+    Key:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Один ключ на намерение. Повтор с другим содержимым дает 409.
+      schema: { type: string, minLength: 1, maxLength: 128 }
+    Cursor:
+      name: cursor
+      in: query
+      description: nextCursor предыдущей страницы того же списка и фильтра
+      schema: { type: string, minLength: 1 }
+  responses:
+    Authentication:
+      description: Требуется вход или восстановление гостевой сессии
+      content:
+        application/json:
+          schema:
+            allOf:
+              - { $ref: '#/components/schemas/Problem' }
+              - properties:
+                  code: { type: string, enum: [login_required, invalid_credentials, session_required] }
+    Forbidden:
+      description: Нет доступа. Одинаковый ответ для чужого и неизвестного объекта.
+      content:
+        application/json:
+          schema:
+            allOf:
+              - { $ref: '#/components/schemas/Problem' }
+              - properties:
+                  code: { type: string, enum: [forbidden] }
+          examples:
+            forbidden: { externalValue: ./fixtures/mvp/forbidden.json }
+    Conflict:
+      description: Проверить актуальное состояние перед новым действием
+      content:
+        application/json:
+          schema:
+            allOf:
+              - { $ref: '#/components/schemas/Problem' }
+              - properties:
+                  code: { type: string, enum: [revision_conflict, key_conflict, quote_changed, reservation_expired, action_unavailable, demo_order_missing] }
+  schemas:
+    Id: { type: string, minLength: 1 }
+    Version: { type: integer, minimum: 1, maximum: 9007199254740991 }
+    Money: { type: integer, minimum: 0, maximum: 9007199254740991, description: Целые копейки RUB }
+    Time: { type: string, format: date-time }
+    Permissions:
+      type: array
+      uniqueItems: true
+      items: { type: string, enum: [view, edit, protected, issue, reissue, cancel, refund] }
+    Revision: { $ref: './openapi.yaml#/components/schemas/Revision' }
+    Game:
+      oneOf:
+        - { $ref: './openapi.yaml#/components/schemas/Revealed' }
+        - { $ref: './openapi.yaml#/components/schemas/Travelling' }
+        - { $ref: './openapi.yaml#/components/schemas/Finished' }
+    Details:
+      oneOf:
+        - { $ref: '#/components/schemas/Ticket' }
+        - { $ref: '#/components/schemas/Hotel' }
+    OrderStatus: { type: string, enum: [draft, reserved, paying, issuing, partial, complete, cancelling, cancelled] }
+    Reason: { type: string, enum: [boarding_closed, game_ticket_invalid, service_pending, verification_failed, already_started] }
+    CaseCommand:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [action]
+          properties:
+            action: { type: string, enum: [clarify, issue, reissue, cancel, refund, call, close] }
+        - type: object
+          additionalProperties: false
+          required: [action, replacementId]
+          properties:
+            action: { type: string, enum: [replace] }
+            replacementId: { $ref: '#/components/schemas/Id' }
+    Problem:
+      type: object
+      additionalProperties: false
+      required: [code, message]
+      properties:
+        code: { $ref: '#/components/schemas/Id' }
+        message: { $ref: '#/components/schemas/Id' }
+    Credentials:
+      type: object
+      additionalProperties: false
+      required: [login, password]
+      properties:
+        login: { $ref: '#/components/schemas/Id' }
+        password: { type: string, minLength: 1, format: password, writeOnly: true }
+    Session:
+      type: object
+      additionalProperties: false
+      required: [accountId, displayName, role, permissions, expiresAt, idleExpiresAt, offlineBinding]
+      properties:
+        accountId: { $ref: '#/components/schemas/Id' }
+        displayName: { $ref: '#/components/schemas/Id' }
+        role: { type: string, enum: [user, manager, supervisor] }
+        permissions: { $ref: '#/components/schemas/Permissions' }
+        expiresAt: { $ref: '#/components/schemas/Time' }
+        idleExpiresAt: { $ref: '#/components/schemas/Time' }
+        offlineBinding: { $ref: '#/components/schemas/Id' }
+        tripId: { $ref: '#/components/schemas/Id' }
+    Manager:
+      type: object
+      additionalProperties: false
+      required: [managerId, login, permissions]
+      properties:
+        managerId: { $ref: '#/components/schemas/Id' }
+        login: { $ref: '#/components/schemas/Id' }
+        permissions: { $ref: '#/components/schemas/Permissions' }
+    Managers:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items: { type: array, uniqueItems: true, items: { $ref: '#/components/schemas/Manager' } }
+        nextCursor: { $ref: '#/components/schemas/Id' }
+    Grants:
+      type: object
+      additionalProperties: false
+      required: [permissions]
+      properties:
+        permissions: { $ref: '#/components/schemas/Permissions' }
+    TravellerInput:
+      type: object
+      additionalProperties: false
+      required: [demoProfileId]
+      properties:
+        demoProfileId: { $ref: '#/components/schemas/Id' }
+    Traveller:
+      type: object
+      additionalProperties: false
+      required: [travellerId, demoProfileId, displayName, category]
+      properties:
+        travellerId: { $ref: '#/components/schemas/Id' }
+        demoProfileId: { $ref: '#/components/schemas/Id' }
+        displayName: { $ref: '#/components/schemas/Id' }
+        category: { type: string, enum: [adult, child] }
+    Travellers:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items: { type: array, uniqueItems: true, items: { $ref: '#/components/schemas/Traveller' } }
+        nextCursor: { $ref: '#/components/schemas/Id' }
+    DemoProfile:
+      type: object
+      additionalProperties: false
+      required: [demoProfileId, displayName, category, document, phone]
+      properties:
+        demoProfileId: { $ref: '#/components/schemas/Id' }
+        displayName: { $ref: '#/components/schemas/Id' }
+        category: { type: string, enum: [adult, child] }
+        document: { type: string, enum: [ru_internal_passport, unsupported] }
+        phone: { type: string, enum: [ru, unsupported] }
+    Checkout:
+      type: object
+      additionalProperties: false
+      required: [profiles, policy]
+      properties:
+        profiles: { type: array, minItems: 1, uniqueItems: true, items: { $ref: '#/components/schemas/DemoProfile' } }
+        policy: { $ref: '#/components/schemas/Policy' }
+    Policy:
+      type: object
+      additionalProperties: false
+      required: [version, purpose, data, recipients, retention, withdrawal]
+      properties:
+        version: { $ref: '#/components/schemas/Version' }
+        purpose: { $ref: '#/components/schemas/Id' }
+        data: { type: array, minItems: 1, uniqueItems: true, items: { $ref: '#/components/schemas/Id' } }
+        recipients: { type: array, minItems: 1, uniqueItems: true, items: { $ref: '#/components/schemas/Id' } }
+        retention: { $ref: '#/components/schemas/Id' }
+        withdrawal: { $ref: '#/components/schemas/Id' }
+    Selection:
+      type: object
+      additionalProperties: false
+      required: [revision]
+      properties:
+        revision: { $ref: '#/components/schemas/Revision' }
+    TripSummary:
+      type: object
+      additionalProperties: false
+      required: [tripId, destination, stage]
+      properties:
+        tripId: { $ref: '#/components/schemas/Id' }
+        destination: { $ref: '#/components/schemas/Id' }
+        stage: { type: string, enum: [revealed, travelling, finished] }
+        orderId: { $ref: '#/components/schemas/Id' }
+        orderStatus: { $ref: '#/components/schemas/OrderStatus' }
+    Trips:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items: { type: array, uniqueItems: true, items: { $ref: '#/components/schemas/TripSummary' } }
+        nextCursor: { $ref: '#/components/schemas/Id' }
+    Trip:
+      type: object
+      additionalProperties: false
+      required: [tripId, routeVersion, adventure, itinerary, map, sequence, updatedAt]
+      properties:
+        tripId: { $ref: '#/components/schemas/Id' }
+        routeVersion: { $ref: '#/components/schemas/Id' }
+        orderId: { $ref: '#/components/schemas/Id' }
+        adventure: { $ref: '#/components/schemas/Game' }
+        itinerary: { $ref: '#/components/schemas/Itinerary' }
+        map: { $ref: '#/components/schemas/RouteMap' }
+        sequence: { $ref: '#/components/schemas/Revision' }
+        updatedAt: { $ref: '#/components/schemas/Time' }
+    Itinerary:
+      type: object
+      additionalProperties: false
+      required: [legs, hotel, checkIn, checkOut, totalKopecks, cancellationTerms, earlyDisclosure]
+      properties:
+        legs: { type: array, minItems: 1, uniqueItems: true, items: { $ref: '#/components/schemas/Leg' } }
+        hotel: { $ref: '#/components/schemas/Id' }
+        checkIn: { type: string, format: date }
+        checkOut: { type: string, format: date }
+        totalKopecks: { $ref: '#/components/schemas/Money' }
+        cancellationTerms: { $ref: '#/components/schemas/Id' }
+        earlyDisclosure: { type: boolean }
+    Leg:
+      type: object
+      additionalProperties: false
+      required: [from, to, departure, arrival, number]
+      properties:
+        from: { $ref: '#/components/schemas/Id' }
+        to: { $ref: '#/components/schemas/Id' }
+        departure: { $ref: '#/components/schemas/Time' }
+        arrival: { $ref: '#/components/schemas/Time' }
+        number: { $ref: '#/components/schemas/Id' }
+    Coordinate:
+      type: object
+      additionalProperties: false
+      required: [lat, lon]
+      properties:
+        lat: { type: number, minimum: -90, maximum: 90 }
+        lon: { type: number, minimum: -180, maximum: 180 }
+    MapPoint:
+      type: object
+      additionalProperties: false
+      required: [pointId, lat, lon]
+      properties:
+        pointId: { $ref: '#/components/schemas/Id' }
+        lat: { type: number, minimum: -90, maximum: 90 }
+        lon: { type: number, minimum: -180, maximum: 180 }
+    RouteMap:
+      type: object
+      additionalProperties: false
+      required: [points, line]
+      properties:
+        points: { type: array, minItems: 5, maxItems: 5, items: { $ref: '#/components/schemas/MapPoint' } }
+        line: { type: array, minItems: 2, items: { $ref: '#/components/schemas/Coordinate' } }
+    Agreement:
+      type: object
+      additionalProperties: false
+      required: [revision, routeVersion, mode]
+      properties:
+        revision: { $ref: '#/components/schemas/Revision' }
+        routeVersion: { $ref: '#/components/schemas/Id' }
+        mode: { type: string, enum: [checkout, prepaid] }
+    Consent:
+      type: object
+      additionalProperties: false
+      required: [travellerId, policyVersion, authority, accepted]
+      properties:
+        travellerId: { $ref: '#/components/schemas/Id' }
+        policyVersion: { $ref: '#/components/schemas/Version' }
+        authority: { type: string, enum: [self, representative] }
+        accepted: { type: boolean, enum: [true] }
+    Refresh:
+      type: object
+      additionalProperties: false
+      required: [quoteVersion, consents]
+      properties:
+        quoteVersion: { $ref: '#/components/schemas/Version' }
+        consents: { type: array, minItems: 1, uniqueItems: true, items: { $ref: '#/components/schemas/Consent' } }
+    Passenger:
+      type: object
+      additionalProperties: false
+      required: [passengerId, displayName, category]
+      properties:
+        passengerId: { $ref: '#/components/schemas/Id' }
+        displayName: { $ref: '#/components/schemas/Id' }
+        category: { type: string, enum: [adult, child] }
+    ConsentRecord:
+      type: object
+      additionalProperties: false
+      required: [passengerId, travellerId, policyVersion, purpose, grantedAt, grantedBy, authority]
+      properties:
+        passengerId: { $ref: '#/components/schemas/Id' }
+        travellerId: { $ref: '#/components/schemas/Id' }
+        policyVersion: { $ref: '#/components/schemas/Version' }
+        purpose: { $ref: '#/components/schemas/Id' }
+        grantedAt: { $ref: '#/components/schemas/Time' }
+        grantedBy: { $ref: '#/components/schemas/Id' }
+        authority: { type: string, enum: [self, representative] }
+    Approval:
+      type: object
+      additionalProperties: false
+      required: [quoteVersion, totalKopecks, currency]
+      properties:
+        quoteVersion: { $ref: '#/components/schemas/Version' }
+        totalKopecks: { $ref: '#/components/schemas/Money' }
+        currency: { type: string, enum: [RUB] }
+    Cancellation:
+      type: object
+      additionalProperties: false
+      required: [quoteVersion, serviceIds]
+      properties:
+        quoteVersion: { $ref: '#/components/schemas/Version' }
+        serviceIds: { type: array, minItems: 1, uniqueItems: true, items: { $ref: '#/components/schemas/Id' } }
+    Edit:
+      type: object
+      additionalProperties: false
+      required: [revision, serviceIds]
+      properties:
+        revision: { $ref: '#/components/schemas/Revision' }
+        serviceIds: { type: array, minItems: 1, uniqueItems: true, items: { $ref: '#/components/schemas/Id' } }
+    Quote:
+      type: object
+      additionalProperties: false
+      required: [version, currency, totalKopecks, lines, adjustments, changes]
+      properties:
+        version: { $ref: '#/components/schemas/Version' }
+        currency: { type: string, enum: [RUB] }
+        totalKopecks: { $ref: '#/components/schemas/Money' }
+        lines: { type: array, minItems: 1, uniqueItems: true, items: { $ref: '#/components/schemas/Fare' } }
+        adjustments: { type: array, uniqueItems: true, items: { $ref: '#/components/schemas/Adjustment' } }
+        validUntil: { $ref: '#/components/schemas/Time' }
+        changes: { type: array, uniqueItems: true, items: { $ref: '#/components/schemas/Id' } }
+    Fare:
+      type: object
+      additionalProperties: false
+      required: [serviceId, baseKopecks, totalKopecks]
+      properties:
+        serviceId: { $ref: '#/components/schemas/Id' }
+        baseKopecks: { $ref: '#/components/schemas/Money' }
+        totalKopecks: { $ref: '#/components/schemas/Money' }
+    Adjustment:
+      type: object
+      additionalProperties: false
+      required: [id, kind, amountKopecks, recipient, included, shares]
+      properties:
+        id: { $ref: '#/components/schemas/Id' }
+        kind: { type: string, enum: [tax, fee, supplier_fee, service_fee, discount] }
+        amountKopecks: { $ref: '#/components/schemas/Money' }
+        recipient: { $ref: '#/components/schemas/Id' }
+        included: { type: boolean }
+        serviceId: { $ref: '#/components/schemas/Id' }
+        shares: { type: array, uniqueItems: true, items: { $ref: '#/components/schemas/Share' } }
+    Share:
+      type: object
+      additionalProperties: false
+      required: [serviceId, amountKopecks]
+      properties:
+        serviceId: { $ref: '#/components/schemas/Id' }
+        amountKopecks: { $ref: '#/components/schemas/Money' }
+    Payment:
+      type: object
+      additionalProperties: false
+      required: [paymentId, quoteVersion, amountKopecks, currency, status]
+      properties:
+        paymentId: { $ref: '#/components/schemas/Id' }
+        quoteVersion: { $ref: '#/components/schemas/Version' }
+        amountKopecks: { $ref: '#/components/schemas/Money' }
+        currency: { type: string, enum: [RUB] }
+        status: { type: string, enum: [pending, checking, failed, confirmed, refund_pending, partially_refunded, refunded] }
+        checkoutUrl: { type: string, format: uri, pattern: '^https://' }
+    Refund:
+      type: object
+      additionalProperties: false
+      required: [refundId, paymentId, serviceIds, amountKopecks, status]
+      properties:
+        refundId: { $ref: '#/components/schemas/Id' }
+        paymentId: { $ref: '#/components/schemas/Id' }
+        serviceIds: { type: array, minItems: 1, uniqueItems: true, items: { $ref: '#/components/schemas/Id' } }
+        amountKopecks: { $ref: '#/components/schemas/Money' }
+        status: { type: string, enum: [pending, checking, failed, confirmed] }
+    Segment:
+      type: object
+      additionalProperties: false
+      required: [segmentId, transport, from, to, departure, arrival, fromZone, toZone, number, seat, status]
+      properties:
+        segmentId: { $ref: '#/components/schemas/Id' }
+        transport: { type: string, enum: [train, flight] }
+        from: { $ref: '#/components/schemas/Id' }
+        to: { $ref: '#/components/schemas/Id' }
+        departure: { $ref: '#/components/schemas/Time' }
+        arrival: { $ref: '#/components/schemas/Time' }
+        fromZone: { $ref: '#/components/schemas/Id' }
+        toZone: { $ref: '#/components/schemas/Id' }
+        number: { $ref: '#/components/schemas/Id' }
+        seat: { $ref: '#/components/schemas/Id' }
+        status: { type: string, enum: [draft, reserved, issued, used, cancelled] }
+    Ticket:
+      type: object
+      additionalProperties: false
+      required: [passengerId, carrier, segments]
+      properties:
+        passengerId: { $ref: '#/components/schemas/Id' }
+        carrier: { $ref: '#/components/schemas/Id' }
+        ticketNumber: { $ref: '#/components/schemas/Id' }
+        segments: { type: array, minItems: 1, uniqueItems: true, items: { $ref: '#/components/schemas/Segment' } }
+    Night:
+      type: object
+      additionalProperties: false
+      required: [room, date, rateKopecks]
+      properties:
+        room: { $ref: '#/components/schemas/Id' }
+        date: { type: string, format: date }
+        rateKopecks: { $ref: '#/components/schemas/Money' }
+    Hotel:
+      type: object
+      additionalProperties: false
+      required: [property, guestIds, nights]
+      properties:
+        property: { $ref: '#/components/schemas/Id' }
+        guestIds: { type: array, minItems: 1, uniqueItems: true, items: { $ref: '#/components/schemas/Id' } }
+        nights: { type: array, minItems: 1, uniqueItems: true, items: { $ref: '#/components/schemas/Night' } }
+        bookingNumber: { $ref: '#/components/schemas/Id' }
+    Reservation:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status: { type: string, enum: [pending, held, expired, releasing, released, consumed] }
+        expiresAt: { $ref: '#/components/schemas/Time' }
+    Service:
+      type: object
+      additionalProperties: false
+      required: [serviceId, details, cancellationTerms, tariff, status, reservation, verification, retries, access]
+      properties:
+        serviceId: { $ref: '#/components/schemas/Id' }
+        details: { $ref: '#/components/schemas/Details' }
+        cancellationTerms: { $ref: '#/components/schemas/Id' }
+        tariff: { $ref: '#/components/schemas/Id' }
+        status: { type: string, enum: [draft, reserved, issuing, waiting, issued, booked, cancelling, cancelled, used] }
+        reservation: { $ref: '#/components/schemas/Reservation' }
+        verification: { type: string, enum: [pending, valid, invalid, unknown] }
+        checkedAt: { $ref: '#/components/schemas/Time' }
+        retries: { type: integer, minimum: 0, maximum: 5 }
+        caseId: { $ref: '#/components/schemas/Id' }
+        nextRetryAt: { $ref: '#/components/schemas/Time' }
+        access: { type: string, enum: [boarding, early, immediate, voucher] }
+        requiredAt: { $ref: '#/components/schemas/Time' }
+    Document:
+      type: object
+      additionalProperties: false
+      required: [documentId, serviceId, passengerId, version, kind, checkedAt]
+      properties:
+        documentId: { $ref: '#/components/schemas/Id' }
+        serviceId: { $ref: '#/components/schemas/Id' }
+        passengerId: { $ref: '#/components/schemas/Id' }
+        version: { $ref: '#/components/schemas/Version' }
+        kind: { type: string, enum: [receipt, coupon, voucher, admission] }
+        checkedAt: { $ref: '#/components/schemas/Time' }
+    Delivery:
+      type: object
+      additionalProperties: false
+      required: [channel, status]
+      properties:
+        channel: { type: string, enum: [sms, call] }
+        status: { type: string, enum: [created, accepted, delivered, failed, unknown] }
+    Notification:
+      type: object
+      additionalProperties: false
+      required: [eventId, occurredAt, kind, status, action, urgent, deliveries]
+      properties:
+        eventId: { $ref: '#/components/schemas/Id' }
+        occurredAt: { $ref: '#/components/schemas/Time' }
+        kind: { type: string, enum: [payment, issue, waiting, support, document, change, boarding, cancellation, refund, delay] }
+        status: { $ref: '#/components/schemas/Id' }
+        action: { $ref: '#/components/schemas/Id' }
+        urgent: { type: boolean }
+        deadline: { $ref: '#/components/schemas/Time' }
+        deliveries: { type: array, uniqueItems: true, items: { $ref: '#/components/schemas/Delivery' } }
+    Readiness:
+      type: object
+      additionalProperties: false
+      required: [canStart, boarding, reasons]
+      properties:
+        canStart: { type: boolean }
+        boarding: { type: string, enum: [event, schedule, closed] }
+        reasons: { type: array, uniqueItems: true, items: { $ref: '#/components/schemas/Reason' } }
+    Order:
+      type: object
+      additionalProperties: false
+      required: [orderId, tripId, status, quote, passengers, consents, services, gameServiceId, documents, refunds, paidKopecks, refundedKopecks, balanceKopecks, readiness, notifications, history]
+      properties:
+        orderId: { $ref: '#/components/schemas/Id' }
+        tripId: { $ref: '#/components/schemas/Id' }
+        status: { $ref: '#/components/schemas/OrderStatus' }
+        quote: { $ref: '#/components/schemas/Quote' }
+        acceptedVersion: { $ref: '#/components/schemas/Version' }
+        passengers: { type: array, uniqueItems: true, items: { $ref: '#/components/schemas/Passenger' } }
+        consents: { type: array, uniqueItems: true, items: { $ref: '#/components/schemas/ConsentRecord' } }
+        services: { type: array, minItems: 1, uniqueItems: true, items: { $ref: '#/components/schemas/Service' } }
+        gameServiceId: { $ref: '#/components/schemas/Id' }
+        documents: { type: array, uniqueItems: true, items: { $ref: '#/components/schemas/Document' } }
+        payment: { $ref: '#/components/schemas/Payment' }
+        refunds: { type: array, uniqueItems: true, items: { $ref: '#/components/schemas/Refund' } }
+        paidKopecks: { $ref: '#/components/schemas/Money' }
+        refundedKopecks: { $ref: '#/components/schemas/Money' }
+        balanceKopecks: { $ref: '#/components/schemas/Money' }
+        readiness: { $ref: '#/components/schemas/Readiness' }
+        notifications: { type: array, uniqueItems: true, items: { $ref: '#/components/schemas/Notification' } }
+        history: { type: array, minItems: 1, uniqueItems: true, items: { $ref: '#/components/schemas/StatusChange' } }
+    StatusChange:
+      type: object
+      additionalProperties: false
+      required: [occurredAt, status]
+      properties:
+        occurredAt: { $ref: '#/components/schemas/Time' }
+        status: { $ref: '#/components/schemas/Id' }
+        serviceId: { $ref: '#/components/schemas/Id' }
+    Attempt:
+      type: object
+      additionalProperties: false
+      required: [number, occurredAt, result, providerReply]
+      properties:
+        number: { type: integer, minimum: 0, maximum: 5 }
+        occurredAt: { $ref: '#/components/schemas/Time' }
+        result: { type: string, enum: [failed, unknown, confirmed] }
+        providerReply: { $ref: '#/components/schemas/Id' }
+    Case:
+      type: object
+      additionalProperties: false
+      required: [caseId, orderId, serviceId, deadline, status, attempts]
+      properties:
+        caseId: { $ref: '#/components/schemas/Id' }
+        orderId: { $ref: '#/components/schemas/Id' }
+        serviceId: { $ref: '#/components/schemas/Id' }
+        deadline: { $ref: '#/components/schemas/Time' }
+        status: { type: string, enum: [open, in_progress, closed] }
+        attempts: { type: array, uniqueItems: true, items: { $ref: '#/components/schemas/Attempt' } }
+    Cases:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items: { type: array, uniqueItems: true, items: { $ref: '#/components/schemas/Case' } }
+        nextCursor: { $ref: '#/components/schemas/Id' }

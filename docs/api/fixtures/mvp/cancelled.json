@@ -1,0 +1,280 @@
+{
+  "orderId": "order-01",
+  "tripId": "trip-01",
+  "status": "complete",
+  "quote": {
+    "version": 2,
+    "currency": "RUB",
+    "totalKopecks": 900000,
+    "lines": [
+      {"serviceId":"s1","baseKopecks":240000,"totalKopecks":240267},
+      {"serviceId":"s2","baseKopecks":240000,"totalKopecks":240267},
+      {"serviceId":"s3","baseKopecks":120000,"totalKopecks":120133},
+      {"serviceId":"s4","baseKopecks":299000,"totalKopecks":299333}
+    ],
+    "adjustments": [
+      {
+        "id": "fee1",
+        "kind": "service_fee",
+        "amountKopecks": 1000,
+        "recipient": "Сервис",
+        "included": false,
+        "shares": [
+          {"serviceId":"s1","amountKopecks":267},
+          {"serviceId":"s2","amountKopecks":267},
+          {"serviceId":"s3","amountKopecks":133},
+          {"serviceId":"s4","amountKopecks":333}
+        ]
+      },
+      {"id":"tax1","kind":"tax","amountKopecks":9000,"recipient":"Демо-отель","included":true,"serviceId":"s4","shares":[]}
+    ],
+    "validUntil": "2026-12-23T10:30:00+03:00",
+    "changes": ["Обновлен срок брони"]
+  },
+  "acceptedVersion": 2,
+  "passengers": [
+    {"passengerId":"a1","displayName":"Пассажир 1","category":"adult"},
+    {"passengerId":"a2","displayName":"Пассажир 2","category":"adult"},
+    {"passengerId":"a3","displayName":"Пассажир 3","category":"child"}
+  ],
+  "consents": [
+    {
+      "travellerId": "traveller-1",
+      "policyVersion": 1,
+      "authority": "self",
+      "passengerId": "a1",
+      "purpose": "Оформление демонстрационной поездки",
+      "grantedAt": "2026-12-23T10:10:00+03:00",
+      "grantedBy": "owner-1"
+    },
+    {
+      "travellerId": "traveller-2",
+      "policyVersion": 1,
+      "authority": "representative",
+      "passengerId": "a2",
+      "purpose": "Оформление демонстрационной поездки",
+      "grantedAt": "2026-12-23T10:10:00+03:00",
+      "grantedBy": "owner-1"
+    },
+    {
+      "travellerId": "traveller-3",
+      "policyVersion": 1,
+      "authority": "representative",
+      "passengerId": "a3",
+      "purpose": "Оформление демонстрационной поездки",
+      "grantedAt": "2026-12-23T10:10:00+03:00",
+      "grantedBy": "owner-1"
+    }
+  ],
+  "services": [
+    {
+      "serviceId": "s1",
+      "details": {
+        "passengerId": "a1",
+        "carrier": "Демо-перевозчик",
+        "ticketNumber": "DEMO-1",
+        "segments": [
+          {
+            "segmentId": "leg-1",
+            "transport": "train",
+            "from": "Москва",
+            "to": "Ярославль",
+            "departure": "2026-12-24T08:00:00+03:00",
+            "arrival": "2026-12-24T10:35:00+03:00",
+            "number": "Демо-1",
+            "fromZone": "Europe/Moscow",
+            "toZone": "Europe/Moscow",
+            "seat": "1",
+            "status": "issued"
+          },
+          {
+            "segmentId": "leg-2",
+            "transport": "train",
+            "from": "Ярославль",
+            "to": "Москва",
+            "departure": "2026-12-26T12:00:00+03:00",
+            "arrival": "2026-12-26T14:35:00+03:00",
+            "number": "Демо-2",
+            "fromZone": "Europe/Moscow",
+            "toZone": "Europe/Moscow",
+            "seat": "1",
+            "status": "issued"
+          }
+        ]
+      },
+      "cancellationTerms": "Без штрафа до использования",
+      "tariff": "Демо",
+      "status": "issued",
+      "reservation": {"status":"consumed"},
+      "verification": "valid",
+      "checkedAt": "2026-12-24T07:40:00+03:00",
+      "retries": 0,
+      "access": "early",
+      "requiredAt": "2026-12-24T07:30:00+03:00"
+    },
+    {
+      "serviceId": "s2",
+      "details": {
+        "passengerId": "a2",
+        "carrier": "Демо-перевозчик",
+        "ticketNumber": "DEMO-2",
+        "segments": [
+          {
+            "segmentId": "leg-1",
+            "transport": "train",
+            "from": "Москва",
+            "to": "Ярославль",
+            "departure": "2026-12-24T08:00:00+03:00",
+            "arrival": "2026-12-24T10:35:00+03:00",
+            "number": "Демо-1",
+            "fromZone": "Europe/Moscow",
+            "toZone": "Europe/Moscow",
+            "seat": "2",
+            "status": "issued"
+          },
+          {
+            "segmentId": "leg-2",
+            "transport": "train",
+            "from": "Ярославль",
+            "to": "Москва",
+            "departure": "2026-12-26T12:00:00+03:00",
+            "arrival": "2026-12-26T14:35:00+03:00",
+            "number": "Демо-2",
+            "fromZone": "Europe/Moscow",
+            "toZone": "Europe/Moscow",
+            "seat": "2",
+            "status": "issued"
+          }
+        ]
+      },
+      "cancellationTerms": "Без штрафа до использования",
+      "tariff": "Демо",
+      "status": "issued",
+      "reservation": {"status":"consumed"},
+      "verification": "valid",
+      "checkedAt": "2026-12-24T07:40:00+03:00",
+      "retries": 0,
+      "access": "early",
+      "requiredAt": "2026-12-24T07:30:00+03:00"
+    },
+    {
+      "serviceId": "s3",
+      "details": {
+        "passengerId": "a3",
+        "carrier": "Демо-перевозчик",
+        "ticketNumber": "DEMO-3",
+        "segments": [
+          {
+            "segmentId": "leg-1",
+            "transport": "train",
+            "from": "Москва",
+            "to": "Ярославль",
+            "departure": "2026-12-24T08:00:00+03:00",
+            "arrival": "2026-12-24T10:35:00+03:00",
+            "number": "Демо-1",
+            "fromZone": "Europe/Moscow",
+            "toZone": "Europe/Moscow",
+            "seat": "3",
+            "status": "issued"
+          },
+          {
+            "segmentId": "leg-2",
+            "transport": "train",
+            "from": "Ярославль",
+            "to": "Москва",
+            "departure": "2026-12-26T12:00:00+03:00",
+            "arrival": "2026-12-26T14:35:00+03:00",
+            "number": "Демо-2",
+            "fromZone": "Europe/Moscow",
+            "toZone": "Europe/Moscow",
+            "seat": "3",
+            "status": "issued"
+          }
+        ]
+      },
+      "cancellationTerms": "Без штрафа до использования",
+      "tariff": "Демо",
+      "status": "issued",
+      "reservation": {"status":"consumed"},
+      "verification": "valid",
+      "checkedAt": "2026-12-24T07:40:00+03:00",
+      "retries": 0,
+      "access": "early",
+      "requiredAt": "2026-12-24T07:30:00+03:00"
+    },
+    {
+      "serviceId": "s4",
+      "details": {
+        "property": "Демо-отель",
+        "guestIds": ["a1","a2","a3"],
+        "nights": [{"room":"101","date":"2026-12-24","rateKopecks":149500},{"room":"101","date":"2026-12-25","rateKopecks":149500}]
+      },
+      "cancellationTerms": "Без штрафа до использования",
+      "tariff": "Демо",
+      "status": "cancelled",
+      "reservation": {"status":"released"},
+      "verification": "unknown",
+      "checkedAt": "2026-12-24T07:40:00+03:00",
+      "retries": 5,
+      "access": "voucher",
+      "caseId": "case-01"
+    }
+  ],
+  "gameServiceId": "s1",
+  "documents": [
+    {"documentId":"d1","serviceId":"s1","passengerId":"a1","version":1,"kind":"receipt","checkedAt":"2026-12-24T07:40:00+03:00"},
+    {"documentId":"d2","serviceId":"s2","passengerId":"a2","version":1,"kind":"receipt","checkedAt":"2026-12-24T07:40:00+03:00"},
+    {"documentId":"d3","serviceId":"s3","passengerId":"a3","version":1,"kind":"receipt","checkedAt":"2026-12-24T07:40:00+03:00"}
+  ],
+  "payment": {"paymentId":"payment-01","quoteVersion":2,"amountKopecks":900000,"currency":"RUB","status":"partially_refunded"},
+  "refunds": [{"refundId":"return-1","paymentId":"payment-01","serviceIds":["s4"],"amountKopecks":299333,"status":"confirmed"}],
+  "paidKopecks": 900000,
+  "refundedKopecks": 299333,
+  "balanceKopecks": 600667,
+  "readiness": {"canStart":true,"boarding":"event","reasons":[]},
+  "history": [
+    {"occurredAt":"2026-12-23T10:11:00+03:00","status":"reserved"},
+    {"occurredAt":"2026-12-23T10:12:00+03:00","status":"issuing"},
+    {"occurredAt":"2026-12-23T10:13:00+03:00","status":"partial"},
+    {"occurredAt":"2026-12-24T07:40:00+03:00","status":"cancelled","serviceId":"s4"},
+    {"occurredAt":"2026-12-24T07:40:00+03:00","status":"complete"}
+  ],
+  "notifications": [
+    {
+      "eventId": "event-1",
+      "occurredAt": "2026-12-23T10:12:00+03:00",
+      "kind": "payment",
+      "status": "Оплачено",
+      "action": "Проверить заказ",
+      "urgent": false,
+      "deliveries": []
+    },
+    {
+      "eventId": "event-2",
+      "occurredAt": "2026-12-24T07:40:00+03:00",
+      "kind": "boarding",
+      "status": "Посадка открыта",
+      "action": "Открыть билет",
+      "urgent": false,
+      "deliveries": []
+    },
+    {
+      "eventId": "event-3",
+      "occurredAt": "2026-12-24T07:40:00+03:00",
+      "kind": "support",
+      "status": "В ожидании",
+      "action": "Открыть обращение",
+      "urgent": false,
+      "deliveries": []
+    },
+    {
+      "eventId": "event-4",
+      "occurredAt": "2026-12-24T07:40:00+03:00",
+      "kind": "refund",
+      "status": "Возврат подтвержден",
+      "action": "Проверить сумму",
+      "urgent": false,
+      "deliveries": []
+    }
+  ]
+}
