@@ -15,11 +15,13 @@ import (
 
 type testStore struct {
 	key     [32]byte
+	creates int
 	changes int
 	err     error
 }
 
 func (s *testStore) Create(_ context.Context, key [32]byte) (model.Session, error) {
+	s.creates++
 	s.key = key
 	return model.Session{State: model.InitialState()}, s.err
 }
@@ -75,6 +77,21 @@ func send(t *testing.T, h http.Handler, r *http.Request, status int, code string
 		}
 	}
 	return w
+}
+
+func TestHeadDoesNotCreateSession(t *testing.T) {
+	store := &testStore{}
+	h := testAdventure(store)
+	for _, cookie := range []string{"", "invalid", strings.Repeat("A", 43)} {
+		r := httptest.NewRequest(http.MethodHead, path, nil)
+		if cookie != "" {
+			r.AddCookie(&http.Cookie{Name: sessionCookie, Value: cookie})
+		}
+		w := send(t, h, r, http.StatusOK, "")
+		if store.creates != 0 || store.changes != 0 || w.Header().Get("Set-Cookie") != "" || w.Body.Len() != 0 {
+			t.Fatal("HEAD должен вернуть только заголовки без записи сессии")
+		}
+	}
 }
 
 func TestSessionCookie(t *testing.T) {
