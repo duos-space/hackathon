@@ -5,6 +5,7 @@ import { openTrip as open, tripResponse } from '@/test/trip'
 import { generation, journey } from '@/test/adventure'
 import started from '../../../../docs/api/fixtures/started.json'
 import travelling from '../../../../docs/api/fixtures/travelling.json'
+import finished from '../../../../docs/api/fixtures/finished.json'
 
 const endpoint = '/api/v1/adventure'
 const button = (name: string | RegExp) => screen.getByRole('button', { name })
@@ -87,7 +88,7 @@ it('после быстрого ответа двойной клик не отк
   expect(screen.getByText('1 из 5')).toBeVisible()
 })
 
-it.each(['город', 'порядок точек', 'набор открыток'])('не принимает шаг, изменивший %s', async change => {
+it.each(['город', 'порядок точек', 'набор открыток', 'название открытки'])('не принимает шаг, изменивший %s', async change => {
   const initial = journey('travelling', 1)
   const next = journey('travelling', 2)
   const earned = { pointId: 'p1', title: 'Первая', imagePath: '/p1.svg' }
@@ -97,6 +98,7 @@ it.each(['город', 'порядок точек', 'набор открыток
   const request = await open({ ...initial, passport: [earned],
     route: { ...initial.route, points: [solved, ...initial.route.points.slice(1)] } })
   const points = [solved, ...next.route.points.slice(1)]
+  if (change === 'название открытки') earned.title = 'Другая'
   if (change === 'порядок точек') [points[3], points[4]] = [points[4]!, points[3]!]
   const route = { destination: change === 'город' ? 'Калуга' : next.route.destination, points }
   request.mockResolvedValueOnce(Response.json(change === 'набор открыток' ? next : { ...next, route, passport: [earned] }))
@@ -227,6 +229,79 @@ it.each([3, 4])('сверяет позицию %i через GET после пр
   expect(screen.getByText(position + ' из 5')).toBeVisible()
   expect(step()).toBeEnabled()
   expect(request.mock.calls.map(([url]) => url)).toEqual([endpoint, endpoint + '/advance', endpoint])
+  request.mockResolvedValueOnce(Response.json(journey('travelling', position + 1)))
+  await tick(14999)
+  expect(request).toHaveBeenCalledTimes(3)
+  await tick(1)
+  expect(screen.getByText(position + 1 + ' из 5')).toBeVisible()
+})
+
+it.each([3, 4])('после 409 не переносит таймер в новую поездку на позиции %i', async position => {
+  vi.useFakeTimers()
+  const request = await open(travelling)
+  const restored = structuredClone(travelling)
+  restored.position = position
+  restored.revision = 13 + position
+  restored.passport = []
+  if (position === 4) restored.route.points[3] = structuredClone(finished.route.points[3]!)
+  for (const point of restored.route.points.slice(0, position)) {
+    Object.assign(point.task!, { attempts: 0, result: 'unanswered' })
+  }
+  request.mockResolvedValueOnce(new Response(null, { status: 409 }))
+    .mockResolvedValueOnce(tripResponse(restored))
+  fireEvent.click(button('Ускоренная скорость'))
+  fireEvent.click(button('Продолжить'))
+  await tick(5000)
+  fireEvent.click(button('Обновить данные'))
+  await tick(0)
+  expect(screen.getByText(position + ' из 5')).toBeVisible()
+  expect(screen.getByText('0 открыток')).toBeVisible()
+  await tick(15000)
+  expect(request.mock.calls.map(([url]) => url)).toEqual([endpoint, endpoint + '/advance', endpoint])
+  expect(button('Обычная скорость')).toHaveAttribute('aria-pressed', 'true')
+  request.mockResolvedValueOnce(new Response(null, { status: 409 }))
+  fireEvent.click(button('Продолжить'))
+  await tick(15000)
+  expect(request).toHaveBeenLastCalledWith(endpoint + '/advance',
+    expect.objectContaining({ body: JSON.stringify({ revision: restored.revision }) }))
+})
+
+it('не продолжает новую поездку с той же позицией и тем же пустым паспортом', async () => {
+  vi.useFakeTimers()
+  const page = journey('travelling', 3)
+  const request = await open(page)
+  request.mockResolvedValueOnce(new Response(null, { status: 409 }))
+    .mockResolvedValueOnce(tripResponse({ ...page, revision: 13 }))
+  fireEvent.click(button('Продолжить'))
+  await tick(15000)
+  fireEvent.click(button('Обновить данные'))
+  await tick(15000)
+  expect(button('Продолжить')).toBeEnabled()
+  expect(request).toHaveBeenCalledTimes(3)
+})
+
+it.each(['открытка', 'попытка'])('закрывает историю, если на той же позиции потеряна %s', async loss => {
+  vi.useFakeTimers()
+  const request = await open(travelling)
+  const restored = structuredClone(travelling)
+  restored.revision++
+  if (loss === 'открытка') {
+    restored.route.points[0]!.task!.result = 'incorrect'
+    restored.passport = []
+  } else {
+    restored.route.points[0]!.task!.attempts = 1
+  }
+  request.mockResolvedValueOnce(tripResponse(restored))
+  fireEvent.click(button('Продолжить'))
+  fireEvent.click(button(/На карте, Снежный мост/))
+  fireEvent(window, new Event('offline'))
+  fireEvent(window, new Event('online'))
+  fireEvent.click(button('Обновить данные'))
+  await tick(0)
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(button('Продолжить')).toBeEnabled()
+  await tick(15000)
+  expect(request).toHaveBeenCalledTimes(2)
 })
 
 it('останавливается при отключении сети и ждет сверки с сервером', async () => {
@@ -240,6 +315,26 @@ it('останавливается при отключении сети и жд�
   expect(step()).toBeDisabled()
   expect(button('Обновить данные')).toBeEnabled()
   expect(request).toHaveBeenCalledTimes(1)
+})
+
+it('при возврате в начало того же маршрута сбрасывает движение и выбранную историю', async () => {
+  vi.useFakeTimers()
+  const request = await open(journey('travelling', 2))
+  request.mockResolvedValueOnce(tripResponse({ ...journey('travelling'), revision: 12 }))
+    .mockResolvedValueOnce(Response.json({ ...journey('travelling', 1), revision: 13 }))
+  fireEvent.click(button('Продолжить'))
+  fireEvent.click(button(/На карте, Остановка 1/))
+  fireEvent(window, new Event('offline'))
+  fireEvent(window, new Event('online'))
+  fireEvent.click(button('Обновить данные'))
+  await tick(0)
+  expect(button('Поехали')).toBeEnabled()
+  await tick(15000)
+  expect(request).toHaveBeenCalledTimes(2)
+  fireEvent.click(step())
+  await tick(0)
+  expect(screen.getByText('1 из 5')).toBeVisible()
+  expect(screen.queryByRole('dialog')).toBeNull()
 })
 
 it.each(['К маршруту', 'Escape'])('после обрыва во время чтения возвращает фокус к восстановлению (%s)', async close => {

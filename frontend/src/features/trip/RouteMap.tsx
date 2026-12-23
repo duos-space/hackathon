@@ -7,6 +7,7 @@ import { trainOffset } from './trainOffset'
 type Props = {
   points: Journey['route']['points']
   position: number
+  disabled: boolean
   onSelect: (pointId: string, trigger: HTMLElement) => void
 }
 
@@ -14,7 +15,7 @@ function place({ x, y }: { x: number; y: number }) {
   return { left: x * 100 + '%', top: y * 100 + '%' }
 }
 
-export function RouteMap({ points, position, onSelect }: Props) {
+export function RouteMap({ points, position, disabled, onSelect }: Props) {
   const [move, setMove] = useState({ position, animate: false })
   if (position !== move.position) {
     setMove({ position, animate: position === move.position + 1 })
@@ -65,7 +66,7 @@ export function RouteMap({ points, position, onSelect }: Props) {
           const label = closed ? 'закрыта' : active ? 'текущая' : 'пройдена'
           return (
             <button key={point.pointId} style={place(point)} type="button" className="route-pin"
-              tabIndex={-1} disabled={closed} aria-current={active ? 'step' : undefined}
+              tabIndex={-1} disabled={closed || disabled} aria-current={active ? 'step' : undefined}
               aria-label={'На карте, ' + point.name + ', ' + label}
               onClick={event => onSelect(point.pointId, event.currentTarget)}>
               <span>{closed ? <LockKeyhole size={14} /> : active ? i + 1 : <Check size={17} strokeWidth={3} />}</span>

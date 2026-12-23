@@ -10,7 +10,7 @@ import (
 )
 
 var (
-	errSchema   = errors.New("схема adventures несовместима с миграцией")
+	errSchema   = errors.New("схема приложения несовместима с миграцией")
 	errReadOnly = errors.New("MySQL работает только на чтение")
 )
 
@@ -23,6 +23,13 @@ SELECT
         WHERE schema_name = DATABASE() AND options LIKE '%READ ONLY=1%'),
     EXISTS (SELECT 1 FROM information_schema.tables
         WHERE table_schema = DATABASE() AND table_name = 'adventures' AND engine = 'InnoDB')
+    AND (SELECT COUNT(*) = 18 FROM information_schema.tables
+        WHERE table_schema = DATABASE() AND engine = 'InnoDB' AND table_name IN (
+            'orders', 'quotes', 'passengers', 'services', 'order_slots', 'service_slots', 'tickets',
+            'segments', 'flight_segments', 'rail_segments', 'ticket_segments', 'hotel_stays',
+            'room_nights', 'fare_lines', 'fees', 'discounts', 'fee_allocations', 'discount_allocations'))
+    AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE()
+        AND table_name='room_nights' AND column_name='quote_version' AND is_nullable='NO')
     AND (SELECT COUNT(*) = 1 AND MIN(column_name) = 'session_hash' AND COUNT(sub_part) = 0
         FROM information_schema.statistics
         WHERE table_schema = DATABASE() AND table_name = 'adventures' AND index_name = 'PRIMARY')
@@ -91,7 +98,7 @@ func logDatabaseFailure(err error) {
 	case errors.Is(err, errReadOnly):
 		log.Print("Готовность: MySQL работает только на чтение")
 	case errors.Is(err, errSchema):
-		log.Print("Готовность: несовместимая схема adventures")
+		log.Print("Готовность: несовместимая схема приложения")
 	case errors.Is(err, context.DeadlineExceeded):
 		log.Print("Готовность: истекло время проверки MySQL")
 	case errors.As(err, &serverErr):

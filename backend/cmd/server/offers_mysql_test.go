@@ -8,12 +8,15 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/duos-space/hackathon/backend/internal/catalog/testdata"
+	"github.com/duos-space/hackathon/backend/internal/inventory"
 	"github.com/duos-space/hackathon/backend/internal/model"
+	"github.com/duos-space/hackathon/backend/internal/repository"
 	"github.com/duos-space/hackathon/backend/internal/service"
 )
 
@@ -39,13 +42,13 @@ func TestBundledOffers(t *testing.T) {
 			s := model.Session{CatalogVersion: "demo-v1", State: model.InitialState()}
 			query := search
 			query.Mood = tc.mood
-			offers, err := game.Search(s, query)
+			offers, err := game.Search(t.Context(), s, query)
 			if err != nil {
 				t.Fatal(err)
 			}
 			s.State = offers
 			view, err := game.View(s)
-			if err != nil || len(view.Offers) != 3 || view.Offers[0].PriceRub != tc.price {
+			if err != nil || len(view.Offers) != 3 || view.Offers[0].PriceRub.String() != fmt.Sprint(tc.price) {
 				t.Fatalf("неверный порядок или цена конвертов: %v, %v", view.Offers, err)
 			}
 			revealed, err := game.Reveal(s, view.Offers[0].ID)
@@ -213,6 +216,47 @@ func checkTripRestart(t *testing.T, stage string) {
 	if request("GET", "", "").Body.String() != winner.Body.String() {
 		t.Fatal("маршрут не восстановлен")
 	}
+	key := sha256.Sum256([]byte(a.cookie.Value))
+	readChosen := func() *model.Selection {
+		t.Helper()
+		var raw []byte
+		if err := db.QueryRowContext(t.Context(), "SELECT state FROM adventures WHERE session_hash=?", key[:]).Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		state, err := model.DecodeState(raw)
+		if err != nil || state.Selection != nil || state.Chosen == nil || len(state.Chosen.Envelopes) != 1 || state.Chosen.Envelopes[0].Trip == nil {
+			t.Fatal("утрачен расчет выбранного конверта")
+		}
+		e := state.Chosen.Envelopes[0]
+		trip := *e.Trip
+		if trip.OrderID != "" || trip.RouteID != state.RouteID || trip.Quote.Version != 1 {
+			t.Fatal("неверная связь с расчетом")
+		}
+		return state.Chosen
+	}
+	chosen := readChosen()
+	t.Run("ChosenQuote", func(t *testing.T) {
+		e := chosen.Envelopes[0]
+		trip := *e.Trip
+		var count int
+		if err := db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM orders WHERE session_hash=?", key[:]).Scan(&count); err != nil || count != 0 {
+			t.Fatal("заказ создан до согласования")
+		}
+		// Проверяем запись выбранного комплекта в транзакции оформления.
+		tx, err := db.BeginTx(t.Context(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		trip.OrderID = e.ID
+		if err := repository.CreateOrder(t.Context(), tx, key, "demo-v1", trip); err != nil {
+			t.Fatal(err)
+		}
+		var total int64
+		if err := tx.QueryRowContext(t.Context(), "SELECT SUM(total_kopecks) FROM fare_lines WHERE order_id=? AND quote_version=1", trip.OrderID).Scan(&total); err != nil || total != trip.Quote.TotalKopecks {
+			t.Fatal("расчет расходится с конвертом")
+		}
+	})
 	restart := func(rev uint64) {
 		t.Helper()
 		w := request("POST", "/restart", fmt.Sprintf(`{"revision":%d}`, rev))
@@ -229,6 +273,35 @@ func checkTripRestart(t *testing.T, stage string) {
 	}
 	if stage == "revealed" {
 		restart(revealed.Revision)
+		t.Run("ConcurrentRestartDuringSearch", func(t *testing.T) {
+			started, release := make(chan struct{}), make(chan struct{})
+			h = routesWithInventory(db, testVersions(t, "demo-v1"), func(ctx context.Context, id string) ([]inventory.Option, error) {
+				if id == "rail-north" {
+					close(started)
+					select {
+					case <-release:
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					}
+				}
+				return inventory.Demo(ctx, id)
+			})
+			done := make(chan *httptest.ResponseRecorder, 1)
+			go func() { done <- search(5) }()
+			select {
+			case <-started:
+			case w := <-done:
+				t.Fatalf("поиск завершился до обращения к поставщику: %d", w.Code)
+			case <-time.After(3 * time.Second):
+				t.Fatal("поиск не начался")
+			}
+			reset := request("POST", "/restart", `{"revision":5}`)
+			close(release)
+			stale := <-done
+			if reset.Code != 200 || stale.Code != 409 || request("GET", "", "").Body.String() != reset.Body.String() {
+				t.Fatalf("перезапуск %d, ответ старого поиска %d", reset.Code, stale.Code)
+			}
+		})
 		return
 	}
 	// На каждом шаге восстанавливаем состояние из MySQL той же сессии.
@@ -250,6 +323,9 @@ func checkTripRestart(t *testing.T, stage string) {
 		if after.Body.String() != w.Body.String() || json.Unmarshal(after.Body.Bytes(), &view) != nil ||
 			view.Revision != uint64(rev+1) || view.Route == nil || view.Route.Destination != revealed.Route.Destination {
 			t.Fatalf("после %s не восстановлены ревизия или маршрут", action)
+		}
+		if !reflect.DeepEqual(readChosen(), chosen) {
+			t.Fatalf("после %s изменился расчет выбранного конверта", action)
 		}
 		if action == "finish" && (view.Summary == nil || len(view.Summary.VisitedPointIDs) != 5 || view.Summary.CompletedCount != 0) {
 			t.Fatal("не восстановлен итог без наград")
