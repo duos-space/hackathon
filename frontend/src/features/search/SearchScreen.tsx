@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { Mail, RotateCcw } from 'lucide-react'
 import type { Journey, SearchPage } from '@/api/adventure'
-import { createAdventureClient } from '@/api/client'
+import type { createAdventureClient } from '@/api/client'
 import type { Errors, Search } from '@/api/search'
 import { Button } from '@/components/ui/button'
 import { FinishedScreen } from '@/features/trip/FinishedScreen'
@@ -75,8 +75,10 @@ function tripKey(page: Extract<Journey, { stage: 'travelling' }>, sessionVersion
   return JSON.stringify([sessionVersion, startRevision, page.route.destination, ...page.route.points.map(p => p.pointId)])
 }
 
-export function SearchScreen({ aboutOpen = false }: { aboutOpen?: boolean }) {
-  const [client] = useState(createAdventureClient)
+export function SearchScreen({ client, aboutOpen }: {
+  client: ReturnType<typeof createAdventureClient>
+  aboutOpen: boolean
+}) {
   const { adventure: page, pending, paused, warning, sessionVersion, readVersion } = useSyncExternalStore(
     client.subscribe, client.getSnapshot,
   )

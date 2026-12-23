@@ -1,0 +1,79 @@
+import { isText } from '@/api/adventure'
+
+export type Session = {
+  accountId: string
+  displayName: string
+  role: 'user' | 'manager' | 'supervisor'
+  offlineBinding: string
+  expiresAt: string
+  idleExpiresAt: string
+  tripId?: string
+}
+
+export function deadline(session: Session) {
+  return Math.min(Date.parse(session.expiresAt), Date.parse(session.idleExpiresAt))
+}
+
+export function segment(id: string) {
+  if (!isText(id) || id === '.' || id === '..') throw new Error('Неверный идентификатор.')
+  return encodeURIComponent(id)
+}
+
+export class AccountError extends Error {
+  readonly status: number
+  constructor(status: number) {
+    const messages: Record<number, string> = {
+      401: 'Проверьте тестовый логин и пароль.',
+      403: 'Нет доступа к этим данным.',
+      409: 'Данные изменились. Проверьте их и повторите действие.',
+      422: 'Проверьте введенные данные.',
+    }
+    super(messages[status] ?? 'Сервис аккаунта недоступен. Проверьте соединение и обновите данные.')
+    this.status = status
+  }
+}
+
+// Все запросы предыдущего владельца утрачивают силу одновременно.
+let scope = new AbortController()
+export function clearRequests() {
+  scope.abort()
+  scope = new AbortController()
+}
+
+export async function accountRequest<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const signals = [scope.signal, AbortSignal.timeout(8000)]
+  if (options.signal) signals.push(options.signal)
+  const signal = AbortSignal.any(signals)
+  const headers = new Headers(options.headers)
+  if (options.body) headers.set('Content-Type', 'application/json')
+  const login = path === '/session' || path === '/accounts'
+  if (options.method && options.method !== 'GET' && !login && path !== '/session/activity') {
+    headers.set('Idempotency-Key', crypto.randomUUID())
+  }
+  try {
+    const response = await fetch('/api/v1' + path, {
+      ...options, headers, signal, credentials: 'same-origin', cache: 'no-store', redirect: 'error',
+    })
+    signal.throwIfAborted()
+    if (response.status === 401 && !login) window.dispatchEvent(new Event('account-expired'))
+    if (response.status === 204 && options.method === 'DELETE') return undefined as T
+    if (response.status !== 200) throw new AccountError(response.status)
+    const pdf = headers.get('Accept') === 'application/pdf'
+    if (pdf && response.headers.get('Content-Type')?.split(';')[0] !== 'application/pdf') throw new AccountError(0)
+    const result = pdf ? await response.blob() : await response.json()
+    signal.throwIfAborted()
+    if (!result || typeof result !== 'object') throw new AccountError(0)
+    return result
+  } catch (error) {
+    throw error instanceof AccountError ? error : new AccountError(0)
+  }
+}
+
+export async function readSession(path = '/session', options?: RequestInit) {
+  const data = await accountRequest<Session>(path, options)
+  if (![data.accountId, data.displayName, data.offlineBinding].every(isText) ||
+      !['user', 'manager', 'supervisor'].includes(data.role) ||
+      !Number.isFinite(deadline(data))) throw new AccountError(0)
+  if (deadline(data) <= Date.now()) throw new AccountError(401)
+  return data
+}

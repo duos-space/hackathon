@@ -1,0 +1,159 @@
+import { useEffect, useState, type ReactNode } from 'react'
+import { isText } from '@/api/adventure'
+import { accountRequest, segment } from './client'
+
+export const orderStatus = {
+  draft: 'Черновик заказа', reserved: 'Забронировано', paying: 'Ожидается оплата',
+  issuing: 'Оформляем', partial: 'Оформлено частично', complete: 'Заказ оформлен',
+  cancelling: 'Отмена в процессе', cancelled: 'Заказ отменен',
+}
+const serviceStatus = {
+  ...orderStatus, draft: 'Черновик', waiting: 'В ожидании', issued: 'Выписано',
+  booked: 'Бронь подтверждена', cancelled: 'Отменено', used: 'Использовано',
+}
+const refundStatus = {
+  pending: 'Ожидается возврат', checking: 'Проверяем возврат',
+  failed: 'Возврат не прошел', confirmed: 'Возврат подтвержден',
+}
+const titles = { receipt: 'Квитанция', coupon: 'Купон', voucher: 'Ваучер', admission: 'Допуск' }
+type FileInfo = { documentId: string; version: number; kind: keyof typeof titles; passengerId: string }
+type Order = {
+  orderId: string
+  tripId: string
+  status: keyof typeof orderStatus
+  quote: { totalKopecks: number; lines: { serviceId: string; totalKopecks: number }[] }
+  paidKopecks: number
+  refundedKopecks: number
+  passengers: { passengerId: string; displayName: string }[]
+  services: {
+    serviceId: string
+    details: { passengerId: string } | { property: string }
+    status: keyof typeof serviceStatus
+  }[]
+  refunds: { refundId: string; serviceIds: string[]; amountKopecks: number; status: keyof typeof refundStatus }[]
+  history: { occurredAt: string; status: string; serviceId?: string }[]
+  documents: FileInfo[]
+}
+
+const rubles = new Intl.NumberFormat('ru-RU', { style: 'currency', currency: 'RUB' })
+const amount = (kopecks: number) => rubles.formatToParts(BigInt(kopecks) / 100n)
+  .map(part => part.type === 'fraction' ? String(kopecks % 100).padStart(2, '0') : part.value).join('')
+const money = (value: number) => Number.isSafeInteger(value) && value >= 0
+
+function validOrder(data: Order) {
+  return Object.hasOwn(orderStatus, data.status) &&
+    [data.paidKopecks, data.refundedKopecks, data.quote.totalKopecks].every(money) && data.quote.totalKopecks > 0 &&
+    data.quote.lines.every(line => isText(line.serviceId) && money(line.totalKopecks)) &&
+    data.passengers.every(p => isText(p.passengerId) && isText(p.displayName)) &&
+    data.services.every(s => isText(s.serviceId) && Object.hasOwn(serviceStatus, s.status) &&
+      ('property' in s.details ? isText(s.details.property) : isText(s.details.passengerId))) &&
+    data.refunds.every(r => isText(r.refundId) && r.serviceIds.every(isText) &&
+      money(r.amountKopecks) && Object.hasOwn(refundStatus, r.status)) &&
+    data.history.every(h => isText(h.occurredAt) && isText(h.status)) &&
+    data.documents.every(d => segment(d.documentId) && Object.hasOwn(titles, d.kind) &&
+      isText(d.passengerId) && Number.isSafeInteger(d.version) && d.version > 0)
+}
+
+type Props = { tripId: string; orderId: string; children: ReactNode }
+
+export function OrderDetails({ tripId, orderId, children }: Props) {
+  const [order, setOrder] = useState<Order>()
+  const [failed, setFailed] = useState(false)
+  const [selected, setSelected] = useState<FileInfo>()
+  const path = '/orders/' + segment(orderId)
+  useEffect(() => {
+    if (failed) return
+    const controller = new AbortController()
+    const { signal } = controller
+    accountRequest<Order>(path, { signal }).then(data => {
+      if (data.tripId !== tripId || data.orderId !== orderId || !validOrder(data)) throw new Error()
+      if (!signal.aborted) setOrder(data)
+    }).catch(() => { if (!signal.aborted) setFailed(true) })
+    return () => controller.abort()
+  }, [failed, path, tripId, orderId])
+
+  if (failed) return (
+    <>
+      <p role="alert">Заказ и документы недоступны.</p>
+      <button className="account-secondary" onClick={() => setFailed(false)}>Загрузить заказ еще раз</button>
+    </>
+  )
+  if (!order) return <p role="status">Загружаем заказ…</p>
+  const passenger = (id: string) => order.passengers.find(p => p.passengerId === id)?.displayName
+  const names = new Map(order.services.map(({ serviceId, details }) =>
+    [serviceId, 'property' in details ? details.property : 'Билет · ' + (passenger(details.passengerId) ?? serviceId)]))
+  return (
+    <>
+      <section className="account-card space-y-3">
+        <h3 className="text-xl font-bold">Заказ {orderId} · {orderStatus[order.status]}</h3>
+        <p>Стоимость {amount(order.quote.totalKopecks)} · Оплачено {amount(order.paidKopecks)}</p>
+        {order.services.map(({ serviceId, status }) => {
+          const line = order.quote.lines.find(l => l.serviceId === serviceId)
+          return (
+            <p key={serviceId}>
+              <strong>{names.get(serviceId)}</strong> · {serviceStatus[status]}
+              {line && ' · ' + amount(line.totalKopecks)}
+            </p>
+          )
+        })}
+        {order.refunds.map(refund => (
+          <p key={refund.refundId}>
+            {refundStatus[refund.status]} · {amount(refund.amountKopecks)} · {refund.serviceIds.map(id => names.get(id)).join(', ')}
+          </p>
+        ))}
+        <p className="font-semibold">Возвращено {amount(order.refundedKopecks)}</p>
+        <details>
+          <summary className="cursor-pointer">История заказа</summary>
+          {order.history.map(({ occurredAt, status, serviceId }, index) => {
+            const labels = serviceId ? serviceStatus : orderStatus
+            return (
+              <p key={index} className="mt-2">
+                {occurredAt.slice(0, 16).replace('T', ' ')} · {serviceId && names.get(serviceId) + ' · '}
+                {Object.hasOwn(labels, status) ? labels[status as keyof typeof labels] : status}
+              </p>
+            )
+          })}
+        </details>
+      </section>
+      <section className="account-stack">
+        <h3 className="text-xl font-bold">Документы</h3>
+        {!order.documents.length && <p>Доступных документов пока нет.</p>}
+        {order.documents.map(file => (
+          <div key={file.documentId} className="grid gap-2">
+            <button className="account-secondary" aria-expanded={file === selected}
+              onClick={() => setSelected(file === selected ? undefined : file)}>
+              {file === selected ? 'Закрыть' : 'Открыть'} PDF · {titles[file.kind]} · {passenger(file.passengerId) ?? file.passengerId}
+            </button>
+            {file === selected && <Original path={path + '/documents/' + segment(file.documentId) + '/versions/' + file.version} />}
+          </div>
+        ))}
+      </section>
+      {order.status !== 'cancelled' && order.status !== 'cancelling' && children}
+    </>
+  )
+}
+
+function Original({ path }: { path: string }) {
+  const [url, setUrl] = useState<string>()
+  useEffect(() => {
+    const controller = new AbortController()
+    const { signal } = controller
+    let objectUrl: string | undefined
+    accountRequest<Blob>(path, { signal, headers: { Accept: 'application/pdf' } }).then(file => {
+      if (signal.aborted) return
+      objectUrl = URL.createObjectURL(file)
+      setUrl(objectUrl)
+    }).catch(() => { if (!signal.aborted) setUrl('') })
+    return () => {
+      controller.abort()
+      if (objectUrl) URL.revokeObjectURL(objectUrl)
+    }
+  }, [path])
+  if (url === undefined) return <p role="status">Проверяем доступ…</p>
+  if (!url) return <p role="alert">Документ недоступен. Откройте поездку заново.</p>
+  return (
+    <object data={url} aria-label="Оригинал документа" type="application/pdf" className="h-[55dvh] w-full">
+      <a className="underline" href={url} download="document.pdf">Скачать PDF</a>
+    </object>
+  )
+}

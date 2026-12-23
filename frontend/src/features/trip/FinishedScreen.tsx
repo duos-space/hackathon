@@ -57,7 +57,7 @@ export function FinishedScreen({ page, blocked, restarting, onRestart }: Props) 
           <AlertDialog.Content className="passport-dialog max-w-md">
             <AlertDialog.Title className="text-2xl font-bold">Начать новую поездку?</AlertDialog.Title>
             <AlertDialog.Description className="mt-3 leading-relaxed">
-              Маршрут, результаты и собранные открытки удалятся. Вернуть эту поездку не получится.
+              Игра начнется с пустой анкеты. Гостевой прогресс удалится. Заказ и поездка в аккаунте сохранятся.
             </AlertDialog.Description>
             <div className="mt-6 flex flex-wrap justify-end gap-3">
               <AlertDialog.Cancel asChild>

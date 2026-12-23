@@ -1,3 +1,4 @@
+import { guestFetch } from '@/test/guest'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -15,7 +16,7 @@ async function editOffers(status: number, restored: Response, budget?: string) {
     .mockResolvedValueOnce(readResponse(empty))
     .mockResolvedValueOnce(new Response(null, { status }))
     .mockResolvedValueOnce(restored)
-  vi.stubGlobal('fetch', request)
+  guestFetch(request)
   window.history.replaceState(null, '', '/?search')
   render(<App />)
   await user.click(await screen.findByRole('button', { name: 'Изменить условия' }))

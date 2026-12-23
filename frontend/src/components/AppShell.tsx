@@ -9,7 +9,7 @@ function AboutGame({ onOpenChange }: { onOpenChange?: (open: boolean) => void })
       <Dialog.Trigger asChild>
         <Button variant="outline" size="sm" className="shrink-0 gap-2 bg-[#142451] px-3 sm:px-5">
           <CircleHelp size={19} aria-hidden="true" />
-          <span className="max-[22rem]:sr-only">Об игре</span>
+          <span className="max-sm:sr-only">Об игре</span>
         </Button>
       </Dialog.Trigger>
       <Dialog.Portal>
@@ -38,9 +38,9 @@ function AboutGame({ onOpenChange }: { onOpenChange?: (open: boolean) => void })
   )
 }
 
-type Props = { children: ReactNode; onAboutChange?: (open: boolean) => void }
+type Props = { children: ReactNode; account: ReactNode; onAboutChange?: (open: boolean) => void }
 
-export function AppShell({ children, onAboutChange }: Props) {
+export function AppShell({ children, account, onAboutChange }: Props) {
   return (
     <div className="flex min-h-svh flex-col">
       <header className="flex items-center justify-between gap-2 px-4 py-[clamp(0.5rem,3.5svh,1.75rem)] sm:px-[5vw]">
@@ -50,7 +50,10 @@ export function AppShell({ children, onAboutChange }: Props) {
           </span>
           Туту Приключение
         </div>
-        <AboutGame onOpenChange={onAboutChange} />
+        <div className="flex items-center gap-2">
+          <AboutGame onOpenChange={onAboutChange} />
+          {account}
+        </div>
       </header>
       <main className="flex flex-1 flex-col">{children}</main>
     </div>

@@ -180,6 +180,16 @@ export function createAdventureClient() {
 
   return {
     load, send, disconnect,
+    version() {
+      if (active || state.warning || !state.adventure || !generation) return
+      return { generation, revision: state.adventure.revision, stage: state.adventure.stage }
+    },
+    forget() {
+      active?.abort()
+      active = undefined
+      generation = undefined
+      publish({ adventure: undefined, sessionVersion: state.sessionVersion + 1, pending: null, warning: '' })
+    },
     getSnapshot: () => state,
     subscribe(listener: () => void) {
       listeners.add(listener)

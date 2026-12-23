@@ -2,13 +2,18 @@ import { useEffect, useState } from 'react'
 import { AppShell } from '@/components/AppShell'
 import { ConnectionStatus, type ConnectionState } from '@/components/ConnectionStatus'
 import { SearchScreen } from '@/features/search/SearchScreen'
+import { createAdventureClient } from '@/api/client'
+import { AccountMenu } from '@/features/account/AccountMenu'
 
 export function App() {
   const search = new URLSearchParams(window.location.search).has('search')
   const [aboutOpen, setAboutOpen] = useState(false)
+  const [accountOpen, setAccountOpen] = useState(false)
+  const [client] = useState(createAdventureClient)
   return (
-    <AppShell onAboutChange={setAboutOpen}>
-      {search ? <SearchScreen aboutOpen={aboutOpen} /> : <HealthCheck />}
+    <AppShell onAboutChange={setAboutOpen}
+      account={<AccountMenu game={client} search={search} onOpenChange={setAccountOpen} />}>
+      {search ? <SearchScreen client={client} aboutOpen={aboutOpen || accountOpen} /> : <HealthCheck />}
     </AppShell>
   )
 }
