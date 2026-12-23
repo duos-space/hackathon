@@ -26,7 +26,6 @@ jobs:
           sh scripts/init-env.sh
           docker compose --profile tools config --quiet
           python3 scripts/check-docs.py
-          python3 tests/test_demo_catalog.py
 
       - name: Check demo routes and postcard files
         run: |

@@ -18,6 +18,17 @@ type ids map[string]bool
 // В тексте конверта нельзя раскрывать широту с долготой или пару координат карты.
 var coordinatePair = regexp.MustCompile(`(?i)(?:^|[^\d.])\d{1,3}[.,]\d+(?:[\s\p{Z}]*°)?(?:[\s\p{Z}]*[NS])?(?:[\s\p{Z}]*[,;][\s\p{Z}]*|[\s\p{Z}]+)(?:y[\s\p{Z}]*=[\s\p{Z}]*)?[+−-]?\d{1,3}[.,]\d+`)
 
+var labeledCoordinate = regexp.MustCompile(`(?i)(?:широта|долгота)[\s\p{Z}]*[:=]?[\s\p{Z}]*[+−-]?\d{1,3}[.,]\d+|\d{1,3}[.,]\d+[\s\p{Z}]*°?[\s\p{Z}]*(?:[сю]\.?[\s\p{Z}]*ш|[вз]\.?[\s\p{Z}]*д)\.`)
+
+// Короткие даты без союза «и» можно спутать с парой координат.
+const shortDate = `(?:0?[1-9]|[12]\d|3[01])\.(?:0[1-9]|1[0-2])`
+
+var dateList = regexp.MustCompile(`(?i)(?:^|[^\d.])(?:` + shortDate + `,[\s\p{Z}]+)+` + shortDate + `[\s\p{Z}]+и[\s\p{Z}]+` + shortDate + `(?:\D|$)`)
+
+func hasCoordinates(text string) bool {
+	return labeledCoordinate.MatchString(text) || coordinatePair.MatchString(dateList.ReplaceAllString(text, " "))
+}
+
 func validID(id string) bool { return id != "" && strings.TrimSpace(id) == id }
 
 func (seen ids) add(id string) bool {
@@ -120,7 +131,7 @@ func (v *Version) validate(public fs.FS) error {
 		if v.MentionsCity(o.Atmosphere) || slices.ContainsFunc(o.Hints, v.MentionsCity) {
 			return fmt.Errorf("предложение %d: город в тексте конверта", i+1)
 		}
-		if coordinatePair.MatchString(o.Atmosphere) || slices.ContainsFunc(o.Hints, coordinatePair.MatchString) {
+		if hasCoordinates(o.Atmosphere) || slices.ContainsFunc(o.Hints, hasCoordinates) {
 			return fmt.Errorf("предложение %d: координаты в тексте конверта", i+1)
 		}
 		if Matches(demo, o, route.DestinationCityID) {

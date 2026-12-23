@@ -241,6 +241,10 @@ func TestOfferTextRejectsCoordinates(t *testing.T) {
 		"У реки -57.6261 +39.8845",
 		"Уютный двор 57.6261° N, 39.8845° E",
 		"На карте x=0,45, y=0,65",
+		"Широта 57.6261, долгота 39.8845",
+		"57.6261° с. ш., 39.8845° в. д.",
+		"Дни ярмарки 24.12, 25.12 и 26.12. Место 57.6261, 39.8845",
+		"Координаты 24.12, 25.12",
 	} {
 		for _, field := range []string{"atmosphere", "hints"} {
 			t.Run(field+"/"+text, func(t *testing.T) {
@@ -257,7 +261,7 @@ func TestOfferTextRejectsCoordinates(t *testing.T) {
 		}
 	}
 	d, public := fixture(t)
-	d.Offers[0].Hints = []string{"До реки 1,5 км, прогулка займет 30 минут", "Дни ярмарки 24.12.2026, 25.12.2026"}
+	d.Offers[0].Hints = []string{"До реки 1,5 км, прогулка займет 30 минут", "Дни ярмарки 24.12.2026, 25.12.2026", "Дни ярмарки 24.12, 25.12 и 26.12"}
 	if _, err := Load(files(t, d), public); err != nil {
 		t.Fatal(err)
 	}

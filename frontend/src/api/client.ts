@@ -94,12 +94,13 @@ export function createAdventureClient() {
       if (response.status !== 200) throw new Error()
       const created = !command && response.headers.get('X-Adventure-Session-Created') === 'true'
       const nextGeneration = command ? generation : response.headers.get(generationHeader)
-      const replaced = created || (!command && !!nextGeneration && nextGeneration !== generation)
+      const validGeneration = !!nextGeneration && /^[A-Za-z0-9_-]{43}$/.test(nextGeneration)
+      const replaced = created || (validGeneration && nextGeneration !== generation)
       if (replaced && previous) {
         // Другая вкладка могла заменить cookie, пока текущая показывала прежнюю поездку.
         publish({ adventure: undefined, warning: '', sessionVersion: state.sessionVersion + 1 })
       }
-      if (!nextGeneration || !/^[A-Za-z0-9_-]{43}$/.test(nextGeneration)) throw new Error()
+      if (!validGeneration) throw new Error()
       const next = parseAdventure(await response.json())
       if (active !== controller) return
       if (created && (next.stage !== 'form' || next.revision !== 0)) throw new Error()
