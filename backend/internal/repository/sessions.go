@@ -15,12 +15,12 @@ const schemaVersion = 1
 type Sessions struct {
 	DB             *sql.DB
 	CatalogVersion string
-	ValidState     func(model.State) bool
+	ValidState     func(string, model.State) bool
 }
 
 func (s Sessions) Create(ctx context.Context, key [32]byte) (model.Session, error) {
-	session := model.Session{State: model.InitialState()}
-	if s.CatalogVersion == "" || !s.ValidState(session.State) {
+	session := model.Session{CatalogVersion: s.CatalogVersion, State: model.InitialState()}
+	if s.CatalogVersion == "" || !s.ValidState(session.CatalogVersion, session.State) {
 		return model.Session{}, model.ErrInvalidState
 	}
 	data, err := json.Marshal(session.State)
@@ -43,20 +43,19 @@ func (s Sessions) Read(ctx context.Context, key [32]byte) (model.Session, error)
 func (s Sessions) scan(row *sql.Row) (model.Session, error) {
 	var session model.Session
 	var schema uint16
-	var catalog string
 	var data []byte
-	err := row.Scan(&session.Revision, &schema, &catalog, &data)
+	err := row.Scan(&session.Revision, &schema, &session.CatalogVersion, &data)
 	if errors.Is(err, sql.ErrNoRows) {
 		return model.Session{}, model.ErrSessionRequired
 	}
 	if err != nil {
 		return model.Session{}, err
 	}
-	if schema != schemaVersion || catalog != s.CatalogVersion {
+	if schema != schemaVersion || session.CatalogVersion == "" {
 		return model.Session{}, model.ErrInvalidState
 	}
 	session.State, err = model.DecodeState(data)
-	if err != nil || !s.ValidState(session.State) {
+	if err != nil || !s.ValidState(session.CatalogVersion, session.State) {
 		return model.Session{}, model.ErrInvalidState
 	}
 	return session, nil
@@ -83,7 +82,7 @@ func (s Sessions) Change(ctx context.Context, key [32]byte, revision uint64, app
 	if err != nil {
 		return model.Session{}, err
 	}
-	if !s.ValidState(next) {
+	if !s.ValidState(session.CatalogVersion, next) {
 		return model.Session{}, model.ErrInvalidState
 	}
 	data, err := json.Marshal(next)
@@ -105,5 +104,7 @@ func (s Sessions) Change(ctx context.Context, key [32]byte, revision uint64, app
 	if err := tx.Commit(); err != nil {
 		return model.Session{}, err
 	}
-	return model.Session{Revision: revision + 1, State: next}, nil
+	session.Revision++
+	session.State = next
+	return session, nil
 }

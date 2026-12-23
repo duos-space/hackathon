@@ -55,7 +55,7 @@ func TestMySQLHealth(t *testing.T) {
 		t.Fatal("проверьте часовой пояс и пользователя MySQL")
 	}
 
-	valid := true
+	versions := &testCatalog{current: "demo-v1"}
 	h := routes(db, nil)
 	check := func(want int) {
 		t.Helper()
@@ -71,7 +71,7 @@ func TestMySQLHealth(t *testing.T) {
 		return n, err
 	}
 	check(503)
-	h = routes(db, func() bool { return valid })
+	h = routes(db, versions)
 	before, err := count()
 	if phase == "absent" {
 		var sqlErr *mysql.MySQLError
@@ -85,9 +85,9 @@ func TestMySQLHealth(t *testing.T) {
 		t.Fatal("таблица adventures недоступна")
 	}
 	check(200)
-	valid = false
+	versions.current = ""
 	check(503)
-	valid = true
+	versions.current = "demo-v1"
 	check(200)
 	db.SetMaxIdleConns(0)
 	offline.Store(true)

@@ -24,7 +24,7 @@ type SessionStore interface {
 
 type Adventure struct {
 	Store        SessionStore
-	Dictionaries model.Dictionaries
+	Dictionaries func(string) (model.Dictionaries, error)
 }
 
 func (a Adventure) Handler() http.Handler {
@@ -93,6 +93,10 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 }
 
 func (a Adventure) respond(w http.ResponseWriter, session model.Session, err error) {
+	var dictionaries model.Dictionaries
+	if err == nil {
+		dictionaries, err = a.Dictionaries(session.CatalogVersion)
+	}
 	switch {
 	case errors.Is(err, model.ErrSessionRequired):
 		writeJSON(w, 401, apiError{Code: "session_required", Message: "Сессия потеряна. Обновите страницу."})
@@ -106,7 +110,7 @@ func (a Adventure) respond(w http.ResponseWriter, session model.Session, err err
 		// Не сериализуем внутренний снимок и ключ сессии в публичный ответ.
 		writeJSON(w, 200, map[string]any{
 			"stage": session.State.Stage, "position": session.State.Position, "revision": session.Revision,
-			"offers": []any{}, "passport": []any{}, "dictionaries": a.Dictionaries,
+			"offers": []any{}, "passport": []any{}, "dictionaries": dictionaries,
 		})
 	}
 }

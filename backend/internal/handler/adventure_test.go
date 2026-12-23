@@ -43,6 +43,12 @@ func (s *testStore) Change(_ context.Context, key [32]byte, rev uint64, apply mo
 	return model.Session{State: next, Revision: rev + 1}, err
 }
 
+func testAdventure(store SessionStore) http.Handler {
+	return Adventure{Store: store, Dictionaries: func(string) (model.Dictionaries, error) {
+		return model.Dictionaries{CatalogVersion: "demo-v1"}, nil
+	}}.Handler()
+}
+
 const path = "/api/v1/adventure"
 
 func send(t *testing.T, h http.Handler, r *http.Request, status int, code string) *httptest.ResponseRecorder {
@@ -73,7 +79,7 @@ func TestSessionCookie(t *testing.T) {
 		{"http://demo.test", "https", true},
 	} {
 		store := &testStore{}
-		h := Adventure{Store: store}.Handler()
+		h := testAdventure(store)
 		r := httptest.NewRequest("GET", tc.url+path, nil)
 		r.Header.Set("X-Forwarded-Proto", tc.forwarded)
 		w := send(t, h, r, 200, "")
@@ -101,7 +107,7 @@ func TestSessionCookie(t *testing.T) {
 func TestRestartValidation(t *testing.T) {
 	const valid = `{"revision":0}`
 	store := &testStore{}
-	h := Adventure{Store: store}.Handler()
+	h := testAdventure(store)
 	cookie := send(t, h, httptest.NewRequest("GET", path, nil), 200, "").Result().Cookies()[0]
 	request := func(body string) *http.Request {
 		r := httptest.NewRequest("POST", "https://demo.test"+path+"/restart", strings.NewReader(body))

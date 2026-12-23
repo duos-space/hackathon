@@ -43,8 +43,9 @@ func DecodeState(data []byte) (State, error) {
 }
 
 type Session struct {
-	Revision uint64
-	State    State
+	CatalogVersion string
+	Revision       uint64
+	State          State
 }
 
 // Command выполняется под блокировкой строки. Ошибка отменяет всю команду.
@@ -52,17 +53,4 @@ type Command func(State) (State, error)
 
 func Restart(State) (State, error) {
 	return InitialState(), nil
-}
-
-type Choice struct {
-	ID    string `json:"id"`
-	Label string `json:"label"`
-}
-
-type Dictionaries struct {
-	CatalogVersion string   `json:"catalogVersion"`
-	Cities         []Choice `json:"cities"`
-	OriginCityIDs  []string `json:"originCityIds"`
-	Transports     []Choice `json:"transports"`
-	Moods          []Choice `json:"moods"`
 }
