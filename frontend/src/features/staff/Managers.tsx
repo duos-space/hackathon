@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { isText } from '@/api/adventure'
 import type { Actions } from './StaffScreen'
-import { isPermissions, page, pathId, permissions, request, type Permission, type Page } from './staffApi'
+import { findInPages, isPermissions, page, pathId, permissions, request, type Permission, type Page } from './staffApi'
 
 type Manager = { managerId: string; login: string; permissions: Permission[]; permissionsVersion: number }
 
@@ -12,18 +12,25 @@ function valid(manager: Manager) {
 
 export function Managers({ access, run }: Actions) {
   const [list, setList] = useState<Page<Manager>>()
-  const [cursor, setCursor] = useState('')
   const [removing, setRemoving] = useState<Manager>()
   const [version, setVersion] = useState(0)
   const endpoint = '/staff/managers'
 
-  async function load(next = '') {
-    const query = next ? '?' + new URLSearchParams({ cursor: next }) : ''
-    const data = await page(access, endpoint + query, valid)
+  function show(data?: Page<Manager>) {
     setList(data)
-    setCursor(next)
     setRemoving(undefined)
     setVersion(value => value + 1)
+  }
+
+  async function load(next = '') {
+    const query = next ? '?' + new URLSearchParams({ cursor: next }) : ''
+    show(await page(access, endpoint + query, valid))
+  }
+
+  async function refresh(manager: Manager) {
+    const current = await findInPages(access, endpoint, valid, item => item.managerId === manager.managerId)
+    show(current ? { items: [current] } : undefined)
+    if (!current) return `Менеджер ${manager.login} не найден. Проверьте список сотрудников.`
   }
 
   function create(form: HTMLFormElement) {
@@ -35,9 +42,7 @@ export function Managers({ access, run }: Actions) {
       const created: Manager = await (await request(access, endpoint, { method: 'POST', body })).json()
       if (!valid(created) || created.permissions.length || created.permissionsVersion !== 1) throw new Error()
       form.reset()
-      setRemoving(undefined)
-      setList({ items: [created] })
-      setCursor('')
+      show({ items: [created] })
       return 'Менеджер создан без прав. Выберите разрешения или откройте весь список.'
     }, () => load())
   }
@@ -57,7 +62,7 @@ export function Managers({ access, run }: Actions) {
         item.managerId === updated.managerId ? updated : item) }))
       setRemoving(undefined)
       return 'Права сохранены.'
-    }, () => load(cursor))
+    }, () => refresh(manager))
   }
 
   function remove(manager: Manager) {
@@ -65,7 +70,7 @@ export function Managers({ access, run }: Actions) {
       await request(access, endpoint + '/' + pathId(manager.managerId), { method: 'DELETE' })
       await load()
       return 'Менеджер удален.'
-    }, () => load(cursor))
+    }, () => refresh(manager))
   }
 
   return <>

@@ -9,7 +9,7 @@ import './staff.css'
 export type Actions = {
   access: StaffContext
   can: (permission: Permission) => boolean
-  run: (action: () => Promise<void | string>, refresh?: () => Promise<void>) => void
+  run: (action: () => Promise<void | string>, refresh?: () => Promise<void | string>) => void
 }
 
 function Workspace({ access }: { access: StaffContext }) {
@@ -21,7 +21,7 @@ function Workspace({ access }: { access: StaffContext }) {
   const supervisor = access.session.role === 'supervisor'
   const can = (permission: Permission) => supervisor || access.session.permissions.includes(permission)
 
-  async function run(action: () => Promise<void | string>, refresh?: () => Promise<void>) {
+  const run: Actions['run'] = async (action, refresh) => {
     if (lock.current || blocked || access.signal.aborted) return
     lock.current = true
     setBusy(true)
@@ -35,8 +35,8 @@ function Workspace({ access }: { access: StaffContext }) {
       } catch (error) {
         if (error instanceof InvalidInput) setMessage(error.message)
         else if (error instanceof Conflict && refresh) {
-          await refresh()
-          setMessage('Конфликт при сохранении. Данные обновлены. Проверьте их перед изменением.')
+          const notice = await refresh()
+          setMessage(notice || 'Конфликт при сохранении. Данные обновлены. Проверьте их перед изменением.')
         } else throw error
       }
     } catch {

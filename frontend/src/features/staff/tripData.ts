@@ -1,6 +1,6 @@
 import { isText, parseAdventure, type Journey } from '@/api/adventure'
 import type { StaffContext } from './StaffAccess'
-import { page, pathId, request } from './staffApi'
+import { findInPages, page, pathId, request } from './staffApi'
 
 export const stages = { revealed: 'Предстоит', travelling: 'В пути', finished: 'Завершена' }
 export const orders = {
@@ -16,7 +16,7 @@ export type Summary = { tripId: string; destination: string; stage: keyof typeof
 export type Service = {
   serviceId: string; status: keyof typeof statuses; caseId?: string; tariff: string; cancellationTerms: string
   details: { property: string; bookingNumber?: string } | {
-    carrier: string; ticketNumber?: string; segments: { from: string; to: string }[]
+    passengerId: string; carrier: string; ticketNumber?: string; segments: { from: string; to: string }[]
   }
 }
 export type SupportCase = {
@@ -28,10 +28,11 @@ type Order = {
   orderId: string; tripId: string; status: keyof typeof orders
   quote: { version: number; totalKopecks: number }
   paidKopecks: number; payment?: unknown; gameServiceId: string; services: Service[]
-  passengers: { displayName: string }[]; documents: Original[]
+  passengers: { passengerId: string; displayName: string }[]; documents: Original[]
 }
 type Trip = { tripId: string; orderId?: string; adventure: Journey }
-export type Card = { trip: Trip; order?: Omit<Order, 'payment'> & { paymentStarted: boolean } }
+type CardOrder = Omit<Order, 'payment' | 'passengers'> & { paymentStarted: boolean; labels: Map<string, string> }
+export type Card = { trip: Trip; order?: CardOrder }
 
 function positive(value: number) {
   return Number.isSafeInteger(value) && value > 0
@@ -49,9 +50,25 @@ function validService(service: Service) {
     Object.hasOwn(statuses, service.status) && (service.caseId === undefined || isText(service.caseId)) &&
     ('property' in details ? isText(details.property) &&
       (details.bookingNumber === undefined || isText(details.bookingNumber)) :
-      isText(details.carrier) && Array.isArray(details.segments) && details.segments.length > 0 &&
+      isText(details.passengerId) && isText(details.carrier) && Array.isArray(details.segments) && details.segments.length > 0 &&
       details.segments.every(segment => isText(segment?.from) && isText(segment.to)) &&
       (details.ticketNumber === undefined || isText(details.ticketNumber)))
+}
+
+function passengerLabels(order: Order, privateAccess: boolean) {
+  const labels = new Map<string, string>()
+  order.passengers.forEach(({ passengerId, displayName }, index) => {
+    if (!isText(passengerId) || !isText(displayName) || labels.has(passengerId)) throw new Error()
+    const number = `Пассажир №${index + 1}`
+    labels.set(passengerId, privateAccess ? `${displayName} · ${number}` : number)
+  })
+  // В черновике до выбора пассажиров ID обозначает место группы, общее для всех его билетов.
+  for (const { details } of order.services) {
+    if ('property' in details || labels.has(details.passengerId)) continue
+    if (order.status !== 'draft' || order.passengers.length) throw new Error()
+    labels.set(details.passengerId, `Место в группе №${labels.size + 1}`)
+  }
+  return labels
 }
 
 export async function readCard(access: StaffContext, tripId: string, response?: Response): Promise<Card> {
@@ -65,7 +82,7 @@ export async function readCard(access: StaffContext, tripId: string, response?: 
       !Array.isArray(order.services) || !order.services.every(validService) ||
       !order.services.some(service => service.serviceId === order.gameServiceId) ||
       new Set(order.services.map(service => service.serviceId)).size !== order.services.length ||
-      !Array.isArray(order.passengers) || !order.passengers.every(person => isText(person?.displayName)) ||
+      !Array.isArray(order.passengers) ||
       !Array.isArray(order.documents) || !order.documents.every(doc => isText(doc?.documentId) &&
         isText(doc.serviceId) && positive(doc.version))) throw new Error()
   // Храним в карточке только используемые поля. Обезличивание ответа выполняет сервер.
@@ -74,29 +91,20 @@ export async function readCard(access: StaffContext, tripId: string, response?: 
     serviceId, status, caseId, tariff, cancellationTerms,
     details: 'property' in details
       ? { property: details.property, bookingNumber: privateAccess ? details.bookingNumber : undefined }
-      : { carrier: details.carrier, ticketNumber: privateAccess ? details.ticketNumber : undefined,
+      : { passengerId: details.passengerId, carrier: details.carrier, ticketNumber: privateAccess ? details.ticketNumber : undefined,
           segments: details.segments.map(({ from, to }) => ({ from, to })) },
   }))
   return { trip, order: {
     tripId, orderId: order.orderId, status: order.status, gameServiceId: order.gameServiceId, services,
     quote: { version: order.quote.version, totalKopecks: order.quote.totalKopecks },
     paidKopecks: order.paidKopecks, paymentStarted: order.payment !== undefined,
-    passengers: privateAccess ? order.passengers : [], documents: privateAccess ? order.documents : [],
+    labels: passengerLabels(order, privateAccess), documents: privateAccess ? order.documents : [],
   } }
 }
 
-export async function findCase(access: StaffContext, orderId: string, service: Service) {
-  const seen = new Set<string>()
-  let query = ''
-  do {
-    const { items, nextCursor } = await page<SupportCase>(access, '/staff/cases' + query, item =>
-      isText(item?.caseId) && isText(item.serviceId) && isText(item.orderId) && Array.isArray(item.attempts) &&
-      Object.hasOwn(cases, item.status) && isText(item.deadline) && Number.isFinite(Date.parse(item.deadline)))
-    const match = items.find(item => item.caseId === service.caseId && item.orderId === orderId &&
-      item.serviceId === service.serviceId)
-    if (match || !nextCursor) return match
-    if (seen.has(nextCursor)) throw new Error()
-    seen.add(nextCursor)
-    query = '?' + new URLSearchParams({ cursor: nextCursor })
-  } while (!access.signal.aborted)
+export function findCase(access: StaffContext, orderId: string, service: Service) {
+  return findInPages<SupportCase>(access, '/staff/cases', item =>
+    isText(item?.caseId) && isText(item.serviceId) && isText(item.orderId) && Array.isArray(item.attempts) &&
+    Object.hasOwn(cases, item.status) && isText(item.deadline) && Number.isFinite(Date.parse(item.deadline)),
+  item => item.caseId === service.caseId && item.orderId === orderId && item.serviceId === service.serviceId)
 }

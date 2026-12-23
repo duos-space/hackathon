@@ -81,7 +81,6 @@ function CardView({ card, actions, replace }: { card: Card; actions: Actions; re
     {!order ? <p>Заказ пока не создан.</p> : <>
       <h3>Заказ {order.orderId} · {orders[order.status]}</h3>
       <p>Расчет №{order.quote.version} · {(order.quote.totalKopecks / 100).toLocaleString('ru-RU')} ₽</p>
-      {showPrivate && <p>{order.passengers.map(person => person.displayName).join(', ')}</p>}
       {editable && <p>Оставьте нужные услуги. Билет игрового маршрута обязателен.</p>}
       {order.services.map(service => {
         const { serviceId, details } = service
@@ -97,7 +96,8 @@ function CardView({ card, actions, replace }: { card: Card; actions: Actions; re
               {editable && <input type="checkbox" disabled={serviceId === order.gameServiceId}
                 checked={selected.includes(serviceId)} onChange={event => setSelected(event.target.checked
                   ? [...selected, serviceId] : selected.filter(id => id !== serviceId))} />}
-              <strong>{title} · {serviceId}</strong>
+              <strong>{!hotel && <span className="block">{order.labels.get(details.passengerId)}</span>}
+                {title} · {serviceId}</strong>
             </label>
             <p>{statuses[service.status]} · {service.tariff} · {service.cancellationTerms}</p>
             {showPrivate && number && <p>{hotel ? 'Бронь' : 'Билет'} №{number}</p>}
@@ -121,8 +121,7 @@ function CardView({ card, actions, replace }: { card: Card; actions: Actions; re
 
 export function Trips(actions: Actions) {
   const { run, access } = actions
-  const [result, setResult] = useState<Page<Summary>>()
-  const [filters, setFilters] = useState<URLSearchParams>()
+  const [result, setResult] = useState<Page<Summary> & { filters: URLSearchParams }>()
   const [card, setCard] = useState<Card>()
   const [snapshot, setSnapshot] = useState(0)
 
@@ -133,13 +132,13 @@ export function Trips(actions: Actions) {
 
   function load(query: URLSearchParams) {
     run(async () => {
-      setResult(await search(access, query))
-      setFilters(query)
+      setResult(undefined)
+      setResult({ ...await search(access, query), filters: query })
     })
   }
 
   return <>
-    <form hidden={!!card} className="staff-panel staff-row" onSubmit={event => {
+    <form hidden={!!card} className="staff-panel staff-row" onChange={() => setResult(undefined)} onSubmit={event => {
       event.preventDefault()
       const form = new FormData(event.currentTarget)
       const query = new URLSearchParams({ period: String(form.get('period')) })
@@ -167,7 +166,7 @@ export function Trips(actions: Actions) {
           replace(await readCard(access, item.tripId)))}>Открыть {item.tripId}</button>
       </article>)}
       {result.nextCursor && <button className="staff-button" onClick={() => {
-        const query = new URLSearchParams(filters)
+        const query = new URLSearchParams(result.filters)
         query.set('cursor', result.nextCursor!)
         load(query)
       }}>Следующая страница</button>}

@@ -197,7 +197,7 @@ it('создает без прав, меняет только выбранног
   respond(Response.json({ fields: { login: 'Логин уже занят' } }, { status: 422 }), manager,
     { ...manager, permissions: ['view'], permissionsVersion: 2 }, new Response(null, { status: 204 }), { items: [] })
   await click('Создать без прав')
-  expect(screen.getByText('Логин уже занят')).toBeVisible()
+  expect(screen.getByRole('status')).toHaveTextContent('Логин - Логин уже занят')
   expect(screen.getByLabelText('Логин')).toHaveValue('demo')
   await click('Создать без прав')
   expect(screen.getByLabelText('Пароль')).toHaveValue('')
@@ -229,4 +229,96 @@ it('после конфликта прав заменяет черновик а�
   await click('Все менеджеры')
   expect(screen.getByRole('alert')).toHaveTextContent(/доступ закрыт/)
   expect(screen.queryByText('demo')).toBeNull()
+})
+
+it.each([true, false])('после 409 ищет созданного менеджера по ID, найден на второй странице - %s', async found => {
+  const { api, respond } = await setup([], true)
+  await click('Управление доступом')
+  fireEvent.change(screen.getByLabelText('Логин'), { target: { value: manager.login } })
+  fireEvent.change(screen.getByLabelText('Пароль'), { target: { value: 'demo-only' } })
+  const other = { ...manager, managerId: 'm2', login: 'other' }
+  const current = { ...manager, permissionsVersion: 3, permissions: ['view'] }
+  respond(manager, conflict(), { items: [other], nextCursor: 'a+b' }, { items: found ? [current] : [] })
+  await click('Создать без прав')
+  fireEvent.click(screen.getByLabelText('Возврат'))
+  await click('Сохранить права')
+  expect(api.mock.calls.map(([path, init]) => init.method + ' ' + path)).toEqual([
+    'POST /staff/managers', 'PUT /staff/managers/m1/permissions', 'GET /staff/managers', 'GET /staff/managers?cursor=a%2Bb',
+  ])
+  expect(screen.queryByText('other')).toBeNull()
+  if (found) {
+    expect(screen.getByRole('form', { name: 'demo' })).toHaveTextContent('Версия прав 3')
+    expect(screen.getByLabelText('Просмотр поездок')).toBeChecked()
+    expect(screen.getByLabelText('Возврат')).not.toBeChecked()
+  } else {
+    expect(screen.getByRole('status')).toHaveTextContent(/Менеджер demo не найден/)
+    expect(screen.queryByText('Сохранить права')).toBeNull()
+  }
+})
+
+it('при 422 сохраняет ввод и называет поле с ошибкой', async () => {
+  const { respond } = await setup([], true)
+  await click('Управление доступом')
+  fireEvent.change(screen.getByLabelText('Логин'), { target: { value: 'demo' } })
+  fireEvent.change(screen.getByLabelText('Пароль'), { target: { value: 'test' } })
+  respond(Response.json({ fields: { password: 'Слишком короткий ввод' } }, { status: 422 }))
+  await click('Создать без прав')
+  expect(screen.getByRole('status')).toHaveTextContent(/Пароль.*Слишком короткий ввод/)
+  expect(screen.getByLabelText('Пароль')).toHaveValue('test')
+  expect(screen.getByLabelText('Логин')).toHaveValue('demo')
+})
+
+it('при 422 поиска оставляет новые фильтры без прошлой выдачи и курсора', async () => {
+  const { respond } = await setup(['view'])
+  respond({ items: [summary], nextCursor: 'old' }, Response.json({ fields: { orderId: 'Ошибка ввода' } }, { status: 422 }))
+  await click('Найти поездки')
+  expect(screen.getByText('Следующая страница')).toBeVisible()
+  fireEvent.change(screen.getByLabelText('Период'), { target: { value: 'past' } })
+  fireEvent.change(screen.getByLabelText('Номер заказа'), { target: { value: 'bad' } })
+  await click('Найти поездки')
+  expect(screen.queryByText('Ярославль')).toBeNull()
+  expect(screen.queryByText('Открыть trip-01')).toBeNull()
+  expect(screen.queryByText('Следующая страница')).toBeNull()
+  expect(screen.getByLabelText('Период')).toHaveValue('past')
+  expect(screen.getByLabelText('Номер заказа')).toHaveValue('bad')
+  expect(screen.getByRole('status')).toHaveTextContent(/Номер заказа.*Ошибка ввода/)
+})
+
+const group = [
+  { passengerId: 'a3', displayName: 'Демо Гамма' },
+  { passengerId: 'a1', displayName: 'Демо Альфа' },
+  { passengerId: 'a2', displayName: 'Демо Бета' },
+]
+
+it('связывает билет с пассажиром по ID независимо от порядка в брони', async () => {
+  const { open, api, respond } = await setup(['view', 'protected', 'edit'])
+  const booking = { ...draft, status: 'reserved', passengers: group }
+  await open(revealed, booking)
+  expect(screen.getByLabelText(/s1/)).toHaveAccessibleName(/Демо Альфа/)
+  expect(screen.getByLabelText(/s2/)).toHaveAccessibleName(/Демо Бета/)
+  expect(screen.getByLabelText(/s3/)).toHaveAccessibleName(/Демо Гамма/)
+  fireEvent.click(screen.getByLabelText(/Демо Бета/))
+  respond(revealed, { ...booking, services: booking.services.filter(item => item.serviceId !== 's2'),
+    quote: { ...booking.quote, version: 3 } })
+  await click('Сохранить состав')
+  const patch = api.mock.calls.find(([, init]) => init.method === 'PATCH')
+  expect(JSON.parse(String(patch?.[1].body)).serviceIds).toEqual(['s1', 's3', 's4'])
+})
+
+it('без protected показывает только номер пассажира, в черновике без пассажиров - место группы', async () => {
+  const { open } = await setup(['view', 'edit'])
+  await open(revealed, { ...draft, passengers: group })
+  expect(screen.getByLabelText(/s2/)).toHaveAccessibleName(/Пассажир №3/)
+  expect(screen.queryByText(/Альфа|Бета|Гамма|DEMO-1/)).toBeNull()
+  await click('К результатам')
+  await open(revealed, { ...draft, passengers: [] })
+  expect(screen.getByLabelText(/s2/)).toHaveAccessibleName(/Место в группе №2/)
+  expect(screen.getByLabelText(/s4/)).not.toHaveAccessibleName(/Место в группе/)
+})
+
+it('не дает редактировать билет с неизвестным пассажиром', async () => {
+  const { open } = await setup(['view', 'edit', 'protected'])
+  await open(revealed, { ...draft, passengers: group.slice(1) })
+  expect(screen.getByRole('alert')).toBeVisible()
+  expect(screen.queryByText('Сохранить состав')).toBeNull()
 })
