@@ -120,8 +120,7 @@ async function checkPosition(page, points, position) {
 }
 
 async function travel(page, index, skipped) {
-  const diagnostic = test.info().project.metadata.apiStart
-  const mode = diagnostic || skipped.length || index === 2 ? 'restore' : index === 0 ? 'early' : 'reduced'
+  const mode = skipped.length || index === 2 ? 'restore' : index === 0 ? 'early' : 'reduced'
   const starts = []
   let advances = 0
   page.on('request', request => {
@@ -131,25 +130,20 @@ async function travel(page, index, skipped) {
   const { points, destination } = await reveal(page, index, mode)
   expect(starts).toEqual([])
   expect(new Set(points.map(p => p.task.type))).toEqual(new Set(['single', 'multiple', 'order']))
-  if (diagnostic) {
-    await command(page, 'start', {}, 200)
-    await page.reload()
-  } else {
-    const start = button(page, /Начать (поездку|путешествие)/)
-    await expect(page.getByText(/после оформления и начала посадки/)).toHaveCount(0)
-    await expect(start, 'После раскрытия нужен доступный переход к поездке').toBeVisible()
-    const [response] = await Promise.all([
-      page.waitForResponse('**' + api + '/start', { timeout: 8000 }),
-      activate(start),
-    ])
-    expect(response.request().method()).toBe('POST')
-    expect(response.status()).toBe(200)
-    const state = await response.json()
-    expect(state).toMatchObject({ stage: 'travelling', position: 0, route: { destination } })
-    expect(state.route.points.map(p => p.pointId)).toEqual(points.map(p => p.pointId))
-  }
+  const start = button(page, 'Начать путешествие')
+  await expect(page.getByText(/после оформления и начала посадки/)).toHaveCount(0)
+  await expect(start, 'После раскрытия нужен доступный переход к поездке').toBeVisible()
+  const [response] = await Promise.all([
+    page.waitForResponse('**' + api + '/start', { timeout: 8000 }),
+    activate(start),
+  ])
+  expect(response.request().method()).toBe('POST')
+  expect(response.status()).toBe(200)
+  const state = await response.json()
+  expect(state).toMatchObject({ stage: 'travelling', position: 0, route: { destination } })
+  expect(state.route.points.map(p => p.pointId)).toEqual(points.map(p => p.pointId))
   await expect(page.getByRole('heading', { name: 'Поездка идет' })).toBeVisible()
-  if (!diagnostic) expect(starts).toEqual(['POST'])
+  expect(starts).toEqual(['POST'])
   // Останавливаем время до запуска поезда. Проверки карты и API могут идти дольше шага.
   const now = Date.now()
   await page.clock.install({ time: now })

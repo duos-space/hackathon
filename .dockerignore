@@ -11,7 +11,6 @@
 !frontend/index.html
 !frontend/src/**
 !frontend/public/**
-# Данные для проверки типов тестов анкеты, раскрытия, поездки и финала.
 !docs/api/fixtures/form.json
 !docs/api/fixtures/search.json
 !docs/api/fixtures/offers-0.json
@@ -23,6 +22,15 @@
 !docs/api/fixtures/started.json
 !docs/api/fixtures/travelling.json
 !docs/api/fixtures/finished.json
+!docs/api/fixtures/mvp/itinerary.json
+!docs/api/fixtures/mvp/ready.json
+!docs/api/fixtures/mvp/cancelled.json
+!docs/api/fixtures/mvp/session.json
+!docs/api/fixtures/mvp/consents.json
+!docs/api/fixtures/mvp/payment.json
+!docs/api/fixtures/mvp/trip.json
+!docs/api/fixtures/mvp/partial.json
+!docs/api/fixtures/mvp/cases.json
 
 **/.git
 **/.gitkeep

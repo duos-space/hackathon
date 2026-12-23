@@ -57,6 +57,14 @@
 
 ### События движения на основном стенде
 
+До обновления общей БД на обоих стендах проверьте [пропущенные версии при переходе с #104 или #105](../../backend/migrations/README.md#обновление-существующей-бд) и [порядок миграций](../../backend/migrations/README.md#события-поездки). Версии аккаунтов из #95 должны применяться раньше `20261223234003` или в том же запуске `up`. Это условие действует и при пустом `TRIP_GATEWAY_KEY`.
+
+**AS-IS в репозитории.** [Фрагмент маршрута WSS](../../deploy/trip-events.yaml.in) совместим с HTTP-шаблоном [#26](https://github.com/duos-space/hackathon/issues/26). Перед выпуском добавить его в `paths` перед общим путем. Подставить `ORIGIN_HOST`, `GATEWAY_TOKEN` и отдельный `TRIP_GATEWAY_KEY` из секретов стенда. Использовать 32 случайных байта в hex для каждого ключа. Хранить итоговый файл вне репозитория с доступом только для выпуска. Не записывать заголовки в журналы. Общая HTTP-интеграция не должна передавать клиентские `X-Trip-Gateway-Key` и `X-Yc-Apigateway-Websocket-*`.
+
+Передать приложению на ВМ только `TRIP_GATEWAY_KEY` из двух ключей. Caddy проверяет Authorization, Go сверяет отдельный ключ, событие и ID на `POST /api/internal/trip-events`. Подключить к ВМ сервисный аккаунт с доступом к [Send](https://yandex.cloud/ru/docs/api-gateway/apigateway/websocket/api-ref/Connection/send) и [Disconnect](https://yandex.cloud/ru/docs/api-gateway/apigateway/websocket/api-ref/Connection/disconnect). Проверить доступ контейнера к [сервису метаданных ВМ](https://yandex.cloud/ru/docs/compute/operations/vm-info/get-info). IAM-токен получает Go. Установить [миграции](../../backend/migrations/README.md#события-поездки) и проверить вход владельца.
+
+На резервном стенде и локально оставить `TRIP_GATEWAY_KEY` пустым. Тогда Go обслуживает прямой WebSocket, внутренний маршрут отключен. Прокси сохраняет Upgrade, Cookie, Origin, внешний Host и перезаписывает X-Forwarded-Proto. Готовность HTTP не подтверждает доставку WSS. Отдельно проверить [оба стенда](release.md).
+
 **TO-BE.** В [схеме размещения](../diagrams/deployment.svg) HTTPS обслуживает статику и команды. Для событий выделить `wss://nomads.devs.li/api/v1/trip-events` в спецификации шлюза отдельно от общего HTTP-маршрута. Браузер подключается только при наличии сети. Соединение WSS завершается в API Gateway. До Caddy и Go идут отдельные HTTPS-запросы интеграции согласно [документации Yandex Cloud](https://yandex.cloud/ru/docs/api-gateway/concepts/extensions/websocket).
 
 - Настроить `x-yc-apigateway-websocket-connect`, обязательный `x-yc-apigateway-websocket-message` и `x-yc-apigateway-websocket-disconnect`. Защитить адреса интеграции от прямого вызова клиентом. Принимать тип события и `X-Yc-Apigateway-Websocket-Connection-Id` только от удостоверенного шлюза.

@@ -1,5 +1,5 @@
 import { canSend, isText, parseAdventure, resultStage, type Adventure, type Command } from './adventure'
-import { readAdventure, WebLocksUnavailable } from './session'
+import { readAdventure, sessionMarker, WebLocksUnavailable, withSessionLock } from './session'
 import type { Errors } from './search'
 
 const endpoint = '/api/v1/adventure'
@@ -7,7 +7,9 @@ const generationHeader = 'X-Adventure-Generation'
 type Pending = 'read' | Command['action'] | null
 type Snapshot = {
   adventure?: Adventure
+  generation?: string
   pending: Pending
+  envelopeNumber?: number
   warning: string
   sessionVersion: number
   tripVersion: number
@@ -50,7 +52,14 @@ function confirmsTripChange(before: Adventure, after: Adventure, change: 'advanc
 function confirms(command: Command, before: Adventure, after: Adventure) {
   const { action } = command
   if (after.stage !== resultStage[action] || after.revision !== before.revision + 1) return false
-  if (action === 'start') return after.position === 0
+  if (action === 'start') {
+    return before.stage === 'revealed' && after.stage === 'travelling' && after.position === 0 &&
+      before.route.destination === after.route.destination &&
+      before.route.points.every((point, i) => {
+        const stop = after.route.points[i]
+        return stop?.pointId === point.pointId && stop.name === point.name && stop.x === point.x && stop.y === point.y
+      })
+  }
   if (action === 'advance' || action === 'finish') return confirmsTripChange(before, after, action)
   if (action === 'answer') return confirmsTripChange(before, after, command.data)
   return true
@@ -82,8 +91,12 @@ function failureMessage(action?: Command['action']) {
 export function createAdventureClient() {
   let state: Snapshot = { pending: null, warning: '', sessionVersion: 0, tripVersion: 0, readVersion: 0, paused: true }
   let active: AbortController | undefined
-  let generation: string | undefined
   const listeners = new Set<() => void>()
+  let localMarker: string | null = null
+
+  function replacedByAnotherTab(current: string | null) {
+    return current !== null && current !== localMarker
+  }
 
   function publish(change: Partial<Snapshot>) {
     state = { ...state, ...change }
@@ -94,10 +107,15 @@ export function createAdventureClient() {
 
   async function request(command?: Command): Promise<Errors | undefined> {
     const previous = state.adventure
+    const generation = state.generation
     const controller = new AbortController()
     active = controller
     const action = command?.action
-    publish({ pending: action ?? 'read' })
+    // Номер относится только к этому выбору. После GET маршрут показывается сразу.
+    const envelopeNumber = command?.action === 'reveal' && previous
+      ? previous.offers.findIndex(offer => offer.offerId === command.data.offerId) + 1
+      : undefined
+    publish({ pending: action ?? 'read', envelopeNumber })
     const timeout = window.setTimeout(() => {
       if (active !== controller) return
       active = undefined
@@ -116,10 +134,19 @@ export function createAdventureClient() {
         const data = 'data' in command ? command.data : {}
         options.body = JSON.stringify({ ...data, revision: previous?.revision })
       }
-      const response = action
-        ? await fetch(endpoint + '/' + action, options)
+      const result = action
+        ? await withSessionLock(controller.signal, async () => {
+            if (active !== controller || state.adventure !== previous || state.warning) return
+            if (replacedByAnotherTab(sessionMarker())) {
+              publish({ warning: 'В другой вкладке началась новая сессия. Обновите данные.' })
+              return
+            }
+            const response = await fetch(endpoint + '/' + action, options)
+            return { response, marker: localMarker }
+          })
         : await readAdventure(controller.signal)
-      if (active !== controller) return
+      if (!result || active !== controller) return
+      const { response, marker } = result
       if (response.status === 401) {
         publish({ adventure: undefined, warning: command
           ? 'Не удалось подтвердить сессию. Обновите данные.'
@@ -159,15 +186,6 @@ export function createAdventureClient() {
       if (!validGeneration) throw new Error()
       const next = parseAdventure(await response.json())
       if (active !== controller) return
-      if (action === 'start') {
-        if (previous?.stage !== 'revealed' || next.stage !== 'travelling' ||
-            previous.route.destination !== next.route.destination ||
-            !previous.route.points.every((point, i) => {
-              const stop = next.route.points[i]
-              return stop?.pointId === point.pointId && stop.name === point.name &&
-                stop.x === point.x && stop.y === point.y
-            })) throw new Error()
-      }
       if (created && (next.stage !== 'form' || next.revision !== 0)) throw new Error()
       if (!command && previous?.stage === 'travelling' && previous === state.adventure &&
           next.revision === previous.revision && !confirmsTripChange(previous, next, 'unchanged')) {
@@ -181,11 +199,11 @@ export function createAdventureClient() {
         publish({ warning: 'Получен устаревший ответ. Обновите данные. Если сессия завершилась, перезагрузите страницу.' })
         return
       }
-      generation = nextGeneration
       const restarted = !command && !replaced && previous?.stage === 'travelling' &&
         next.stage === 'travelling' && !continuesTrip(previous, next)
+      localMarker = marker
       publish({
-        adventure: next, warning: '',
+        adventure: next, generation: nextGeneration, warning: '',
         readVersion: state.readVersion + (command ? 0 : 1),
         tripVersion: restarted ? state.tripVersion + 1 : state.tripVersion,
       })

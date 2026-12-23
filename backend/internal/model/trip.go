@@ -12,6 +12,7 @@ import (
 type Trip struct {
 	OrderID, RouteID, OfferID, Cancellation, Hotel, Room string
 	SupplierVersion                                      uint64
+	Access, Tariff                                       string
 	ExpiresAt                                            time.Time
 	Slots                                                []Slot
 	// Старые снимки хранили места группы под именем Passengers.

@@ -255,9 +255,13 @@ func saveQuote(insert orderInsert, trip model.Trip) error {
 			return err
 		}
 	}
+	tariff := trip.Tariff
+	if tariff == "" {
+		tariff = "Демо"
+	}
 	for _, l := range q.Lines {
 		if err := insert(`INSERT INTO fare_lines (order_id, quote_version, service_id, tariff, base_kopecks, total_kopecks)
-			VALUES (?, ?, ?, 'Демо', ?, ?)`, q.Version, l.ServiceID, l.BaseKopecks, l.TotalKopecks); err != nil {
+			VALUES (?, ?, ?, ?, ?, ?)`, q.Version, l.ServiceID, tariff, l.BaseKopecks, l.TotalKopecks); err != nil {
 			return err
 		}
 	}

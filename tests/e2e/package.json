@@ -3,8 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "playwright test",
-    "test:api-start": "playwright test --config=api-start.config.js"
+    "test": "playwright test"
   },
   "devDependencies": {
     "@playwright/test": "1.66.1"

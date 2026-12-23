@@ -33,14 +33,14 @@ func (s *testStore) Create(_ context.Context, key [32]byte) (model.Session, erro
 	return model.Session{CatalogVersion: "demo-v1", State: model.InitialState()}, s.err
 }
 
-func (s *testStore) Read(_ context.Context, key [32]byte) (model.Session, error) {
+func (s *testStore) Read(_ context.Context, key [32]byte, _ [32]byte) (model.Session, error) {
 	if key != s.key {
 		return model.Session{}, model.ErrSessionRequired
 	}
 	return model.Session{CatalogVersion: "demo-v1", State: s.state, Revision: s.revision}, s.err
 }
 
-func (s *testStore) Change(_ context.Context, key [32]byte, rev uint64, apply model.Command) (model.Session, error) {
+func (s *testStore) Change(_ context.Context, key [32]byte, _ [32]byte, rev uint64, apply model.Command) (model.Session, error) {
 	s.changes++
 	if key != s.key {
 		return model.Session{}, model.ErrSessionRequired
@@ -210,16 +210,21 @@ func TestRestartDuplicateCookies(t *testing.T) {
 	checkCommandDuplicateCookies(t, "POST", "/restart", `{"revision":7}`, trip, "form", 0)
 }
 
-func TestSearchDuplicateCookies(t *testing.T) {
+func demoSearchBody(t *testing.T, revision int) string {
+	t.Helper()
 	d, _ := testdata.Fixture(t)
 	body, err := json.Marshal(struct {
 		Revision int `json:"revision"`
 		model.Search
-	}{7, d.Demo})
+	}{revision, d.Demo})
 	if err != nil {
 		t.Fatal(err)
 	}
-	checkCommandDuplicateCookies(t, "PUT", "/search", string(body), model.InitialState(), "offers", 0)
+	return string(body)
+}
+
+func TestSearchDuplicateCookies(t *testing.T) {
+	checkCommandDuplicateCookies(t, "PUT", "/search", demoSearchBody(t, 7), model.InitialState(), "offers", 0)
 }
 
 func TestAdvanceDuplicateCookies(t *testing.T) {
@@ -361,4 +366,51 @@ func TestRestartValidation(t *testing.T) {
 	}
 	store.err = model.ErrActionUnavailable
 	send(t, h, request(valid), 409, "action_unavailable")
+}
+
+func (s *testStore) ReadTrip(ctx context.Context, key, token [32]byte) (model.SavedTrip, error) {
+	session, err := s.Read(ctx, key, token)
+	return model.SavedTrip{Session: session}, err
+}
+
+func TestSessionReplacementFailure(t *testing.T) {
+	store := &testStore{err: errors.New("private")}
+	get := httptest.NewRequest("GET", path, nil)
+	get.AddCookie(&http.Cookie{Name: sessionCookie, Value: strings.Repeat("A", 43)})
+	send(t, testAdventure(t, store), get, 503, "unavailable")
+	if store.creates != 1 {
+		t.Fatal("ожидалась попытка заменить отсутствующую сессию")
+	}
+}
+
+func TestFirstSearchAfterSessionReplacement(t *testing.T) {
+	const origin = "https://demo.test"
+	for _, oldPath := range []string{"/", "/api", "/api/", "/api/v1", "/api/v1/", path} {
+		t.Run(oldPath, func(t *testing.T) {
+			store := &testStore{state: model.InitialState()}
+			h := testAdventure(t, store)
+			jar, _ := cookiejar.New(nil)
+			get := httptest.NewRequest("GET", origin+path, nil)
+			jar.SetCookies(get.URL, []*http.Cookie{{Name: sessionCookie, Value: strings.Repeat("A", 43), Path: oldPath}})
+			for _, c := range jar.Cookies(get.URL) {
+				get.AddCookie(c)
+			}
+			if _, ok := sessionKey(get); !ok {
+				t.Fatal("ожидалась одна корректная cookie отсутствующей сессии")
+			}
+			restored := send(t, h, get, 200, "")
+			jar.SetCookies(get.URL, restored.Result().Cookies())
+			search := httptest.NewRequest("PUT", origin+path+"/search", strings.NewReader(demoSearchBody(t, 0)))
+			search.Header.Set("Origin", origin)
+			search.Header.Set("Content-Type", "application/json")
+			search.Header.Set(generationHeader, restored.Header().Get(generationHeader))
+			for _, c := range jar.Cookies(search.URL) {
+				search.AddCookie(c)
+			}
+			send(t, h, search, 200, "")
+			if store.creates != 1 || store.changes != 1 || store.state.Stage != "offers" || store.revision != 1 {
+				t.Fatal("первый поиск должен сохранить анкету в новой сессии")
+			}
+		})
+	}
 }

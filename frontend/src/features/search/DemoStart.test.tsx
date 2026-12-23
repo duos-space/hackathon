@@ -1,12 +1,15 @@
 import { act, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { SearchScreen } from './SearchScreen'
 import revealed from '../../../../docs/api/fixtures/revealed.json'
 import started from '../../../../docs/api/fixtures/started.json'
 
 const read = (body: unknown) => Response.json(body, { headers: { 'X-Adventure-Generation': 'a'.repeat(43) } })
 const start = () => screen.findByRole('button', { name: /Начать путешествие/ })
+
+beforeEach(() => { vi.stubEnv('MODE', 'game-demo') })
+afterEach(() => { vi.unstubAllEnvs() })
 
 function open() {
   const request = vi.fn<typeof fetch>().mockResolvedValueOnce(read(revealed))
@@ -49,6 +52,10 @@ it('начинает показанную поездку только по ко�
   const request = open().mockReturnValueOnce(pending.promise)
   const button = await start()
   expect(request).toHaveBeenCalledTimes(1)
+  expect(screen.getByRole('heading', { name: revealed.route.destination })).toBeVisible()
+  expect(screen.getAllByRole('listitem').map(item => item.textContent)).toEqual(revealed.route.points.map(p => p.name))
+  expect(screen.queryByRole('button', { name: 'Начать поездку' })).toBeNull()
+  expect(screen.queryByText(/после оформления и начала посадки/)).toBeNull()
   await user.dblClick(button)
   expect(button).toBeDisabled()
   expect(request).toHaveBeenCalledTimes(2)

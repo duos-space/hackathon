@@ -24,7 +24,9 @@ export default async function setup() {
   const project = 'e2e-' + randomUUID()
   const password = () => randomBytes(24).toString('hex')
   const env = {
-    ...process.env, DB_NAME: 'adventure_e2e', DB_USER: 'player', DB_HOST: '127.0.0.1',
+    ...process.env, TRIP_GATEWAY_KEY: '', SUPPLIER_URL: '', SUPPLIER_TOKEN: '',
+    TWILIO_TEST_ACCOUNT_SID: '', TWILIO_TEST_AUTH_TOKEN: '',
+    DB_NAME: 'adventure_e2e', DB_USER: 'player', DB_HOST: '127.0.0.1',
     DB_TLS: 'false', DB_PORT: '0', DB_PASSWORD: password(), MYSQL_ROOT_PASSWORD: password(),
   }
   function compose(...args) {
@@ -49,7 +51,7 @@ export default async function setup() {
     }
   }
   try {
-    await build({ root: frontend, logLevel: 'error' })
+    await build({ root: frontend, mode: 'game-demo', logLevel: 'error' })
     console.log('Одноразовый проект Compose:', project)
     composeStarted = true
     compose('up', '-d', '--wait', '--wait-timeout', '180', 'db')

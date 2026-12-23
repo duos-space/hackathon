@@ -66,7 +66,15 @@ func (a Adventure) reveal(_ context.Context, fields parameters) action {
 	return action{apply: func(session model.Session) (model.State, error) { return a.Game.Reveal(session, id) }}
 }
 
-func readCommand(w http.ResponseWriter, r *http.Request, fields parameters) service.ValidationError {
+func (a Adventure) answer(_ context.Context, fields parameters) action {
+	var pointID string
+	var ids []string
+	fields["pointId"] = &pointID
+	fields["answerIds"] = &ids
+	return action{apply: func(session model.Session) (model.State, error) { return a.Game.Answer(session, pointID, ids) }}
+}
+
+func readCommand(w http.ResponseWriter, r *http.Request, fields parameters, optional ...string) service.ValidationError {
 	invalid := service.ValidationError{"body": "Передайте один JSON-объект с полями команды."}
 	mediaType, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || mediaType != "application/json" || len(r.Header.Values("Content-Type")) != 1 ||
@@ -74,7 +82,12 @@ func readCommand(w http.ResponseWriter, r *http.Request, fields parameters) serv
 		return invalid
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxCommandBytes)
-	d := json.NewDecoder(r.Body)
+	return readFields(r.Body, fields, optional...)
+}
+
+func readFields(body io.Reader, fields parameters, optional ...string) service.ValidationError {
+	invalid := service.ValidationError{"body": "Передайте один JSON-объект с полями команды."}
+	d := json.NewDecoder(body)
 	open, err := d.Token()
 	if err != nil || open != json.Delim('{') {
 		return invalid
@@ -101,6 +114,9 @@ func readCommand(w http.ResponseWriter, r *http.Request, fields parameters) serv
 	if _, err := d.Token(); err != io.EOF {
 		return invalid
 	}
+	for _, key := range optional {
+		delete(fields, key)
+	}
 	for key := range fields {
 		problems[key] = "Заполните поле."
 	}
@@ -115,7 +131,7 @@ func (a Adventure) command(prepare func(context.Context, parameters) action) htt
 		key, ok := sessionKey(r)
 		if !ok {
 			if len(r.CookiesNamed(sessionCookie)) > 1 && sameOrigin(r) {
-				clearDuplicateCookies(w, r)
+				clearOverlappingCookies(w, r)
 			}
 			a.respond(w, model.Session{}, model.ErrSessionRequired)
 			return
@@ -137,7 +153,7 @@ func (a Adventure) command(prepare func(context.Context, parameters) action) htt
 		if cmd.beforeLock {
 			// Вызов поставщика не удерживает транзакцию. Change повторно проверяет
 			// ревизию после получения блокировки, в том числе после перезапуска игры.
-			current, err := a.Store.Read(r.Context(), key)
+			current, err := a.Store.Read(r.Context(), key, accountToken(r))
 			if err != nil {
 				a.respond(w, model.Session{}, err)
 				return
@@ -158,7 +174,7 @@ func (a Adventure) command(prepare func(context.Context, parameters) action) htt
 				return next, nil
 			}
 		}
-		session, err := a.Store.Change(r.Context(), key, revision, func(s model.Session) (model.State, error) {
+		session, err := a.Store.Change(r.Context(), key, accountToken(r), revision, func(s model.Session) (model.State, error) {
 			if len(values) != 1 || values[0] != generation(key) {
 				return model.State{}, model.ErrRevisionConflict
 			}
