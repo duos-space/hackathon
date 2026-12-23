@@ -146,6 +146,7 @@ it('не отправляет действие при изменении пра�
 
 it('игнорирует ответ действия после отзыва и не читает заказ повторно', async () => {
   const { frame, data, request } = staff()
+  data.page = { items: [{ ...ticket, deadline: new Date(Date.now() + 60000).toISOString() }] }
   const deferred = Promise.withResolvers<Response>()
   data.action.mockReturnValue(deferred.promise)
   frame('active')
@@ -503,4 +504,85 @@ it('продлевает доступ только по своевременно
   expect(screen.getByText('Демо-отель')).toBeVisible()
   await act(async () => vi.advanceTimersByTimeAsync(1))
   expect(screen.queryByText('Демо-отель')).toBeNull()
+})
+
+it.each(['invalid', 'unknown'])('сохраняет историю выписки при отдельной проверке посадки (%s)', async verification => {
+  const { frame, data } = staff()
+  const check = { ...boarding, caseId: 'boarding-02' }
+  data.page = { items: [ticket, check] }
+  data.order = { ...ready, services: ready.services.map(s => s.serviceId === ticket.serviceId
+    ? { ...s, caseId: check.caseId, verification } : s) }
+  frame('active')
+  expect(await screen.findByText('История попыток')).toBeVisible()
+  expect(screen.getByText('Обращение case-01')).toBeVisible()
+  expect(screen.getAllByText('Бронь не оформлена')).toHaveLength(6)
+  expect(button(close)).toBeDisabled()
+  expect(screen.queryByText(issue)).toBeNull()
+  expect(data.action).not.toHaveBeenCalled()
+})
+
+it('не разрешает выписку по услуге, ожидающей другого обращения', async () => {
+  const { frame, data } = staff()
+  data.order = { ...partial, services: partial.services.map(s => s.serviceId === ticket.serviceId
+    ? { ...s, caseId: 'other' } : s) }
+  frame('active')
+  expect(await screen.findByRole('alert')).toBeVisible()
+  expect(screen.queryByText(issue)).toBeNull()
+})
+
+it.each(['checking', 'removed', 'different'])('перепроверяет возврат при выборе из старой очереди (%s)', async state => {
+  const { frame, data } = staff(['view', 'refund'], 'manager', '')
+  data.page = { items: [refundCase] }
+  frame('active')
+  const entry = await screen.findByText('Обращение refund-01')
+  const refund = state === 'different' ? { ...refundCase.refund, refundId: 'other' } : { ...refundCase.refund, status: 'checking' }
+  data.page = { items: state === 'removed' ? [] : [{ ...refundCase, refund }] }
+  fireEvent.click(entry)
+  if (state === 'checking') expect(await screen.findByText(/Проверяем$/)).toBeVisible()
+  else expect(await screen.findByRole('alert')).toBeVisible()
+  expect(screen.queryByText(retry)).toBeNull()
+  expect(screen.queryByText(/Возврат other/)).toBeNull()
+  expect(data.action).not.toHaveBeenCalled()
+})
+
+const call = 'Тестовый звонок'
+
+it('убирает звонок в момент истечения срока без обновления карточки', async () => {
+  vi.useFakeTimers()
+  const { frame, data } = staff()
+  data.page = { items: [{ ...ticket, deadline: new Date(Date.now() + 1000).toISOString() }] }
+  frame('active')
+  await act(async () => vi.advanceTimersByTimeAsync(999))
+  expect(button(call)).toBeEnabled()
+  await act(async () => vi.advanceTimersByTimeAsync(1))
+  expect(screen.queryByText(call)).toBeNull()
+  expect(button('Уточнить сведения')).toBeEnabled()
+  expect(data.action).not.toHaveBeenCalled()
+})
+
+it('не отправляет просроченный звонок при задержке таймера', async () => {
+  vi.useFakeTimers()
+  const { frame, data } = staff()
+  data.page = { items: [{ ...ticket, deadline: new Date(Date.now() + 1000).toISOString() }] }
+  frame('active')
+  await act(async () => vi.advanceTimersByTimeAsync(0))
+  const submit = button(call)
+  vi.setSystemTime(Date.now() + 1000)
+  await act(async () => { fireEvent.click(submit) })
+  expect(data.action).not.toHaveBeenCalled()
+  expect(screen.queryByText(call)).toBeNull()
+})
+
+it('после 409 учитывает уже истекший срок звонка из обновленной очереди', async () => {
+  const { frame, data } = staff()
+  data.page = { items: [{ ...ticket, deadline: new Date(Date.now() + 60000).toISOString() }] }
+  data.action.mockImplementation(async () => {
+    data.page = { items: [{ ...ticket, deadline: new Date(Date.now() - 1000).toISOString() }] }
+    return new Response(null, { status: 409 })
+  })
+  frame('active')
+  fireEvent.click(await screen.findByText(call))
+  await screen.findByText(/Состояние изменилось/)
+  expect(screen.queryByText(call)).toBeNull()
+  expect(data.action.mock.calls).toEqual([[{ action: 'call' }]])
 })

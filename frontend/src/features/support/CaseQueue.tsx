@@ -108,7 +108,7 @@ export function CaseQueue({ access }: { access: Access }) {
         </div>
         {view.page.items.length === 0 && <p>Обращений пока нет.</p>}
         {view.page.items.map(ticket => <button className="support-entry" key={ticket.caseId}
-          onClick={() => void run(() => openCard(access, ticket))}>
+          onClick={() => void run(() => reload(access, ticket.caseId, ticket))}>
           <strong>Обращение {ticket.caseId}</strong>
           <span>Заказ {ticket.orderId} · {subject(ticket)}</span>
           <span>{caseStatus[ticket.status]}{'deadline' in ticket && ' · До ' + formatTime(ticket.deadline)}</span>

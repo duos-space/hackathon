@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { CaseDetails } from '../staff/CaseDetails'
 import type { Access } from './access'
@@ -25,6 +26,13 @@ export function CaseCard({ card, session, back, refresh, submit, selection, sele
   const { ticket, service } = card
   const can = (action: Command['action']) => allowed(card, session, action)
   const issuance = 'serviceId' in ticket && ticket.attempts.length > 0
+  const deadline = issuance ? Date.parse(ticket.deadline) : 0
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    if (deadline <= now) return
+    const timer = window.setTimeout(() => setNow(Date.now()), Math.min(deadline - Date.now(), 2147483647))
+    return () => window.clearTimeout(timer)
+  }, [deadline, now])
   const showClose = issuance && ticket.status !== 'closed' &&
     (session.role === 'supervisor' || session.permissions.includes('edit'))
   return <section>
