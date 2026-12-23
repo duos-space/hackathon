@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
+import * as offline from '@/features/offline/storage'
 import { StaffAccess, type StaffContext, type StaffSession } from './StaffAccess'
 
 const binding = { accountId: 'staff-1', offlineBinding: 'session-1' }
@@ -36,7 +37,34 @@ function setup() {
   return { request, session, child, unmount, socket: () => sockets.at(-1)!, access: () => child.mock.calls.at(-1)![0] }
 }
 
-afterEach(() => vi.restoreAllMocks())
+afterEach(() => {
+  vi.restoreAllMocks()
+  localStorage.removeItem(offline.marker)
+})
+
+it.each(['manager', 'supervisor'] as const)('ждет удаления копии пассажира до показа экрана %s', async role => {
+  const cleared = Promise.withResolvers<void>()
+  const clear = vi.spyOn(offline, 'clearCopy').mockReturnValue(cleared.promise)
+  localStorage.setItem(offline.marker, 'passenger')
+  const { session, socket, child } = setup()
+  session.role = role
+  expect(clear).not.toHaveBeenCalled()
+  await socket().sendFrame()
+  expect(clear).toHaveBeenCalledOnce()
+  expect(child).not.toHaveBeenCalled()
+  await act(async () => cleared.resolve())
+  expect(screen.getByText('Сотрудник')).toBeVisible()
+})
+
+it('сохраняет копию при несовпадении канала и сессии и обрыве повторной проверки', async () => {
+  localStorage.setItem(offline.marker, 'passenger')
+  const { socket, request } = setup()
+  await socket().sendFrame({ ...active, offlineBinding: 'other' })
+  request.mockRejectedValueOnce(new TypeError())
+  await socket().sendFrame()
+  expect(screen.getByRole('alert')).toBeVisible()
+  expect(localStorage.getItem(offline.marker)).toBe('passenger')
+})
 
 it('ждет первый active, читает сессию один раз и не продлевает ее фоновыми кадрами', async () => {
   const { request, child, socket } = setup()
