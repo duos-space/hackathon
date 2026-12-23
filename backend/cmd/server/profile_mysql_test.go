@@ -293,4 +293,41 @@ func TestMySQLProfile(t *testing.T) {
 	exec("DELETE FROM account_sessions WHERE token_hash=?", resumedToken[:])
 	request(resumed, "GET", path, "", "", 401)
 	request(resumed, "POST", path+"/resume", selection(one.id, 0), "r2", 401)
+
+	loginLegacy := credentials()
+	// До появления расчета сохранялись только выбранный маршрут и прогресс.
+	legacy := newGame(register(loginLegacy))
+	hash := sha256.Sum256([]byte(legacy.guest.Value))
+	exec(`UPDATE adventures SET revision=2,state=JSON_OBJECT('stage','revealed','position',0,'routeId','rail-south') WHERE session_hash=?`, hash[:])
+	bound := request(legacy, "POST", "/session", strings.TrimSuffix(loginLegacy, "}")+`,"guestRevision":2}`, "", 200)
+	var owner model.AccountSession
+	read(bound, &owner)
+	legacy.account = bound.Result().Cookies()[0]
+	command(legacy, "start", 2, 200)
+	command(legacy, "advance", 3, 200)
+	command(legacy, "restart", 4, 200)
+	if trips := list(legacy, "current"); owner.TripID == "" || len(trips) != 1 || trips[0].ID != owner.TripID {
+		t.Fatal("после сброса потеряна старая поездка")
+	}
+	legacyPath := "/trips/" + owner.TripID
+	checkLegacy := func(w *httptest.ResponseRecorder) {
+		t.Helper()
+		var snapshot service.TripView
+		read(w, &snapshot)
+		if snapshot.ID != owner.TripID || snapshot.Sequence != 1 || snapshot.Adventure.Position != 1 ||
+			len(snapshot.Map.Points) != 5 || snapshot.Map.Points[0].ID != "t1" ||
+			snapshot.Adventure.Route == nil || len(snapshot.Adventure.Route.Points) != 5 ||
+			snapshot.Adventure.Route.Points[0].Task == nil || snapshot.Adventure.Route.Points[1].Task != nil ||
+			strings.Contains(w.Body.String(), `"itinerary":`) {
+			t.Fatal("изменился маршрут, прогресс или состав данных старой поездки")
+		}
+	}
+	checkLegacy(request(legacy, "GET", legacyPath, "", "", 200))
+	checkLegacy(request(legacy, "POST", legacyPath+"/resume", selection(legacy.id, 5), "legacy", 200))
+	var restored service.View
+	read(request(legacy, "GET", "/adventure", "", "", 200), &restored)
+	if restored.Stage != "travelling" || restored.Position != 1 {
+		t.Fatal("прогресс старой поездки не восстановлен")
+	}
+	command(legacy, "advance", int(restored.Revision), 200)
 }

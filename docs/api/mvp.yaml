@@ -1019,7 +1019,11 @@ components:
     Trip:
       type: object
       additionalProperties: false
-      required: [tripId, routeVersion, adventure, itinerary, map, sequence, updatedAt]
+      description: Для старой поездки без сохраненного расчета поле itinerary отсутствует. Маршрут, карта и прогресс доступны без повторного подбора. Для заказа расчет обязателен.
+      required: [tripId, routeVersion, adventure, map, sequence, updatedAt]
+      anyOf:
+        - required: [itinerary]
+        - not: { required: [orderId] }
       properties:
         tripId: { $ref: '#/components/schemas/Id' }
         routeVersion: { $ref: '#/components/schemas/Id' }
