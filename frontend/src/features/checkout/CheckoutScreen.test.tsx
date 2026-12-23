@@ -485,6 +485,7 @@ it('после отказа обновляет брони и разрешает 
   expect(agree).not.toBeChecked()
   expect(button('Перейти к тестовой оплате')).toBeDisabled()
   fireEvent.click(screen.getByText('История уведомлений'))
+  expect(screen.getByRole('link', { name: /Открыть историю/ })).toHaveAttribute('href', '/?notifications=order-01')
   expect(screen.getByText(/Оплата отклонена\. Проверить заказ/)).toBeVisible()
   replies[base] = { ...paying, quote, acceptedVersion: 3, payment }
   fireEvent.click(agree)

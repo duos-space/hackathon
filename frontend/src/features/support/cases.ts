@@ -1,22 +1,13 @@
 import { isText } from '@/api/adventure'
+import { supportCase, type QueueItem, type SupportCase } from '../staff/tripData'
 import { pathId, type Access } from './access'
-import { validTime } from './time'
 
-export const caseStatus = { open: 'Открыто', in_progress: 'В работе', closed: 'Закрыто' }
+export { cases as caseStatus } from '../staff/tripData'
+export type Ticket = QueueItem
 export const attempts = { failed: 'Ошибка', unknown: 'Нет подтверждения', confirmed: 'Подтверждено' }
 const services = {
   draft: 'Черновик', reserved: 'В резерве', issuing: 'Оформляется', waiting: 'В ожидании',
   issued: 'Билет выписан', booked: 'Забронировано', cancelling: 'Отменяется', cancelled: 'Отменено', used: 'Использовано',
-}
-
-export type Ticket = {
-  caseId: string
-  orderId: string
-  serviceId: string
-  status: keyof typeof caseStatus
-  deadline: string
-  attempts: { number: number; occurredAt: string; result: keyof typeof attempts; providerReply: string }[]
-  replacements: { replacementId: string; description: string; validUntil: string }[]
 }
 
 type Service = {
@@ -33,25 +24,14 @@ type Order = {
   services: Service[]
   refunds: { serviceIds: string[]; status: string }[]
 }
-export type Card = { ticket: Ticket; service: Awaited<ReturnType<typeof readService>> }
+export type Card = { ticket: Ticket; service?: Awaited<ReturnType<typeof readService>> }
 export type Page = { items: Ticket[]; nextCursor?: string }
 
-function validTicket(ticket: Ticket) {
-  return isText(ticket?.caseId) && isText(ticket.orderId) && isText(ticket.serviceId) &&
-    validTime(ticket.deadline) && Object.hasOwn(caseStatus, ticket.status) &&
-    Array.isArray(ticket.attempts) && ticket.attempts.every(a => Number.isInteger(a?.number) &&
-      a.number >= 0 && a.number <= 5 && validTime(a.occurredAt) &&
-      Object.hasOwn(attempts, a.result) && isText(a.providerReply)) &&
-    Array.isArray(ticket.replacements) && ticket.replacements.every(r =>
-      isText(r?.replacementId) && isText(r.description) && validTime(r.validUntil))
-}
-
-export async function readPage(access: Access, cursor?: string) {
+export async function readPage(access: Access, cursor?: string): Promise<Page> {
   const path = '/staff/cases' + (cursor ? '?' + new URLSearchParams({ cursor }) : '')
   const page = await access.request(path) as Page
-  if (!Array.isArray(page?.items) || !page.items.every(validTicket) ||
-      (page.nextCursor !== undefined && !isText(page.nextCursor))) throw new Error()
-  return page
+  if (!Array.isArray(page?.items) || (page.nextCursor !== undefined && !isText(page.nextCursor))) throw new Error()
+  return { items: page.items.map(item => supportCase.parse(item)), nextCursor: page.nextCursor }
 }
 
 export async function findTicket(access: Access, id: string) {
@@ -68,10 +48,19 @@ export async function findTicket(access: Access, id: string) {
 }
 
 export function sameTicket(a: Ticket, b: Ticket) {
-  return a.caseId === b.caseId && a.orderId === b.orderId && a.serviceId === b.serviceId
+  if (a.caseId !== b.caseId || a.orderId !== b.orderId) return false
+  if ('refund' in a) return 'refund' in b && a.refund.refundId === b.refund.refundId && a.refund.paymentId === b.refund.paymentId
+  if ('payment' in a) return 'payment' in b && a.payment.paymentId === b.payment.paymentId
+  return 'serviceId' in b && a.serviceId === b.serviceId
 }
 
-export async function readService(access: Access, ticket: Ticket) {
+export function subject(ticket: Ticket) {
+  if ('refund' in ticket) return 'Возврат ' + ticket.refund.refundId
+  if ('payment' in ticket) return 'Платеж ' + ticket.payment.paymentId
+  return (ticket.attempts.length ? 'Выписка ' : 'Проверка посадки ') + ticket.serviceId
+}
+
+export async function readService(access: Access, ticket: SupportCase) {
   const order = await access.request('/orders/' + pathId(ticket.orderId)) as Order
   if (order?.orderId !== ticket.orderId || !Array.isArray(order.services) || !Array.isArray(order.refunds)) throw new Error()
   const matches = order.services.filter(item => item.serviceId === ticket.serviceId)
@@ -84,27 +73,34 @@ export async function readService(access: Access, ticket: Ticket) {
   const total = lines[0]?.totalKopecks
   if (lines.length !== 1 || total === undefined || !Number.isSafeInteger(total) || total < 0 ||
       !Number.isSafeInteger(order.paidKopecks) || order.paidKopecks < 0) throw new Error()
-  const refunds = order.refunds.filter(refund => Array.isArray(refund.serviceIds) && refund.serviceIds.includes(ticket.serviceId))
+  const refunds = order.refunds.filter(refund => refund.serviceIds.includes(ticket.serviceId))
   const refunded = refunds.some(refund => refund.status === 'confirmed')
   const pending = refunds.some(refund => refund.status === 'pending' || refund.status === 'checking')
-  const verified = !pending && ['issued', 'booked', 'used'].includes(service.status) && service.verification === 'valid'
-  const used = service.status === 'used' || service.details.segments?.some(segment => segment.status === 'used')
-  const available = order.paidKopecks > 0 && !used && !pending && !refunded
-  const cancellable = available && ['reserved', 'issuing', 'waiting', 'issued', 'booked'].includes(service.status)
-  const refundable = available && total > 0 && (service.status === 'waiting' || service.status === 'cancelled')
-  const cancelledFree = service.status === 'cancelled' && total === 0 && !pending
-  return {
-    name, status: services[service.status], waiting: !used && service.status === 'waiting',
-    cancellable, refundable, cancelledFree, refunded, verified, pending,
-    canReissue: !used && !['cancelled', 'cancelling'].includes(service.status),
-  }
+  const verified = ['issued', 'booked'].includes(service.status) && service.verification === 'valid'
+  const used = service.status === 'used'
+  const cancelledFree = service.status === 'cancelled' && total === 0
+  const confirmed = !pending && (used || verified || cancelledFree || (service.status === 'cancelled' && refunded))
+  const waiting = order.paidKopecks > 0 && service.status === 'waiting' && !pending && !refunded &&
+    !service.details.segments?.some(segment => segment.status === 'used')
+  return { name, status: services[service.status], waiting, confirmed, cancelledFree, refunded, verified, pending }
 }
 
-export type Command = { action: 'clarify' | 'call' | 'issue' | 'reissue' | 'cancel' | 'refund' | 'close' } |
-  { action: 'replace'; replacementId: string }
+export type Command = { action: 'clarify' | 'call' | 'issue' | 'refund' | 'close' }
 
-export async function execute(access: Access, ticket: Ticket, command: Command) {
-  const data = await access.request('/staff/cases/' + pathId(ticket.caseId) + '/actions', command) as Ticket
-  if (!validTicket(data) || !sameTicket(ticket, data)) throw new Error()
-  return data
+export function allowed({ ticket, service }: Card, session: Access['session'], action: Command['action']) {
+  const can = (permission: string) => session.role === 'supervisor' || session.permissions.includes(permission)
+  if (ticket.status === 'closed') return false
+  if ('refund' in ticket) return action === 'refund' && ticket.refund.status === 'failed' && can('refund')
+  // В очереди посадки нет задания выписки. Даже при ранней передаче выписки есть попытка 0.
+  if (!service || !ticket.attempts.length) return false
+  if (action === 'close') return service.confirmed && can('edit')
+  return action !== 'refund' && service.waiting && can(action === 'issue' ? 'issue' : 'edit')
+}
+
+export async function execute(access: Access, card: Card, command: Command) {
+  if (!allowed(card, access.session, command.action)) throw new Error()
+  const path = '/staff/cases/' + pathId(card.ticket.caseId) + '/actions'
+  const result = supportCase.parse(await access.request(path, command))
+  if (!sameTicket(card.ticket, result)) throw new Error()
+  return result
 }

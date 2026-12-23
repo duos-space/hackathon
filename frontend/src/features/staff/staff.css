@@ -50,7 +50,8 @@
   margin-top: .4rem;
 }
 
-.staff button {
+.staff a.staff-button { display: inline-flex; align-items: center; margin: .25rem .5rem .25rem 0; }
+.staff :is(button, a.staff-button) {
   min-height: 3rem;
   cursor: pointer;
   padding: .65rem 1rem;

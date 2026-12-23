@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Conflict, InvalidCommand, type Access } from './access'
 import {
-  caseStatus, execute, findTicket, readPage, readService, sameTicket,
+  caseStatus, execute, findTicket, readPage, readService, sameTicket, subject,
   type Card, type Command, type Page, type Ticket,
 } from './cases'
 import { CaseCard, type Selection } from './CaseCard'
@@ -12,7 +12,8 @@ type View = { page: Page } | { card: Card; selection?: Selection } | { error: st
 type Props = { access: Access; initialId: string }
 
 async function openCard(access: Access, ticket: Ticket): Promise<View> {
-  return { card: { ticket, service: await readService(access, ticket) } }
+  const service = 'serviceId' in ticket ? await readService(access, ticket) : undefined
+  return { card: { ticket, service } }
 }
 
 async function reload(access: Access, id: string, previous?: Ticket): Promise<View> {
@@ -68,23 +69,20 @@ export function CaseQueue({ access, initialId }: Props) {
   function send(card: Card, command: Command) {
     const { ticket } = card
     void run(async () => {
-      if (command.action === 'replace' && !ticket.replacements.some(item =>
-        item.replacementId === command.replacementId && Date.parse(item.validUntil) > Date.now())) {
-        setNotice('Срок замены истек. Проверьте доступные варианты.')
-        return reload(access, ticket.caseId, ticket)
-      }
       let result: Ticket
       try {
-        result = await execute(access, ticket, command)
+        result = await execute(access, card, command)
       } catch (error) {
         if (access.signal.aborted) throw error
         if (error instanceof InvalidCommand) return { card, selection: { command, fields: error.fields } }
         setNotice(error instanceof Conflict
           ? 'Состояние изменилось. Сверьте данные перед следующим действием.'
-          : 'Ответ не подтвержден. Проверьте результат в заказе. Команда не повторялась.')
+          : 'Ответ не подтвержден. Обновите карточку для проверки результата. Команда не повторялась.')
         return reload(access, ticket.caseId, ticket)
       }
-      setNotice('Команда принята. Проверьте результат по услуге.')
+      setNotice(command.action === 'refund'
+        ? 'Сверка запрошена. Обновите карточку для проверки статуса.'
+        : 'Команда принята. Проверьте результат по услуге.')
       return openCard(access, result)
     })
   }
@@ -105,8 +103,8 @@ export function CaseQueue({ access, initialId }: Props) {
         {view.page.items.map(ticket => <button className="support-entry" key={ticket.caseId}
           onClick={() => void run(() => openCard(access, ticket))}>
           <strong>Обращение {ticket.caseId}</strong>
-          <span>Заказ {ticket.orderId} · Услуга {ticket.serviceId}</span>
-          <span>{caseStatus[ticket.status]} · До {formatTime(ticket.deadline)}</span>
+          <span>Заказ {ticket.orderId} · {subject(ticket)}</span>
+          <span>{caseStatus[ticket.status]}{'deadline' in ticket && ' · До ' + formatTime(ticket.deadline)}</span>
         </button>)}
         {view.page.nextCursor && <Button size="sm" onClick={() => void run(async () => {
           const next = await readPage(access, view.page.nextCursor)

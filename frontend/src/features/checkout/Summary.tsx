@@ -74,6 +74,7 @@ export function Summary({ order, route, onPay, onStart, onDiscard }: Props) {
       </>}
       {order.notifications.length > 0 && <details>
         <summary>История уведомлений</summary>
+        <a className="underline" href={'/?notifications=' + encodeURIComponent(order.orderId)}>Открыть историю со статусами доставки</a>
         {order.notifications.map(event =>
           <p key={event.eventId}>{date(event.occurredAt)} · {event.status}. {event.action}</p>)}
       </details>}
