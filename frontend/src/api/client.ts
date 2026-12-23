@@ -19,16 +19,22 @@ function fieldErrors(value: unknown): Errors {
   return { body: 'Проверьте параметры запроса.' }
 }
 
-function confirmsTripChange(before: Adventure, after: Adventure, answeredId?: string) {
-  if (before.stage !== 'travelling' || after.stage !== 'travelling' ||
-      after.position !== before.position + (answeredId ? 0 : 1) ||
+function confirmsTripChange(before: Adventure, after: Adventure, command: Command) {
+  if (before.stage !== 'travelling' || (after.stage !== 'travelling' && after.stage !== 'finished') ||
+      after.position !== before.position + Number(command.action === 'advance') ||
       after.route.destination !== before.route.destination) return false
+  // Завершение фиксирует уже полученные награды без замены и начисления новых.
+  if (command.action === 'finish' && (before.passport.length !== after.passport.length ||
+      before.passport.some((card, i) => {
+        const next = after.passport[i]
+        return next?.pointId !== card.pointId || next.title !== card.title || next.imagePath !== card.imagePath
+      }))) return false
   // Связь правильных ответов с паспортом уже проверена при чтении снимка.
   return before.route.points.every((point, index) => {
     const next = after.route.points[index]
     if (next?.pointId !== point.pointId || next.name !== point.name ||
         next.x !== point.x || next.y !== point.y) return false
-    if (!answeredId && index === before.position) return next.task?.attempts === 0
+    if (command.action === 'advance' && index === before.position) return next.task?.attempts === 0
     const task = point.task
     const updated = next.task
     if (point.story !== next.story) return false
@@ -36,7 +42,9 @@ function confirmsTripChange(before: Adventure, after: Adventure, answeredId?: st
     if (task.type !== updated.type || task.question !== updated.question ||
         task.options.length !== updated.options.length || task.options.some(({ id, text }, i) =>
           updated.options[i]?.id !== id || updated.options[i]?.text !== text)) return false
-    if (point.pointId === answeredId) return updated.attempts === task.attempts + 1
+    if (command.action === 'answer' && point.pointId === command.data.pointId) {
+      return updated.attempts === task.attempts + 1
+    }
     return task.attempts === updated.attempts && task.result === updated.result
   })
 }
@@ -45,8 +53,9 @@ function confirms(command: Command, before: Adventure, after: Adventure) {
   const { action } = command
   if (after.stage !== resultStage[action] || after.revision !== before.revision + 1) return false
   if (action === 'start') return after.position === 0
-  if (action === 'advance') return confirmsTripChange(before, after)
-  if (action === 'answer') return confirmsTripChange(before, after, command.data.pointId)
+  if (action === 'advance' || action === 'answer' || action === 'finish') {
+    return confirmsTripChange(before, after, command)
+  }
   return true
 }
 

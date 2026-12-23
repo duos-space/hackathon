@@ -1,5 +1,5 @@
 import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from 'react'
-import { BookOpen, Check, ChevronRight, FastForward, LockKeyhole, Mail, MapPin, Pause,
+import { BookOpen, Check, ChevronRight, FastForward, LockKeyhole, MapPin, Pause,
   Play, SkipForward, X } from 'lucide-react'
 import { Dialog } from 'radix-ui'
 import type { Journey } from '@/api/adventure'
@@ -8,6 +8,7 @@ import type { Errors } from '@/api/search'
 import { Button } from '@/components/ui/button'
 import { RouteMap } from './RouteMap'
 import { PointTask } from './PointTask'
+import { PassportDialog } from './Passport'
 import './trip.css'
 
 type Props = {
@@ -17,6 +18,7 @@ type Props = {
   recovery: ReactNode
   onAnswer: (pointId: string, answerIds: string[]) => Promise<Errors | undefined>
   onAdvance: () => Promise<Errors | undefined>
+  onFinish: () => Promise<Errors | undefined>
 }
 
 const speeds = [
@@ -24,8 +26,9 @@ const speeds = [
   { label: 'Ускоренная скорость', value: 3 },
 ]
 const intervalSeconds = 15
+const doubleClickMs = 400
 
-export function TripScreen({ page, paused, pending, recovery, onAnswer, onAdvance }: Props) {
+export function TripScreen({ page, paused, pending, recovery, onAnswer, onAdvance, onFinish }: Props) {
   const { route, position, passport } = page
   const { points } = route
   const arrived = position === points.length
@@ -34,10 +37,11 @@ export function TripScreen({ page, paused, pending, recovery, onAnswer, onAdvanc
   const lastStep = useRef(-Infinity)
   const [speed, setSpeed] = useState(1)
   const [running, setRunning] = useState(false)
+  const [passportOpen, setPassportOpen] = useState(false)
   const [error, setError] = useState('')
   const [selectedId, setSelectedId] = useState<string>()
   const selected = points.find((point, i) => i < position && point.pointId === selectedId)
-  const blocked = paused || !!selected || arrived
+  const blocked = paused || !!selected || passportOpen || arrived
   const playing = running && !blocked
 
   useEffect(() => { heading.current?.focus({ preventScroll: true }) }, [])
@@ -46,7 +50,7 @@ export function TripScreen({ page, paused, pending, recovery, onAnswer, onAdvanc
     // Клиент блокирует параллельные команды. Здесь защищаем и от двух
     // последовательных событий, если первый ответ пришел почти мгновенно.
     const now = performance.now()
-    if (blocked || document.hidden || now - lastStep.current < 400) return
+    if (blocked || document.hidden || now - lastStep.current < doubleClickMs) return
     lastStep.current = now
     setError('')
     const errors = await onAdvance()
@@ -73,15 +77,21 @@ export function TripScreen({ page, paused, pending, recovery, onAnswer, onAdvanc
   }, [playing, speed, page.revision])
 
   function openStory(pointId: string, trigger: HTMLElement) {
+    if (pending === 'finish') return
+    setError('')
     opener.current = trigger
     setSelectedId(pointId)
   }
 
+  async function finish() {
+    setError('')
+    const errors = await onFinish()
+    if (errors) setError(Object.values(errors).join(' '))
+  }
+
   const status = pending === 'advance' ? 'Едем дальше…' :
-    paused || selected ? 'Движение приостановлено' : running ? 'В пути' :
+    paused || selected || passportOpen ? 'Движение приостановлено' : running ? 'В пути' :
     position ? 'На паузе' : 'На старте'
-  const count = passport.length
-  const cards = count === 1 ? 'открытка' : count > 1 && count < 5 ? 'открытки' : 'открыток'
 
   return (
     <section className="journey" aria-labelledby="journey-heading">
@@ -89,11 +99,7 @@ export function TripScreen({ page, paused, pending, recovery, onAnswer, onAdvanc
       <div className="journey-title">
         <h1 tabIndex={-1} ref={heading} id="journey-heading">{arrived ? 'Поезд прибыл' : 'Поездка идет'}</h1>
         <div className="journey-city"><MapPin aria-hidden="true" />{route.destination}</div>
-        <div className="journey-cards">
-          <Mail aria-hidden="true" />
-          <span className="sr-only">В паспорте</span>
-          <span>{count} {cards}</span>
-        </div>
+        <PassportDialog page={page} onOpenChange={setPassportOpen} />
       </div>
       {error && <p className="trip-recovery" role="alert">{error}</p>}
       <div className="journey-layout">
@@ -101,9 +107,21 @@ export function TripScreen({ page, paused, pending, recovery, onAnswer, onAdvanc
           <RouteMap points={points} position={position} onSelect={openStory} />
           {arrived ? (
             <div className="journey-arrival">
-              <span role="status">Все истории открыты</span>
-              <Button onClick={event => openStory(points[position - 1]!.pointId, event.currentTarget)}>
+              <p role="status" className="w-full text-sm font-normal text-blue-100">
+                {passport.length === points.length ? 'Все открытки собраны.' :
+                  'Можно вернуться к заданиям. После завершения изменить результат нельзя.'}
+              </p>
+              <Button size="sm" variant="outline" disabled={pending === 'finish'}
+                onClick={event => openStory(points[position - 1]!.pointId, event.currentTarget)}>
                 <BookOpen size={19} aria-hidden="true" />Последняя история
+              </Button>
+              <Button size="sm" disabled={!!pending || !!recovery} onClick={event => {
+                // Второй клик по «Дальше» может попасть на новую кнопку. Клавиатура дает detail=0.
+                if (event.detail === 0 || (event.detail === 1 && performance.now() - lastStep.current >= doubleClickMs)) {
+                  void finish()
+                }
+              }}>
+                {pending === 'finish' ? 'Завершаем поездку…' : 'Завершить поездку'}
               </Button>
             </div>
           ) : (
