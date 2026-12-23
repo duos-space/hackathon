@@ -88,7 +88,18 @@ function failureMessage(action?: Command['action']) {
   return message + ' Обновите данные, чтобы проверить результат.'
 }
 
+// Канал ускоряет блокировку старых экранов. Защита записи остается на сервере.
+function sessionChannel() {
+  try {
+    if (typeof BroadcastChannel !== 'undefined') return new BroadcastChannel('tutu:adventure:session')
+  } catch {
+    // Браузер может запретить канал. Метка снимка обязательна и в этом случае.
+  }
+}
+
 export function createAdventureClient() {
+  let channel: BroadcastChannel | undefined
+  let readingGeneration: string | undefined
   let state: Snapshot = { pending: null, warning: '', sessionVersion: 0, tripVersion: 0, readVersion: 0, paused: true }
   let active: AbortController | undefined
   const listeners = new Set<() => void>()
@@ -105,11 +116,36 @@ export function createAdventureClient() {
     listeners.forEach(listener => listener())
   }
 
+  function sessionChanged(event: MessageEvent<unknown>) {
+    // Уведомление не дает права писать с чужой меткой. Новый снимок получаем только из GET.
+    const current = readingGeneration ?? state.generation
+    if (!current || event.data === current) return
+    invalidateSession()
+  }
+
+  function invalidateSession() {
+    // GET без заголовков ждет тот же Web Lock и прочитает новую cookie.
+    // Если уже читаем тело старого ответа, принимать его нельзя.
+    const refreshing = state.pending === 'read' && !readingGeneration
+    if (!refreshing) {
+      active?.abort()
+      active = undefined
+    }
+    readingGeneration = undefined
+    localMarker = null
+    publish({
+      adventure: undefined, generation: undefined, envelopeNumber: undefined,
+      pending: refreshing ? 'read' : null, sessionVersion: state.sessionVersion + 1,
+      warning: refreshing ? '' : 'Поездка изменилась в другой вкладке. Обновите данные.',
+    })
+  }
+
   async function request(command?: Command): Promise<Errors | undefined> {
     const previous = state.adventure
     const generation = state.generation
     const controller = new AbortController()
     active = controller
+    readingGeneration = undefined
     const action = command?.action
     // Номер относится только к этому выбору. После GET маршрут показывается сразу.
     const envelopeNumber = command?.action === 'reveal' && previous
@@ -119,6 +155,7 @@ export function createAdventureClient() {
     const timeout = window.setTimeout(() => {
       if (active !== controller) return
       active = undefined
+      readingGeneration = undefined
       controller.abort()
       publish({ pending: null, warning: failureMessage(action) })
     }, 8000)
@@ -138,7 +175,7 @@ export function createAdventureClient() {
         ? await withSessionLock(controller.signal, async () => {
             if (active !== controller || state.adventure !== previous || state.warning) return
             if (replacedByAnotherTab(sessionMarker())) {
-              publish({ warning: 'В другой вкладке началась новая сессия. Обновите данные.' })
+              invalidateSession()
               return
             }
             const response = await fetch(endpoint + '/' + action, options)
@@ -177,13 +214,15 @@ export function createAdventureClient() {
       if (response.status !== 200) throw new Error()
       const created = !command && response.headers.get('X-Adventure-Session-Created') === 'true'
       const nextGeneration = command ? generation : response.headers.get(generationHeader)
+      if (created) channel?.postMessage(nextGeneration)
       const validGeneration = !!nextGeneration && /^[A-Za-z0-9_-]{43}$/.test(nextGeneration)
       const replaced = created || (validGeneration && nextGeneration !== generation)
-      if (replaced && previous) {
+      if (replaced && state.adventure) {
         // Другая вкладка могла заменить cookie, пока текущая показывала прежнюю поездку.
         publish({ adventure: undefined, warning: '', sessionVersion: state.sessionVersion + 1 })
       }
       if (!validGeneration) throw new Error()
+      if (!command) readingGeneration = nextGeneration
       const next = parseAdventure(await response.json())
       if (active !== controller) return
       if (created && (next.stage !== 'form' || next.revision !== 0)) throw new Error()
@@ -214,6 +253,7 @@ export function createAdventureClient() {
       window.clearTimeout(timeout)
       if (active === controller) {
         active = undefined
+        readingGeneration = undefined
         publish({ pending: null })
       }
     }
@@ -221,6 +261,10 @@ export function createAdventureClient() {
 
   function load() {
     if (active && state.pending !== 'read') return
+    if (!channel) {
+      channel = sessionChannel()
+      if (channel) channel.onmessage = sessionChanged
+    }
     active?.abort()
     return request()
   }
@@ -229,6 +273,7 @@ export function createAdventureClient() {
     if (state.adventure?.stage !== 'travelling') return
     active?.abort()
     active = undefined
+    readingGeneration = undefined
     publish({ pending: null, warning: 'Связь прервалась. После подключения обновите данные поездки.' })
   }
 
@@ -247,6 +292,9 @@ export function createAdventureClient() {
       return () => { listeners.delete(listener) }
     },
     dispose() {
+      channel?.close()
+      channel = undefined
+      readingGeneration = undefined
       active?.abort()
       active = undefined
     },

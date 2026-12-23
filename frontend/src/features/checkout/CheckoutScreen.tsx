@@ -6,6 +6,8 @@ import {
   type CheckoutState, type Selection,
 } from '@/api/checkout'
 import type { Journey } from '@/api/adventure'
+import type { Errors } from '@/api/search'
+import { RestartDialog } from '@/components/RestartDialog'
 import { RoutePreview } from '@/features/envelopes/RoutePreview'
 import { Button } from '@/components/ui/button'
 import { Passengers, type PassengerChoice } from './Passengers'
@@ -20,7 +22,7 @@ type Props = {
   envelopeNumber?: number
   blocked: boolean
   onStart: () => void
-  onRestart: () => void
+  onRestart: () => Promise<Errors | undefined>
   onReload: () => void
 }
 
@@ -288,9 +290,11 @@ export function CheckoutScreen({ page, generation, envelopeNumber, blocked, onSt
               </> : <p>Войдите в аккаунт для оформления и обновите заказ. Маршрут уже выбран.</p>}
             </section>}
             <div className="order-panel order-actions">
-              <Button size="sm" variant="outline" onClick={onRestart}>
-                {order?.payment ? 'Начать новую игру' : 'Вернуться к подбору'}
-              </Button>
+              <RestartDialog disabled={disabled} onRestart={onRestart}>
+                <Button size="sm" variant="outline" disabled={disabled}>
+                  {order?.payment ? 'Начать новую игру' : 'Вернуться к подбору'}
+                </Button>
+              </RestartDialog>
               {order && <p>Новая игра не отменяет заказ.</p>}
             </div>
           </div>
