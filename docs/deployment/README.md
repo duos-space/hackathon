@@ -57,6 +57,8 @@
 
 ### События движения на основном стенде
 
+До обновления общей БД на обоих стендах проверьте [порядок миграций](../../backend/migrations/README.md#события-поездки). Версии аккаунтов из #95 должны применяться раньше `20261223234003` или в том же запуске `up`. Это условие действует и при пустом `TRIP_GATEWAY_KEY`.
+
 **AS-IS в репозитории.** [Фрагмент маршрута WSS](../../deploy/trip-events.yaml.in) совместим с HTTP-шаблоном [#26](https://github.com/duos-space/hackathon/issues/26). Перед выпуском добавить его в `paths` перед общим путем. Подставить `ORIGIN_HOST`, `GATEWAY_TOKEN` и отдельный `TRIP_GATEWAY_KEY` из секретов стенда. Использовать 32 случайных байта в hex для каждого ключа. Хранить итоговый файл вне репозитория с доступом только для выпуска. Не записывать заголовки в журналы. Общая HTTP-интеграция не должна передавать клиентские `X-Trip-Gateway-Key` и `X-Yc-Apigateway-Websocket-*`.
 
 Передать приложению на ВМ только `TRIP_GATEWAY_KEY` из двух ключей. Caddy проверяет Authorization, Go сверяет отдельный ключ, событие и ID на `POST /api/internal/trip-events`. Подключить к ВМ сервисный аккаунт с доступом к [Send](https://yandex.cloud/ru/docs/api-gateway/apigateway/websocket/api-ref/Connection/send) и [Disconnect](https://yandex.cloud/ru/docs/api-gateway/apigateway/websocket/api-ref/Connection/disconnect). Проверить доступ контейнера к [сервису метаданных ВМ](https://yandex.cloud/ru/docs/compute/operations/vm-info/get-info). IAM-токен получает Go. Установить [миграции](../../backend/migrations/README.md#события-поездки) и проверить вход владельца.

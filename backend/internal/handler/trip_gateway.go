@@ -96,11 +96,25 @@ func (g TripGateway) bind(ctx context.Context, id string, r *http.Request) error
 }
 
 func (g TripGateway) close(ctx context.Context, id string) {
-	if err := g.Connections.Delete(ctx, id); err != nil {
-		log.Print("Не удалось удалить привязку WSS")
+	// Даже если Send исчерпал тайм-аут, сохранить запрет на повтор кадра.
+	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	started, err := g.Connections.BeginClose(save, id)
+	if err != nil {
+		log.Print("Не удалось сохранить закрытие WSS")
 	}
+	if started || err != nil {
+		g.disconnect(ctx, id)
+	}
+}
+
+func (g TripGateway) disconnect(ctx context.Context, id string) {
 	if err := g.Client.Disconnect(ctx, id); err != nil {
 		log.Print("Не удалось закрыть соединение WSS")
+		return
+	}
+	if err := g.Connections.Delete(ctx, id); err != nil {
+		log.Print("Не удалось удалить привязку WSS")
 	}
 }
 
@@ -108,6 +122,13 @@ func (g TripGateway) deliver(ctx context.Context) (bool, error) {
 	row, err := g.Connections.Claim(ctx)
 	if err != nil || row == nil {
 		return false, err
+	}
+	if row.Closing {
+		if row.Expired {
+			return true, g.Connections.Delete(ctx, row.ID)
+		}
+		g.disconnect(ctx, row.ID)
+		return true, nil
 	}
 	if row.Expired || row.TripID == "" {
 		g.close(ctx, row.ID)

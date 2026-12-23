@@ -25,6 +25,8 @@ SELECT
         WHERE table_schema = DATABASE() AND table_name = 'adventures' AND engine = 'InnoDB')
     AND EXISTS (SELECT 1 FROM information_schema.tables
         WHERE table_schema = DATABASE() AND table_name = 'trip_connections' AND engine = 'InnoDB')
+    AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE()
+        AND table_name='trip_connections' AND column_name='closing' AND is_nullable='NO' AND column_default='0')
     AND (SELECT COUNT(*) = 18 FROM information_schema.tables
         WHERE table_schema = DATABASE() AND engine = 'InnoDB' AND table_name IN (
             'orders', 'quotes', 'passengers', 'services', 'order_slots', 'service_slots', 'tickets',

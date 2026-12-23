@@ -6,11 +6,13 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,15 +24,28 @@ import (
 )
 
 type fakeDelivery struct {
-	sent   chan string
-	closed chan string
+	sent           chan string
+	closed         chan string
+	failSend       atomic.Bool
+	failDisconnect atomic.Bool
 }
 
-func (f fakeDelivery) Send(_ context.Context, id string, frame []byte) error {
+func (f *fakeDelivery) Send(_ context.Context, id string, frame []byte) error {
 	f.sent <- id + ":" + strings.TrimSpace(string(frame))
+	if f.failSend.Swap(false) {
+		return errors.New("сбой Send")
+	}
 	return nil
 }
-func (f fakeDelivery) Disconnect(_ context.Context, id string) error { f.closed <- id; return nil }
+
+func (f *fakeDelivery) Disconnect(_ context.Context, id string) error {
+	fail := f.failDisconnect.Swap(false)
+	f.closed <- id
+	if fail {
+		return errors.New("сбой Disconnect")
+	}
+	return nil
+}
 
 func TestMySQLTripEvents(t *testing.T) {
 	if os.Getenv("TEST_MYSQL_SCHEMA") != "ready" {
@@ -52,7 +67,7 @@ func TestMySQLTripEvents(t *testing.T) {
 	if err := db.QueryRow("SELECT EXISTS(SELECT 1 FROM trip_connections)").Scan(&busy); err != nil || busy {
 		t.Fatal("для проверки нужна пустая таблица trip_connections на одноразовой БД")
 	}
-	exec("CREATE TEMPORARY TABLE account_sessions(token_hash BINARY(32) PRIMARY KEY,account_id INT,expires_at DATETIME(6),idle_expires_at DATETIME(6))")
+	exec("CREATE TEMPORARY TABLE account_sessions(token_hash BINARY(32) PRIMARY KEY,account_id INT,trip_id CHAR(32) NULL,expires_at DATETIME(6),idle_expires_at DATETIME(6))")
 	exec("CREATE TEMPORARY TABLE account_trips(id VARBINARY(128) PRIMARY KEY,account_id INT,session_hash BINARY(32),schema_version INT,revision BIGINT,catalog_version VARCHAR(64),state JSON,updated_at DATETIME(6))")
 	exec("INSERT INTO accounts VALUES(1,'user',NULL),(2,'user',NULL)")
 	token := func() (string, [32]byte) {
@@ -64,7 +79,9 @@ func TestMySQLTripEvents(t *testing.T) {
 	owner, hash := token()
 	other, otherHash := token()
 	guest, key := token()
-	exec("INSERT INTO account_sessions VALUES(?,1,UTC_TIMESTAMP()+INTERVAL 1 DAY,UTC_TIMESTAMP()+INTERVAL 1 HOUR),(?,2,UTC_TIMESTAMP()+INTERVAL 1 DAY,UTC_TIMESTAMP()+INTERVAL 1 HOUR)", hash[:], otherHash[:])
+	const ownerSession = "INSERT INTO account_sessions VALUES(?,1,'trip-01',UTC_TIMESTAMP()+INTERVAL 1 DAY,UTC_TIMESTAMP()+INTERVAL 1 HOUR)"
+	exec(ownerSession, hash[:])
+	exec("INSERT INTO account_sessions VALUES(?,2,NULL,UTC_TIMESTAMP()+INTERVAL 1 DAY,UTC_TIMESTAMP()+INTERVAL 1 HOUR)", otherHash[:])
 	exec(`INSERT INTO adventures(session_hash,revision,schema_version,catalog_version,state)
  VALUES(?,3,1,'demo-v1','{"stage":"travelling","routeId":"rail-north","position":0}')`, key[:])
 	defer db.Exec("DELETE FROM adventures WHERE session_hash=?", key[:])
@@ -120,8 +137,14 @@ func TestMySQLTripEvents(t *testing.T) {
 		if w.Code != status {
 			t.Fatalf("advance %d: %d", rev, w.Code)
 		}
-		// Воспроизводим запись проекции владельца из #49.
-		exec(`UPDATE account_trips t JOIN adventures a ON t.session_hash=a.session_hash SET t.revision=a.revision,t.state=a.state,t.updated_at=a.updated_at WHERE a.session_hash=?`, key[:])
+		// Только гостевая версия до #95 требует имитации записи владельца.
+		// С появлением токена аккаунта в команде проверяем саму транзакцию.
+		type guestCommands interface {
+			Change(context.Context, [32]byte, uint64, model.Command) (model.Session, error)
+		}
+		if _, guestOnly := any(repository.Sessions{}).(guestCommands); guestOnly && status == 200 {
+			exec(`UPDATE account_trips t JOIN adventures a ON t.session_hash=a.session_hash SET t.revision=a.revision,t.state=a.state,t.updated_at=a.updated_at WHERE a.session_hash=?`, key[:])
+		}
 	}
 	read := func(ws *websocket.Conn, i int) string {
 		t.Helper()
@@ -180,7 +203,7 @@ func TestMySQLTripEvents(t *testing.T) {
 	snapshot(owner, 401)
 	exec("UPDATE account_sessions SET idle_expires_at=UTC_TIMESTAMP(6)+INTERVAL 1 HOUR WHERE token_hash=?", hash[:])
 
-	client := fakeDelivery{make(chan string, 6), make(chan string, 6)}
+	client := &fakeDelivery{sent: make(chan string, 6), closed: make(chan string, 6)}
 	gw := handler.TripGateway{Positions: handler.Positions{Store: repository.Positions{DB: db}, Game: service.Adventure{Catalog: versions}},
 		Connections: repository.Connections{DB: db}, Client: client, Secret: strings.Repeat("k", 32)}
 	ctx, cancel := context.WithCancel(t.Context())
@@ -213,7 +236,7 @@ func TestMySQLTripEvents(t *testing.T) {
 	if <-client.closed != id {
 		t.Fatal("после выхода подписка осталась открыта")
 	}
-	exec("INSERT INTO account_sessions VALUES(?,1,UTC_TIMESTAMP()+INTERVAL 1 DAY,UTC_TIMESTAMP()+INTERVAL 1 HOUR)", hash[:])
+	exec(ownerSession, hash[:])
 	call("CONNECT", "", gw.Secret, 200)
 	call("MESSAGE", `{"type":"subscribe","tripId":"trip-01","after":4}`, gw.Secret, 200)
 	select {
@@ -232,5 +255,65 @@ func TestMySQLTripEvents(t *testing.T) {
 	case <-client.closed:
 	case <-time.After(5 * time.Second):
 		t.Fatal("потеря DISCONNECT оставила привязку")
+	}
+
+	id = rand.Text()
+	defer db.Exec("DELETE FROM trip_connections WHERE connection_id=?", id)
+	client.failSend.Store(true)
+	client.failDisconnect.Store(true)
+	call("CONNECT", "", gw.Secret, 200)
+	call("MESSAGE", `{"type":"subscribe","tripId":"trip-01","after":4}`, gw.Secret, 200)
+	waitClose := func() {
+		t.Helper()
+		select {
+		case got := <-client.closed:
+			if got != id {
+				t.Fatal("закрытие чужого соединения")
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("нет попытки Disconnect")
+		}
+	}
+	waitClose()
+	var closing, paused bool
+	if err := db.QueryRow("SELECT closing,next_poll>UTC_TIMESTAMP(6) FROM trip_connections WHERE connection_id=?", id).Scan(&closing, &paused); err != nil || !closing || !paused {
+		t.Fatalf("после ошибки Disconnect нужна привязка на повтор с паузой: %v", err)
+	}
+	waitRemoved := func() {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		for {
+			var exists bool
+			if err := db.QueryRow("SELECT EXISTS(SELECT 1 FROM trip_connections WHERE connection_id=?)", id).Scan(&exists); err != nil {
+				t.Fatal(err)
+			}
+			if !exists {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("осталась привязка закрытого соединения")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	// Повторное сообщение не возвращает соединение в рассылку.
+	call("MESSAGE", sub, gw.Secret, 403)
+	// Сделать повтор доступным без ожидания всей паузы.
+	exec("UPDATE trip_connections SET next_poll=UTC_TIMESTAMP(6) WHERE connection_id=?", id)
+	waitClose()
+	waitRemoved()
+	if len(client.sent) != 1 || <-client.sent != id+":"+last {
+		t.Fatal("ожидался ровно один Send перед двумя попытками Disconnect")
+	}
+	// Закрытие неподписанного соединения тоже переживает ошибку шлюза.
+	client.failDisconnect.Store(true)
+	call("CONNECT", "", gw.Secret, 200)
+	call("MESSAGE", "{}", gw.Secret, 403)
+	waitClose()
+	call("MESSAGE", sub, gw.Secret, 403)
+	exec("UPDATE trip_connections SET expires_at=UTC_TIMESTAMP(6),next_poll=UTC_TIMESTAMP(6) WHERE connection_id=?", id)
+	waitRemoved()
+	if len(client.closed) != 0 || len(client.sent) != 0 {
+		t.Fatal("продолжение доставки после истечения срока закрытия")
 	}
 }

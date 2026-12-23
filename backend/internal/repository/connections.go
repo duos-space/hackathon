@@ -19,7 +19,7 @@ func (c Connections) Connect(ctx context.Context, id string, token [32]byte) err
 func (c Connections) Pending(ctx context.Context, id string) ([32]byte, error) {
 	var token []byte
 	err := c.DB.QueryRowContext(ctx, `SELECT token_hash FROM trip_connections
- WHERE connection_id=? AND trip_id IS NULL AND expires_at>UTC_TIMESTAMP(6)`, id).Scan(&token)
+ WHERE connection_id=? AND NOT closing AND trip_id IS NULL AND expires_at>UTC_TIMESTAMP(6)`, id).Scan(&token)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = model.ErrActionUnavailable
 	}
@@ -32,7 +32,7 @@ func (c Connections) Pending(ctx context.Context, id string) ([32]byte, error) {
 func (c Connections) Bind(ctx context.Context, id, trip string, after int) error {
 	result, err := c.DB.ExecContext(ctx, `UPDATE trip_connections SET trip_id=?,delivered=?,
  expires_at=UTC_TIMESTAMP(6)+INTERVAL 1 HOUR,next_poll=UTC_TIMESTAMP(6)
- WHERE connection_id=? AND trip_id IS NULL AND expires_at>UTC_TIMESTAMP(6)`, trip, after, id)
+ WHERE connection_id=? AND NOT closing AND trip_id IS NULL AND expires_at>UTC_TIMESTAMP(6)`, trip, after, id)
 	if err != nil {
 		return err
 	}
@@ -41,6 +41,18 @@ func (c Connections) Bind(ctx context.Context, id, trip string, after int) error
 		return model.ErrActionUnavailable
 	}
 	return err
+}
+
+// Повторный MESSAGE не отменяет закрытие и не сдвигает срок повтора.
+func (c Connections) BeginClose(ctx context.Context, id string) (bool, error) {
+	result, err := c.DB.ExecContext(ctx, `UPDATE trip_connections
+ SET closing=TRUE,next_poll=UTC_TIMESTAMP(6)+INTERVAL 15 SECOND
+ WHERE connection_id=? AND NOT closing`, id)
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n == 1, err
 }
 
 func (c Connections) Delete(ctx context.Context, id string) error {
@@ -54,6 +66,7 @@ type Connection struct {
 	TripID    string
 	Delivered int
 	Expired   bool
+	Closing   bool
 }
 
 // Один обработчик забирает одно соединение. Блокировка строки не удерживается
@@ -66,9 +79,9 @@ func (c Connections) Claim(ctx context.Context) (*Connection, error) {
 	defer tx.Rollback()
 	var row Connection
 	var token []byte
-	err = tx.QueryRowContext(ctx, `SELECT connection_id,token_hash,COALESCE(trip_id,''),delivered,expires_at<=UTC_TIMESTAMP(6)
+	err = tx.QueryRowContext(ctx, `SELECT connection_id,token_hash,COALESCE(trip_id,''),delivered,expires_at<=UTC_TIMESTAMP(6),closing
  FROM trip_connections WHERE next_poll<=UTC_TIMESTAMP(6) ORDER BY next_poll LIMIT 1 FOR UPDATE SKIP LOCKED`).
-		Scan(&row.ID, &token, &row.TripID, &row.Delivered, &row.Expired)
+		Scan(&row.ID, &token, &row.TripID, &row.Delivered, &row.Expired, &row.Closing)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -84,6 +97,6 @@ func (c Connections) Claim(ctx context.Context) (*Connection, error) {
 
 func (c Connections) Confirm(ctx context.Context, row *Connection, delivered int) error {
 	_, err := c.DB.ExecContext(ctx, `UPDATE trip_connections SET next_poll=IF(? > delivered,UTC_TIMESTAMP(6),UTC_TIMESTAMP(6)+INTERVAL 1 SECOND),delivered=?
- WHERE connection_id=? AND delivered=?`, delivered, delivered, row.ID, row.Delivered)
+ WHERE connection_id=? AND delivered=? AND NOT closing`, delivered, delivered, row.ID, row.Delivered)
 	return err
 }
