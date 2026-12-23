@@ -15,8 +15,10 @@ type Props = {
 
 export function FinishedScreen({ page, blocked, restarting, onRestart }: Props) {
   const heading = useRef<HTMLHeadingElement>(null)
+  const errorMessage = useRef<HTMLParagraphElement>(null)
   const [error, setError] = useState('')
   useEffect(() => { heading.current?.focus() }, [])
+  useEffect(() => { errorMessage.current?.focus() }, [error])
   const { route, summary } = page
   async function restart() {
     setError('')
@@ -43,7 +45,7 @@ export function FinishedScreen({ page, blocked, restarting, onRestart }: Props) 
           <Passport page={page} />
         </div>
       </div>
-      {error && <p className="trip-recovery" role="alert">{error}</p>}
+      {error && <p className="trip-recovery" role="alert" ref={errorMessage} tabIndex={-1}>{error}</p>}
       <AlertDialog.Root>
         <AlertDialog.Trigger asChild>
           <Button disabled={blocked}>

@@ -90,19 +90,40 @@ it('сохраняет открытки при решении пропущенн
     .toEqual(solved.passport.map(card => card.title))
 })
 
-it('не завершает поездку вторым нажатием при переходе с четвертой точки на пятую', async () => {
+it.each([0, 650])('не завершает поездку вторым нажатием после шага за %i мс', async delay => {
   const { request } = await open(journey('travelling', 4))
-  request.mockResolvedValueOnce(Response.json(journey('travelling', 5)))
+  const step = Promise.withResolvers<Response>()
+  request.mockReturnValueOnce(step.promise)
   vi.useFakeTimers()
-  await act(async () => { fireEvent.click(button('Дальше'), { detail: 1 }) })
+  fireEvent.click(button('Дальше'), { detail: 1 })
+  await act(() => vi.advanceTimersByTimeAsync(delay))
+  await act(async () => step.resolve(Response.json(journey('travelling', 5))))
+  await act(() => vi.advanceTimersByTimeAsync(93))
   fireEvent.click(finish(), { detail: 2 })
   fireEvent.click(finish(), { detail: 1 })
   expect(request.mock.calls.map(([url]) => url)).toEqual([endpoint, endpoint + '/advance'])
   expect(button('Последняя история')).toBeEnabled()
-  await act(() => vi.advanceTimersByTimeAsync(500))
+  await act(() => vi.advanceTimersByTimeAsync(307))
   request.mockResolvedValueOnce(Response.json({ ...journey('finished', 5), revision: 9 }))
   await act(async () => { fireEvent.click(finish(), { detail: 1 }) })
   expect(screen.getByText('Поездка завершена')).toBeVisible()
+})
+
+it('после конфликта на финише не запускает новую поездку по тому же маршруту', async () => {
+  const { request } = await open(journey('travelling', 4))
+  request.mockResolvedValueOnce(Response.json(journey('travelling', 5)))
+    .mockResolvedValueOnce(new Response(null, { status: 409 }))
+    .mockResolvedValueOnce(tripResponse({ ...journey('travelling'), revision: 12 }))
+  vi.useFakeTimers()
+  fireEvent.click(button('Ускоренная скорость'))
+  fireEvent.click(button('Продолжить'))
+  await act(() => vi.advanceTimersByTimeAsync(5000))
+  await act(async () => { fireEvent.click(finish()) })
+  await act(async () => { fireEvent.click(button('Обновить данные')) })
+  expect(screen.getByText('0 из 5')).toBeVisible()
+  await act(() => vi.advanceTimersByTimeAsync(15000))
+  expect(request.mock.calls.map(([url]) => url)).toEqual([endpoint, endpoint + '/advance', endpoint + '/finish', endpoint])
+  expect(button('Поехали')).toBeEnabled()
 })
 
 it('учитывает ответ на пятой точке и сохраняет пропуски после завершения', async () => {
@@ -242,6 +263,29 @@ it('начинает новую поездку только после подт�
   expect(screen.getByLabelText('Бюджет на всех, ₽')).toHaveValue('')
   expect(screen.queryByText('Поездка завершена')).toBeNull()
   expect(request).toHaveBeenCalledTimes(2)
+})
+
+it.each([false, true])('при 422 на сброс фокусирует ошибку и позволяет повторить с клавиатуры, задержка = %s', async delayed => {
+  const { request, user } = await open(finished)
+  const pending = Promise.withResolvers<Response>()
+  const refusal = Response.json({ fields: { revision: 'Проверьте версию.' } }, { status: 422 })
+  request.mockReturnValueOnce(delayed ? pending.promise : Promise.resolve(refusal))
+    .mockResolvedValueOnce(Response.json({ ...form, revision: finished.revision + 1 }))
+  await user.tab()
+  expect(button('Новая поездка')).toHaveFocus()
+  await user.keyboard('{Enter}{Tab}{Enter}')
+  if (delayed) {
+    expect(button('Начинаем заново…')).toBeDisabled()
+    await act(async () => pending.resolve(refusal))
+  }
+  expect(screen.getByRole('alert')).toHaveTextContent('Проверьте версию.')
+  expect(screen.getByRole('alert')).toHaveFocus()
+  expect(cards()).toHaveLength(2)
+  await user.tab()
+  expect(button('Новая поездка')).toHaveFocus()
+  await user.keyboard('{Enter}{Tab}{Enter}')
+  expect(screen.getByLabelText('Бюджет на всех, ₽')).toHaveValue('')
+  expect(request.mock.calls.map(([url]) => url)).toEqual([endpoint, endpoint + '/restart', endpoint + '/restart'])
 })
 
 it('после потери ответа на restart проверяет этап без повторного сброса', async () => {

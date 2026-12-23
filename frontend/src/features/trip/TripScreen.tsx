@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { BookOpen, Check, ChevronRight, FastForward, LockKeyhole, MapPin, Pause,
   Play, SkipForward, X } from 'lucide-react'
 import { Dialog } from 'radix-ui'
@@ -36,6 +36,7 @@ export function TripScreen({ page, paused, pending, recovery, onAnswer, onAdvanc
   const heading = useRef<HTMLHeadingElement>(null)
   const opener = useRef<HTMLElement | null>(null)
   const lastStep = useRef(-Infinity)
+  const [previousPosition, setPreviousPosition] = useState(position)
   const [speed, setSpeed] = useState(1)
   const [running, setRunning] = useState(false)
   const [passportOpen, setPassportOpen] = useState(false)
@@ -45,7 +46,22 @@ export function TripScreen({ page, paused, pending, recovery, onAnswer, onAdvanc
   const blocked = paused || !!selected || passportOpen || arrived
   const playing = running && !blocked
 
+  if (position !== previousPosition) {
+    setPreviousPosition(position)
+    if (arrived || position < previousPosition) setRunning(false)
+    // GET может вернуть начало другой поездки с теми же точками.
+    if (position < previousPosition) {
+      setSelectedId(undefined)
+      setError('')
+    }
+  }
+
   useEffect(() => { heading.current?.focus({ preventScroll: true }) }, [])
+
+  useLayoutEffect(() => {
+    // Защита от повторного нажатия начинается при появлении кнопки финиша.
+    if (arrived && lastStep.current !== -Infinity) lastStep.current = performance.now()
+  }, [arrived])
 
   async function advance() {
     // Клиент блокирует параллельные команды. Здесь защищаем и от двух

@@ -184,6 +184,26 @@ it('останавливается при отключении сети и жд�
   expect(request).toHaveBeenCalledTimes(1)
 })
 
+it('при возврате в начало того же маршрута сбрасывает движение и выбранную историю', async () => {
+  vi.useFakeTimers()
+  const request = await open(journey('travelling', 2))
+  request.mockResolvedValueOnce(tripResponse({ ...journey('travelling'), revision: 12 }))
+    .mockResolvedValueOnce(Response.json({ ...journey('travelling', 1), revision: 13 }))
+  fireEvent.click(button('Продолжить'))
+  fireEvent.click(button(/На карте, Остановка 1/))
+  fireEvent(window, new Event('offline'))
+  fireEvent(window, new Event('online'))
+  fireEvent.click(button('Обновить данные'))
+  await tick(0)
+  expect(button('Поехали')).toBeEnabled()
+  await tick(15000)
+  expect(request).toHaveBeenCalledTimes(2)
+  fireEvent.click(step())
+  await tick(0)
+  expect(screen.getByText('1 из 5')).toBeVisible()
+  expect(screen.queryByRole('dialog')).toBeNull()
+})
+
 it('после смены маршрута при восстановлении ждет решения пользователя о движении', async () => {
   vi.useFakeTimers()
   const request = await open(journey('travelling', 1))
