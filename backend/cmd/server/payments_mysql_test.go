@@ -94,7 +94,7 @@ func TestMySQLPayments(t *testing.T) {
 	}
 	for _, outcome := range []string{
 		"issue", "failed", "release", "late", "changed", "version", "unknown", "window",
-		"rejected", "retry-rejected", "expired", "superseded", "refund-window", "unsent",
+		"rejected", "retry-rejected", "expired", "superseded", "lost-hold", "lost-supplier", "different-fare", "refund-window", "unsent",
 	} {
 		t.Run(outcome, func(t *testing.T) { checkCheckout(t, "payment-"+outcome) })
 	}
@@ -148,7 +148,7 @@ func checkPayment(t *testing.T, b repository.Billing, provider *testProvider, ho
 		exec("UPDATE payments SET next_check=UTC_TIMESTAMP(6) WHERE order_id=? AND next_check IS NOT NULL", id)
 		exec("UPDATE payment_refunds r JOIN payments p USING(payment_id) SET r.next_check=UTC_TIMESTAMP(6) WHERE p.order_id=? AND r.next_check IS NOT NULL", id)
 		err := b.ReconcilePayments(ctx)
-		if holds.scenario == "unknown" {
+		if holds.scenario == "unknown" && outcome == "payment-unknown" {
 			if !errors.Is(err, inventory.ErrUnavailable) {
 				t.Fatal("не обнаружена потеря ответа", err)
 			}
@@ -197,6 +197,15 @@ func checkPayment(t *testing.T, b repository.Billing, provider *testProvider, ho
 		if o := read(); o.Status != "draft" || o.Payment.Status != "failed" || len(provider.calls) != 1 || holds.held || len(o.Notifications) != 1 {
 			t.Fatal("явный отказ при создании", o.Status, o.Payment.Status, len(provider.calls))
 		}
+		replayAgreement()
+		if o := read(); o.Payment.ID != "" || len(o.Notifications) != 1 || o.Notifications[0].Status != "Оплата отклонена" {
+			t.Fatal("старый отказ в новом расчете или потеря истории", o)
+		}
+		provider.status = "pending"
+		request("POST", path+"/payments", fmt.Sprintf(`{"quoteVersion":3,"totalKopecks":%d,"currency":"RUB"}`, total), "pay-again", 200, nil)
+		if o := read(); o.Payment.Status != "pending" || o.Payment.Version != 3 || o.Payment.URL == "" || len(provider.calls) != 2 || provider.calls[0].Key == provider.calls[1].Key {
+			t.Fatal("повторная оплата", o)
+		}
 		return
 	}
 	var first repository.Payment
@@ -206,6 +215,35 @@ func checkPayment(t *testing.T, b repository.Billing, provider *testProvider, ho
 	}
 	request("POST", path+"/payments", body, "second", 409, nil)
 	request("POST", path+"/payments", fmt.Sprintf(`{"quoteVersion":2,"totalKopecks":%d,"currency":"RUB"}`, total+1), "pay", 409, nil)
+	if outcome == "payment-lost-hold" || outcome == "payment-lost-supplier" || outcome == "payment-different-fare" {
+		switch outcome {
+		case "payment-lost-hold":
+			holds.held = false
+		case "payment-lost-supplier":
+			holds.scenario = "unknown"
+		case "payment-different-fare":
+			holds.scenario = "fee"
+		}
+		provider.status = "pending"
+		advance()
+		if o := read(); len(provider.calls) != 1 || provider.lookups != 1 || o.Payment.URL != "" || o.Payment.Status != "checking" {
+			t.Fatal("создание после потери брони", len(provider.calls), provider.lookups, o.Payment.Status)
+		}
+		advance()
+		if o := read(); len(provider.calls) != 2 || provider.calls[1].ProviderID != "test-"+first.ID || o.Payment.URL != "" || o.Payment.Status != "checking" {
+			t.Fatal("ссылка без подтверждения поставщика", o.Payment.Status)
+		}
+		if holds.scenario == "unknown" {
+			holds.held = false
+			holds.scenario = ""
+		}
+		provider.status = "succeeded"
+		advance()
+		if o := read(); o.Status != "cancelled" || len(o.Refunds) != 1 || o.Refunds[0].AmountKopecks != total {
+			t.Fatal("поздняя оплата после потери брони", o)
+		}
+		return
+	}
 	if outcome == "payment-retry-rejected" {
 		provider.status = "rejected"
 		advance()
@@ -343,7 +381,7 @@ func checkPayment(t *testing.T, b repository.Billing, provider *testProvider, ho
 	}
 	if outcome == "payment-issue" || outcome == "payment-unknown" {
 		advance()
-		if o.Status != "issuing" || o.Services[0].Status != "issuing" || o.Payment.Status != "confirmed" || len(provider.calls) != 3 || len(o.Notifications) != 1 || o.Notifications[0].Status != "Оплачено" {
+		if o.Status != "issuing" || o.Services[0].Status != "reserved" || o.Services[0].Reservation.Status != "held" || o.Payment.Status != "confirmed" || len(provider.calls) != 3 || len(o.Notifications) != 1 || o.Notifications[0].Status != "Оплачено" {
 			t.Fatal("выписка", o)
 		}
 		if outcome == "payment-unknown" {

@@ -1,6 +1,6 @@
 -- +goose NO TRANSACTION
 -- +goose Up
-CREATE TABLE payments (
+CREATE TABLE IF NOT EXISTS payments (
     payment_id CHAR(32) PRIMARY KEY,
     order_id VARCHAR(64) NOT NULL,
     quote_version BIGINT UNSIGNED NOT NULL,
@@ -18,7 +18,7 @@ CREATE TABLE payments (
     FOREIGN KEY (order_id,quote_version) REFERENCES quotes(order_id,quote_version)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
-CREATE TABLE payment_refunds (
+CREATE TABLE IF NOT EXISTS payment_refunds (
     refund_id CHAR(32) PRIMARY KEY,
     payment_id CHAR(32) NOT NULL,
     provider_id VARCHAR(64) UNIQUE,
@@ -32,7 +32,7 @@ CREATE TABLE payment_refunds (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
 -- Долю услуги нельзя вернуть второй раз, даже пока ответ провайдера неизвестен.
-CREATE TABLE refund_lines (
+CREATE TABLE IF NOT EXISTS refund_lines (
     payment_id CHAR(32) NOT NULL,
     service_id VARCHAR(64) NOT NULL,
     refund_id CHAR(32) NOT NULL,
@@ -40,7 +40,7 @@ CREATE TABLE refund_lines (
     FOREIGN KEY (payment_id,refund_id) REFERENCES payment_refunds(payment_id,refund_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
-CREATE TABLE payment_events (
+CREATE TABLE IF NOT EXISTS payment_events (
     event_id CHAR(32) PRIMARY KEY,
     payment_id CHAR(32) NOT NULL,
     operation_id CHAR(32) NOT NULL,

@@ -57,7 +57,7 @@ function setup(initial?: unknown, overrides: Record<string, unknown> = {}) {
   const writes: { url: string; body: unknown; headers: Headers }[] = []
   const request = vi.fn<typeof fetch>(async (input, options) => {
     const url = String(input).replace('/api/v1', '')
-    if (url === '/adventure') return readResponse(revealed)
+    if (url === '/adventure') return readResponse(replies[url] ?? revealed)
     if (options?.method === 'POST') {
       writes.push({ url, body: JSON.parse(String(options.body)), headers: new Headers(options.headers) })
     }
@@ -378,6 +378,80 @@ it('привязка с существующим заказом не вызыв�
   fireEvent.click(agree)
   expect(await screen.findByText('Оплата подтверждена')).toBeVisible()
   expect(writes.map(w => w.url)).toEqual(['/trips'])
+})
+
+const prepaid = { ...ready, tripId: 'trip-paid', orderId: 'paid-01' }
+const resumed = { ...trip, tripId: prepaid.tripId, orderId: prepaid.orderId, adventure: { ...revealed, revision: 8 } }
+const resumePath = '/trips/trip-paid/resume'
+
+it('открывает исходную оплаченную поездку и перечитывает ее с новой ревизией', async () => {
+  const { replies, writes, request } = setup(undefined, {
+    '/trips/trip-01/orders': prepaid, [resumePath]: resumed,
+    '/adventure/itinerary?revision=8': itinerary,
+    '/trips/trip-paid': resumed, '/orders/paid-01': prepaid,
+  })
+  const open = await screen.findByText('Открыть оплаченный демозаказ')
+  replies['/session'] = { ...session, tripId: prepaid.tripId }
+  replies['/adventure'] = resumed.adventure
+  fireEvent.click(open)
+  expect(await screen.findByText('Заказ № paid-01')).toBeVisible()
+  expect(writes.map(w => w.url)).toEqual(['/trips', '/trips/trip-01/orders', resumePath])
+  expect(writes[2]?.body).toEqual({ expectedAccountId: session.accountId, revision: 2 })
+  expect(writes[2]?.headers.get('X-Adventure-Generation')).toBe(generation)
+  click('Обновить заказ')
+  await waitFor(() => expect(request.mock.calls.filter(([url]) => url === '/api/v1/orders/paid-01')).toHaveLength(2))
+  expect(screen.getByText('Оплата подтверждена')).toBeVisible()
+  expect(writes).toHaveLength(3)
+})
+
+it.each([
+  ['чужая поездка', new Response(null, { status: 403 })],
+  ['подмена заказа', { ...resumed, orderId: 'other' }],
+  ['подмена поездки', { ...resumed, tripId: 'other' }],
+  ['устаревшая ревизия', { ...resumed, adventure: revealed }],
+  ['смена владельца', new Response(null, { status: 409 })],
+] as const)('не показывает демозаказ после ошибки привязки, случай %s', async (_, result) => {
+  const { writes, request } = setup(undefined, { '/trips/trip-01/orders': prepaid, [resumePath]: result })
+  fireEvent.click(await screen.findByText('Открыть оплаченный демозаказ'))
+  await screen.findByRole('alert')
+  expect(writes.at(-1)?.url).toBe(resumePath)
+  expect(request.mock.calls.at(-1)?.[0]).toBe('/api/v1' + resumePath)
+  expect(screen.queryByText('Заказ № paid-01')).toBeNull()
+})
+
+it('при обычном согласовании не переключается на другую поездку', async () => {
+  const { writes } = setup(undefined, { '/trips/trip-01/orders': prepaid })
+  fireEvent.click(await screen.findByText('Согласовать маршрут'))
+  await screen.findByRole('alert')
+  expect(writes).toHaveLength(2)
+  expect(screen.queryByText('Заказ № paid-01')).toBeNull()
+})
+
+it('после отказа заново бронирует тот же заказ и оплачивает только новый расчет', async () => {
+  const failed = { ...operation, status: 'failed', checkoutUrl: undefined }
+  const notifications = [{ eventId: 'failed-1', occurredAt: until, status: 'Оплата отклонена', action: 'Проверить заказ' }]
+  const next = { ...reserved, payment: failed, notifications, quote: { ...reserved.quote, version: 3 } }
+  const { writes, replies } = setup({ ...reserved, status: 'draft', payment: failed, notifications }, {
+    [base + '/refresh']: next, [base + '/payments']: { ...operation, status: 'checking', quoteVersion: 3 },
+  })
+  await screen.findByLabelText('Взрослый 1')
+  expect(screen.queryByText('Перейти к тестовой оплате')).toBeNull()
+  select('Взрослый 1', 1)
+  select('Взрослый 2', 2)
+  select('Ребенок 1', 3)
+  click('Обновить все брони')
+  const accept = await screen.findByLabelText(/Подтверждаю условия.*№ 3/)
+  expect(button('Перейти к тестовой оплате')).toBeDisabled()
+  fireEvent.click(screen.getByText('История уведомлений'))
+  expect(screen.getByText(/Оплата отклонена. Проверить заказ/)).toBeVisible()
+  fireEvent.click(accept)
+  replies[base] = { ...next, status: 'paying', payment: { ...operation, status: 'checking', quoteVersion: 3 } }
+  click('Перейти к тестовой оплате')
+  expect(await screen.findByText('Проверяем оплату')).toBeVisible()
+  expect(writes.map(w => w.url)).toEqual([base + '/refresh', base + '/payments'])
+  expect(writes[1]?.body).toEqual({ quoteVersion: 3, totalKopecks: 900000, currency: 'RUB' })
+  expect(canPay(order.parse({ ...reserved, payment: failed }), itinerary, Date.now())).toBe(false)
+  expect(canPay(order.parse({ ...next, payment: operation }), itinerary, Date.now())).toBe(false)
 })
 
 it('не заменяет отсутствующий оплаченный заказ новой оплатой', async () => {

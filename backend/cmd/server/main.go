@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -82,26 +83,23 @@ func run() error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if provider != nil {
-		go billing.Run(ctx, wake)
-	}
-	if os.Getenv("SUPPLIER_URL") != "" {
-		cleanup := repository.Checkout{Accounts: repository.Accounts{DB: db}, Supplier: supplier}
-		go cleanup.RunCleanup(ctx)
-	}
 	listener, err := net.Listen("tcp", ":"+cfg.Port)
 	if err != nil {
 		return err
 	}
 	log.Printf("HTTP-сервер слушает порт %s", cfg.Port)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		notification.Worker{DB: db, Provider: telephony}.Run(ctx)
-	}()
+	var workers sync.WaitGroup
+	workers.Go(func() { notification.Worker{DB: db, Provider: telephony}.Run(ctx) })
+	if provider != nil {
+		workers.Go(func() { billing.Run(ctx, wake) })
+	}
+	if os.Getenv("SUPPLIER_URL") != "" {
+		cleanup := repository.Checkout{Accounts: repository.Accounts{DB: db}, Supplier: supplier}
+		workers.Go(func() { cleanup.RunCleanup(ctx) })
+	}
 	err = serve(ctx, listener, h)
 	stop()
-	<-done
+	workers.Wait()
 	return err
 }
 

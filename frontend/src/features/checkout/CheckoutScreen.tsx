@@ -20,7 +20,7 @@ type Props = {
   onReload: () => void
 }
 
-type Operation = (signal: AbortSignal) => Promise<CheckoutState | void>
+type Operation = (signal: AbortSignal) => Promise<CheckoutState | 'resumed' | void>
 
 function expiresAt(owner: NonNullable<CheckoutState['owner']>) {
   return Math.min(Date.parse(owner.idleExpiresAt), Date.parse(owner.expiresAt))
@@ -67,6 +67,7 @@ export function CheckoutScreen({ selection, blocked, onStart, onRestart, onReloa
     try {
       const next = await operation(controller.signal)
       if (!next || controller.signal.aborted) return
+      if (next === 'resumed') return onReload()
       if (next.owner && expiresAt(next.owner) <= Date.now()) throw new CheckoutError(401, 'Время входа истекло.')
       replace(next, restoreDraft)
     } catch (error) {

@@ -101,14 +101,36 @@ jobs:
           )
           trap 'docker compose down -v' EXIT
           docker compose up -d --wait --wait-timeout 180 db
-          health absent
-          docker compose run --rm migrate
-          docker compose run --rm migrate
-          health ready sessions
-          sh scripts/check-order-access.sh
           query() {
             docker compose exec -T db sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" mysql --protocol=TCP -h 127.0.0.1 -u "$MYSQL_USER" "$MYSQL_DATABASE" -BN'
           }
+          health absent
+          # Обновление c версии #105 не должно пропускать миграции или терять заказы.
+          docker compose run --rm migrate up-to 20261224001555
+          query <<'SQL'
+          INSERT INTO orders(order_id,session_hash,catalog_version,route_id,offer_id)
+            VALUES ('upgrade-56',RANDOM_BYTES(32),'v1','review','demo');
+          INSERT INTO quotes(order_id,quote_version,supplier_version,currency,total_kopecks,valid_until)
+            VALUES ('upgrade-56',1,1,'RUB',120000,UTC_TIMESTAMP(6));
+          INSERT INTO checkout_events(order_id,status) VALUES ('upgrade-56','draft');
+          SQL
+          docker compose run --rm migrate
+          docker compose run --rm migrate
+          result=$(query <<'SQL'
+          SELECT total_kopecks,status FROM orders JOIN quotes USING(order_id)
+            JOIN checkout_events USING(order_id) WHERE order_id='upgrade-56';
+          SQL
+          )
+          test "$result" = $'120000\tdraft'
+          health ready sessions
+          sh scripts/check-order-access.sh
+          # На одноразовой БД проверяем обе части схемы по отдельности.
+          query <<< 'RENAME TABLE checkout_holds TO paused_holds'
+          health missing-order-table
+          query <<< 'RENAME TABLE paused_holds TO checkout_holds, notification_deliveries TO paused_deliveries'
+          health missing-order-table
+          query <<< 'RENAME TABLE paused_deliveries TO notification_deliveries'
+          health ready
           # Режим меняет администратор внутри тестового контейнера.
           # Сервер и тест готовности используют только права приложения.
           admin() {

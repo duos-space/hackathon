@@ -23,7 +23,11 @@ func (p Profile) paymentView(o order, history []checkout.Event) (any, error) {
 	err := scanPayment(p.tx.QueryRowContext(p.ctx, paymentFields+` WHERE order_id=?
  ORDER BY active_order IS NOT NULL DESC,created_at DESC LIMIT 1 FOR SHARE`, o.OrderID), &payment)
 	if errors.Is(err, sql.ErrNoRows) {
-		return o.View(o.ID, o.OrderStatus, history), nil
+		state, err := p.serviceState(o)
+		if err != nil {
+			return nil, err
+		}
+		return o.View(o.ID, o.OrderStatus, history, state), nil
 	}
 	if err != nil {
 		return nil, err
@@ -44,22 +48,15 @@ func (p Profile) paymentView(o order, history []checkout.Event) (any, error) {
 		}
 		o.Snapshot = original
 	}
-	view := o.View(o.ID, o.OrderStatus, history)
-	if o.OrderStatus == "cancelled" || o.OrderStatus == "draft" && payment.Status == "failed" {
-		// Снятие старой брони не меняет состояние услуг отображаемой версии.
-		var state string
-		err := p.tx.QueryRowContext(p.ctx, `SELECT state FROM checkout_holds
- WHERE order_id=? AND booking_id=? AND state IN ('releasing','released')`, o.OrderID, o.BookingID).Scan(&state)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return nil, err
-		}
-		if err == nil {
-			for _, s := range view["services"].([]map[string]any) {
-				s["reservation"] = map[string]any{"status": state}
-			}
-		}
+	state, err := p.serviceState(o)
+	if err != nil {
+		return nil, err
 	}
-	view["payment"] = payment
+	view := o.View(o.ID, o.OrderStatus, history, state)
+	// Предыдущий отказ остается в истории, но не относится к новому расчету.
+	if payment.Status != "failed" || payment.Version == o.Trip.Quote.Version {
+		view["payment"] = payment
+	}
 	if payment.Status != "failed" {
 		view["acceptedVersion"] = payment.Version
 	}

@@ -1,6 +1,6 @@
 import type { z } from 'zod'
 import {
-  checkout, itinerary, order, payment, session, travellers, trip,
+  checkout, editableOrder, itinerary, order, payment, session, travellers, trip,
   type DocumentInfo, type Itinerary, type Order, type PassengerOptions,
 } from './order'
 
@@ -74,15 +74,13 @@ function checkTrip(bound: z.infer<typeof trip>, selection: Selection) {
   }
 }
 
-async function withOrder(state: CheckoutState, data: unknown, signal: AbortSignal): Promise<CheckoutState> {
-  const value = order.parse(data)
+async function withOrder(state: CheckoutState, value: Order, signal: AbortSignal): Promise<CheckoutState> {
   if (value.tripId !== state.bound?.tripId ||
       (state.bound.orderId && state.bound.orderId !== value.orderId) ||
       (state.order && value.quote.version < state.order.quote.version)) throw new Error()
-  const editable = !value.payment && (value.status === 'draft' || value.status === 'reserved')
   return {
     ...state, bound: { ...state.bound, orderId: value.orderId }, order: value,
-    options: editable ? state.options ?? await choices(signal) : undefined,
+    options: editableOrder(value) ? state.options ?? await choices(signal) : undefined,
   }
 }
 
@@ -90,7 +88,7 @@ async function restore(state: CheckoutState, signal: AbortSignal) {
   const id = state.bound?.orderId
   if (!id) return state
   const response = await request('/orders/' + path(id), signal)
-  return withOrder(state, await response.json(), signal)
+  return withOrder(state, order.parse(await response.json()), signal)
 }
 
 export async function readCheckout(selection: Selection, signal: AbortSignal, previous?: CheckoutState) {
@@ -128,7 +126,25 @@ export async function agree(state: CheckoutState, selection: Selection, mode: 'c
   const response = await request('/trips/' + path(bound.tripId) + '/orders', signal, {
     revision, routeVersion: bound.routeVersion, mode,
   })
-  return withOrder(current, await response.json(), signal)
+  const value = order.parse(await response.json())
+  if (mode === 'prepaid' && value.tripId !== bound.tripId) {
+    if (value.payment?.status !== 'confirmed' || value.acceptedVersion !== value.quote.version ||
+        value.payment.quoteVersion !== value.quote.version || value.payment.amountKopecks !== value.quote.totalKopecks ||
+        value.paidKopecks !== value.quote.totalKopecks || !['issuing', 'partial', 'complete'].includes(value.status)) {
+      throw new CheckoutError(409, 'Оплата демозаказа не подтверждена.')
+    }
+    const resumed = trip.parse(await (await request('/trips/' + path(value.tripId) + '/resume', signal, {
+      revision, expectedAccountId: state.owner.accountId,
+    }, generation)).json())
+    if (resumed.tripId !== value.tripId || resumed.orderId !== value.orderId ||
+        resumed.routeVersion !== bound.routeVersion || resumed.adventure.revision <= revision ||
+        resumed.adventure.route.destination !== selection.destination) {
+      throw new CheckoutError(409, 'Изменилась активная поездка.')
+    }
+    // Привязка меняет ревизию всей игры. Показываем заказ только после нового чтения.
+    return 'resumed' as const
+  }
+  return withOrder(current, value, signal)
 }
 
 export async function changeOrder(state: CheckoutState, action: 'refresh' | 'cancellations', data: object, signal: AbortSignal) {
@@ -136,7 +152,7 @@ export async function changeOrder(state: CheckoutState, action: 'refresh' | 'can
   const response = await request(orderPath(state.order) + '/' + action, signal, {
     quoteVersion: state.order.quote.version, ...data,
   })
-  return withOrder(state, await response.json(), signal)
+  return withOrder(state, order.parse(await response.json()), signal)
 }
 
 export async function pay(value: Order, signal: AbortSignal) {

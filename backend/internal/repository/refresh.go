@@ -56,15 +56,15 @@ func (c Checkout) Refresh(ctx context.Context, token [32]byte, key string, in Re
 					return e
 				}
 				refused = err
-				return closeReservation(ctx, p.tx, old.Trip)
+				return dropHolds(ctx, p.tx, in.OrderID)
 			}
 			return err
 		}
 		if c.Supplier == nil {
 			refused = inventory.ErrUnavailable
-			return closeReservation(ctx, p.tx, old.Trip)
+			return dropHolds(ctx, p.tx, in.OrderID)
 		}
-		if err = closeReservation(ctx, p.tx, old.Trip); err != nil {
+		if err = dropHolds(ctx, p.tx, in.OrderID); err != nil {
 			return err
 		}
 		var busy bool
@@ -88,15 +88,23 @@ func (c Checkout) Refresh(ctx context.Context, token [32]byte, key string, in Re
 		}
 		return nil, refused
 	}
-	// При потере ответа COMMIT нельзя отменить уже принятую бронь.
-	// Условие pending исключает ее из компенсации.
+	// До отправки POST освобождать у поставщика нечего. При потере
+	// ответа COMMIT условие в UPDATE защищает уже принятую бронь.
+	onError := "released"
 	defer func() {
 		if err == nil {
 			return
 		}
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 4*time.Second)
 		defer cancel()
-		if _, e := c.DB.ExecContext(cleanup, "UPDATE checkout_holds SET state='releasing' WHERE booking_id=? AND state IN ('pending','aborted')", id); e == nil {
+		if onError == "aborted" {
+			// После тайм-аута GET может опередить запись POST. Снимаем
+			// найденную бронь сразу, иначе повторяем сверку после истечения срока попытки.
+			if _, e := c.Supplier.Lookup(cleanup, old.Trip.RouteID, id); e == nil {
+				onError = "releasing"
+			}
+		}
+		if _, e := c.DB.ExecContext(cleanup, "UPDATE checkout_holds SET state=? WHERE booking_id=? AND state IN ('pending','aborted')", onError, id); e == nil && onError == "releasing" {
 			_ = c.release(cleanup, in.OrderID)
 		}
 	}()
@@ -109,8 +117,12 @@ func (c Checkout) Refresh(ctx context.Context, token [32]byte, key string, in Re
 	}
 	b, err := c.Supplier.Reserve(ctx, id, t)
 	if err != nil {
+		if !errors.Is(err, model.ErrQuoteChanged) && !errors.Is(err, model.ErrInvalidState) {
+			onError = "aborted"
+		}
 		return nil, err
 	}
+	onError = "releasing"
 	if err = b.Validate(t, time.Now()); err != nil {
 		return nil, err
 	}
@@ -161,12 +173,12 @@ func (c Checkout) Refresh(ctx context.Context, token [32]byte, key string, in Re
 	return result, err
 }
 
-func closeReservation(ctx context.Context, tx *sql.Tx, t model.Trip) error {
+func dropHolds(ctx context.Context, tx *sql.Tx, id string) error {
 	if _, err := tx.ExecContext(ctx, `UPDATE checkout_holds SET state='releasing'
- WHERE order_id=? AND (state='held' OR (state IN ('pending','aborted') AND deadline<=UTC_TIMESTAMP(6)))`, t.OrderID); err != nil {
+ WHERE order_id=? AND (state='held' OR (state IN ('pending','aborted') AND deadline<=UTC_TIMESTAMP(6)))`, id); err != nil {
 		return err
 	}
-	return changeStatus(ctx, tx, t.OrderID, "draft", nil, t.Cancellation)
+	return changeStatus(ctx, tx, id, "draft", nil, "")
 }
 
 // Освобождаем по одному ключу. При неизвестном результате не меняем

@@ -97,6 +97,8 @@ func TestMySQLPrepaid(t *testing.T) {
 		}
 	}
 	want := prepareThree(t, p, trips)
+	// В старых записях изменения расчета были null.
+	exec("UPDATE checkout_versions SET snapshot=JSON_SET(snapshot,'$.Changes',NULL) WHERE order_id=?", want[trips[0].Session.State.RouteID])
 
 	missing := func(profile Profile, trip model.SavedTrip) {
 		t.Helper()
@@ -125,13 +127,19 @@ func TestMySQLPrepaid(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			var view struct{ OrderID, TripID, Status string }
+			var view struct {
+				OrderID, TripID, Status string
+				Quote                   checkout.Quote
+			}
 			data, err := json.Marshal(result)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if err = json.Unmarshal(data, &view); err != nil {
 				t.Fatal(err)
+			}
+			if view.Quote.Changes == nil {
+				t.Fatal("изменения расчета должны быть массивом")
 			}
 			if view.OrderID != want[trip.Session.State.RouteID] || view.TripID == trip.ID || view.Status != "issuing" {
 				t.Fatal("изменена привязка или выбран другой заказ")
@@ -219,6 +227,7 @@ func prepareThree(t *testing.T, p Profile, trips []model.SavedTrip) map[string]s
 		}
 		ticket.Quote.Version++
 		snapshot.Trip = ticket
+		snapshot.Changes = []string{}
 		if err = p.saveGroup(id, snapshot); err != nil {
 			t.Fatal(err)
 		}
@@ -228,7 +237,9 @@ func prepareThree(t *testing.T, p Profile, trips []model.SavedTrip) map[string]s
 		if err = p.appendSnapshot(snapshot); err != nil {
 			t.Fatal(err)
 		}
-		exec("UPDATE account_trips SET order_status='issuing' WHERE id=?", id)
+		if err := setOrderStatus(p.ctx, p.tx, ticket.OrderID, "issuing"); err != nil {
+			t.Fatal(err)
+		}
 		exec("UPDATE services SET status='issuing' WHERE order_id=?", ticket.OrderID)
 		paymentID := newID()
 		exec(`INSERT INTO payments(payment_id,provider_id,order_id,quote_version,amount_kopecks,status,verified_at,next_check)

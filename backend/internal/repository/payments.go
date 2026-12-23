@@ -130,7 +130,33 @@ func (b Billing) sync(ctx context.Context, key string, refund bool) error {
 	if refund {
 		return b.saveRefund(ctx, op, result)
 	}
+	// Найденная у провайдера операция может все еще ожидать оплату,
+	// хотя у поставщика уже нет мест. Не возвращаем даже сохраненную ссылку.
+	if result.Status == "pending" && b.checkReservation(ctx, op) != nil {
+		result = payments.Result{ID: result.ID, Status: "checking"}
+	}
 	return b.savePayment(ctx, op, result)
+}
+
+func (b Billing) checkReservation(ctx context.Context, op operation) error {
+	approval := checkout.Approval{Version: op.Version, Total: op.Amount, Currency: "RUB"}
+	o, err := b.verifyPayment(ctx, op.OrderID, approval)
+	if err != nil {
+		return err
+	}
+	tx, err := b.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	p, current, err := b.payingOrder(ctx, tx, op.OrderID)
+	if err != nil {
+		return err
+	}
+	if current.BookingID != o.BookingID || !current.Matches(approval) {
+		return model.ErrQuoteChanged
+	}
+	return p.lockHolds(current)
 }
 
 // До POST фиксируем попытку отдельно от намерения. После перезапуска
@@ -149,7 +175,7 @@ func (b Billing) createOrRecover(ctx context.Context, op operation) error {
 	if op.expired {
 		return b.transfer(ctx, op, "unknown_operation")
 	}
-	if !current {
+	if !current || attempted && b.checkReservation(ctx, op) != nil {
 		// Повтор POST мог бы впервые создать платеж по недействительной брони.
 		// Из списка берем только ID для последующего прямого GET.
 		id, err := b.Provider.FindPayment(ctx, op.Operation, created)
@@ -214,13 +240,7 @@ func (b Billing) savePayment(ctx context.Context, op operation, r payments.Resul
 		return e
 	}
 	if status == "failed" {
-		if _, err = tx.ExecContext(ctx, "UPDATE account_trips SET order_status='draft' WHERE order_id=?", op.OrderID); err != nil {
-			return err
-		}
-		if _, err = tx.ExecContext(ctx, "UPDATE services SET status='draft',reservation_expires_at=NULL WHERE order_id=?", op.OrderID); err != nil {
-			return err
-		}
-		if _, err = tx.ExecContext(ctx, "UPDATE checkout_holds SET state='releasing' WHERE order_id=? AND state='held'", op.OrderID); err != nil {
+		if err = dropHolds(ctx, tx, op.OrderID); err != nil {
 			return err
 		}
 	}
