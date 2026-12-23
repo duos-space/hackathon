@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -109,6 +111,44 @@ func TestSessionCookie(t *testing.T) {
 		store.err = errors.New("private")
 		send(t, h, r, 503, "unavailable")
 		send(t, h, httptest.NewRequest("GET", path, nil), 503, "unavailable")
+	}
+}
+
+func TestSessionHeadAndDuplicateCookies(t *testing.T) {
+	store := &testStore{}
+	h := testAdventure(store)
+	const endpoint = "https://demo.test" + path
+	head := httptest.NewRecorder()
+	h.ServeHTTP(head, httptest.NewRequest("HEAD", endpoint, nil))
+	if head.Code != 405 || head.Header().Get("Allow") != "GET" || len(head.Result().Cookies()) != 0 ||
+		head.Header().Get("X-Adventure-Session-Created") != "" || store.key != ([32]byte{}) {
+		t.Fatal("HEAD не должен создавать сессию")
+	}
+
+	u, _ := url.Parse(endpoint)
+	jar, _ := cookiejar.New(nil)
+	first := send(t, h, httptest.NewRequest("GET", endpoint, nil), 200, "")
+	jar.SetCookies(u, first.Result().Cookies())
+	key := store.key
+	for _, extra := range []string{"/", "/api", "/api/v1/"} {
+		jar.SetCookies(u, []*http.Cookie{{Name: sessionCookie, Value: strings.Repeat("A", 43), Path: extra}})
+		read := func() *http.Request {
+			r := httptest.NewRequest("GET", endpoint, nil)
+			for _, c := range jar.Cookies(u) {
+				r.AddCookie(c)
+			}
+			return r
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, read())
+		if w.Code != 401 || w.Header().Get("X-Adventure-Session-Created") != "" || store.key != key {
+			t.Fatal("неоднозначная cookie привела к выбору или созданию сессии")
+		}
+		jar.SetCookies(u, w.Result().Cookies())
+		restored := send(t, h, read(), 200, "")
+		if store.key != key || !strings.Contains(restored.Body.String(), `"revision":7`) {
+			t.Fatal("после удаления лишней cookie потерян прогресс")
+		}
 	}
 }
 
