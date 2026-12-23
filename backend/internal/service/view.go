@@ -1,0 +1,124 @@
+package service
+
+import (
+	"encoding/hex"
+
+	"github.com/duos-space/hackathon/backend/internal/catalog"
+	"github.com/duos-space/hackathon/backend/internal/model"
+)
+
+// View содержит только публичные поля текущего этапа.
+type View struct {
+	Revision     uint64              `json:"revision"`
+	Stage        string              `json:"stage"`
+	Position     int                 `json:"position"`
+	Offers       []Offer             `json:"offers"`
+	Passport     []struct{}          `json:"passport"`
+	Dictionaries *model.Dictionaries `json:"dictionaries,omitempty"`
+	Search       *model.Search       `json:"search,omitempty"`
+	Route        *Route              `json:"route,omitempty"`
+}
+
+type Offer struct {
+	ID            string   `json:"offerId"`
+	Atmosphere    string   `json:"atmosphere"`
+	TravelMinutes int      `json:"travelMinutes"`
+	PriceRub      int      `json:"priceRub"`
+	Hints         []string `json:"hints"`
+}
+
+type Route struct {
+	Destination string  `json:"destination"`
+	Points      []Point `json:"points"`
+}
+
+type Point struct {
+	PointID string  `json:"pointId"`
+	Name    string  `json:"name"`
+	X       float64 `json:"x"`
+	Y       float64 `json:"y"`
+}
+
+// ValidState запрещает перезаписать снимок, который нельзя восстановить.
+func (a Adventure) ValidState(version string, state model.State) bool {
+	_, err := a.View(model.Session{CatalogVersion: version, State: state})
+	return err == nil
+}
+
+func (a Adventure) View(session model.Session) (View, error) {
+	v, err := a.Catalog.Version(session.CatalogVersion)
+	if err != nil {
+		return View{}, err
+	}
+	state := session.State
+	view := View{Revision: session.Revision, Stage: state.Stage, Position: state.Position, Offers: []Offer{}, Passport: []struct{}{}}
+	if state.Position != 0 {
+		return View{}, model.ErrInvalidState
+	}
+	d := v.Dictionaries()
+	switch state.Stage {
+	case "form":
+		if state != model.InitialState() {
+			return View{}, model.ErrInvalidState
+		}
+		view.Dictionaries = &d
+	case "offers":
+		if state.RouteID != "" || state.Selection == nil {
+			return View{}, model.ErrInvalidState
+		}
+		view.Dictionaries = &d
+		view.Search = &state.Selection.Search
+		view.Offers, err = savedOffers(v, state.Selection)
+		if err != nil {
+			return View{}, err
+		}
+	case "revealed":
+		if state.Selection != nil {
+			return View{}, model.ErrInvalidState
+		}
+		r, err := v.Route(state.RouteID)
+		if err != nil {
+			return View{}, err
+		}
+		view.Route = &Route{}
+		for _, city := range d.Cities {
+			if city.ID == r.DestinationCityID {
+				view.Route.Destination = city.Label
+				break
+			}
+		}
+		for _, p := range r.Points {
+			view.Route.Points = append(view.Route.Points, Point{PointID: p.PointID, Name: p.Name, X: *p.X, Y: *p.Y})
+		}
+	default:
+		return View{}, model.ErrInvalidState
+	}
+	return view, nil
+}
+
+// Читаем сохраненные связи в исходном порядке без повторного ранжирования.
+func savedOffers(v *catalog.Version, selection *model.Selection) ([]Offer, error) {
+	s := selection.Search
+	if selection.Envelopes == nil || len(selection.Envelopes) > maxOffers || len(v.ValidateSearch(s)) != 0 {
+		return nil, model.ErrInvalidState
+	}
+	offers := make([]Offer, 0, len(selection.Envelopes))
+	ids, cities := map[string]bool{}, map[string]bool{}
+	for _, e := range selection.Envelopes {
+		o, err := v.Offer(e.CatalogOfferID)
+		if err != nil {
+			return nil, err
+		}
+		city := v.DestinationID(o.RouteID)
+		if len(e.ID) != hex.EncodedLen(idBytes) || ids[e.ID] || v.MentionsCity(e.ID) || cities[city] || !catalog.Matches(s, o, city) {
+			return nil, model.ErrInvalidState
+		}
+		if _, err := hex.DecodeString(e.ID); err != nil {
+			return nil, model.ErrInvalidState
+		}
+		ids[e.ID], cities[city] = true, true
+		offers = append(offers, Offer{ID: e.ID, Atmosphere: o.Atmosphere, TravelMinutes: o.TravelMinutes,
+			PriceRub: o.AdultPriceRub*s.Adults + o.ChildPriceRub*s.Children, Hints: o.Hints})
+	}
+	return offers, nil
+}

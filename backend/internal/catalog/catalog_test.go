@@ -3,63 +3,21 @@ package catalog
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
-	"os"
 	"reflect"
 	"strings"
 	"testing"
 	"testing/fstest"
 
-	"github.com/duos-space/hackathon/backend/internal/model"
+	"github.com/duos-space/hackathon/backend/internal/catalog/testdata"
 )
 
-// Анкета и справочники совпадают с offers-3 из #6. Точки синтетические, без авторских данных #9.
 func fixture(t *testing.T) (dataset, fstest.MapFS) {
-	t.Helper()
-	raw, err := os.ReadFile("testdata/form.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var d dataset
-	if err := json.Unmarshal(raw, &d); err != nil {
-		t.Fatal(err)
-	}
-	public := fstest.MapFS{}
-	for i, dest := range []string{"yaroslavl", "tula", "vladimir"} {
-		r := model.CatalogRoute{ID: "route-" + dest, DestinationCityID: dest}
-		for j, kind := range []string{"single", "multiple", "order", "single", "multiple"} {
-			id := fmt.Sprintf("%s-%d", dest, j)
-			x, y := float64(j)/4, 1-float64(j)/4
-			path := "postcards/" + id + ".svg"
-			public[path] = &fstest.MapFile{Data: []byte("<svg/>")}
-			answer := map[string][]string{"single": {"b"}, "multiple": {"a", "c"}, "order": {"b", "c", "a"}}
-			r.Points = append(r.Points, model.CatalogPoint{
-				PointID: id, Name: id, X: &x, Y: &y, Story: "Тестовая история", Source: "https://example.org/" + id,
-				Task: model.CatalogTask{Type: kind, Question: "Вопрос", Answer: answer[kind],
-					Options: []model.CatalogOption{{ID: "a", Text: "А"}, {ID: "b", Text: "Б"}, {ID: "c", Text: "В"}}},
-				Postcard: model.CatalogPostcard{Title: id, ImagePath: "/" + path},
-			})
-		}
-		d.Routes = append(d.Routes, r)
-		price := []int{3000, 2000, 4000}[i]
-		d.Offers = append(d.Offers, model.CatalogOffer{
-			ID: "offer-" + dest, RouteID: r.ID, OriginCityID: "moscow", Transport: "train",
-			DateFrom: "2026-12-24", DateTo: "2026-12-26", DurationDays: 3, TravelMinutes: []int{155, 120, 240}[i],
-			MaxAdults: 2, MaxChildren: 1, AdultPriceRub: price, ChildPriceRub: price,
-			Mood: d.Dictionaries.Moods[i].ID, Atmosphere: "Зима", Hints: []string{"Парк"},
-		})
-	}
-	return d, public
+	d, public := testdata.Fixture(t)
+	return dataset(d), public
 }
 
 func files(t *testing.T, d dataset) fstest.MapFS {
-	t.Helper()
-	raw, err := json.Marshal(d)
-	if err != nil {
-		t.Fatal(err)
-	}
-	id := d.Dictionaries.CatalogVersion
-	return fstest.MapFS{"current.txt": {Data: []byte(id + "\n")}, id + ".json": {Data: raw}}
+	return testdata.Files(t, testdata.Dataset(d))
 }
 
 func TestVersionPinning(t *testing.T) {
@@ -147,6 +105,8 @@ func TestInvalidCatalog(t *testing.T) {
 	for name, change := range map[string]func(*dataset){
 		"duplicate city":        func(d *dataset) { d.Dictionaries.Cities[1].ID = "vladimir" },
 		"unknown origin":        func(d *dataset) { d.Dictionaries.OriginCityIDs = append(d.Dictionaries.OriginCityIDs, "bad") },
+		"city in hints":         func(d *dataset) { d.Offers[0].Hints = []string{"Парк", "город ТуЛа"} },
+		"city in atmosphere":    func(d *dataset) { d.Offers[1].Atmosphere = "Winter-MOSCOW" },
 		"unknown mood":          func(d *dataset) { d.Offers[0].Mood = "bad" },
 		"unknown transport":     func(d *dataset) { d.Offers[0].Transport = "bad" },
 		"duplicate offer":       func(d *dataset) { d.Offers[1].ID = d.Offers[0].ID },

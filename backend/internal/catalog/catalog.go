@@ -32,7 +32,7 @@ type Version struct {
 
 type dataset struct {
 	Dictionaries model.Dictionaries   `json:"dictionaries"`
-	Demo         model.DemoSearch     `json:"demo"`
+	Demo         model.Search         `json:"demo"`
 	Offers       []model.CatalogOffer `json:"offers"`
 	Routes       []model.CatalogRoute `json:"routes"`
 }
@@ -152,4 +152,19 @@ func (c *Catalog) Dictionaries(id string) (model.Dictionaries, error) {
 		return model.Dictionaries{}, err
 	}
 	return v.Dictionaries(), nil
+}
+
+// DestinationID не копирует закрытое содержание точек при подборе.
+func (v *Version) DestinationID(routeID string) string {
+	return v.routes[routeID].DestinationCityID
+}
+
+func (v *Version) Offer(id string) (model.CatalogOffer, error) {
+	for _, o := range v.data.Offers {
+		if o.ID == id {
+			o.Hints = slices.Clone(o.Hints)
+			return o, nil
+		}
+	}
+	return model.CatalogOffer{}, ErrUnavailable
 }

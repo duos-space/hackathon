@@ -47,20 +47,18 @@ func subset(list []string, allowed ids) bool {
 func (v *Version) validate(public fs.FS) error {
 	d, demo := v.data.Dictionaries, v.data.Demo
 	cities, err := choices(d.Cities)
-	if err != nil || !subset(d.OriginCityIDs, cities) || !slices.Contains(d.OriginCityIDs, demo.OriginCityID) {
+	if err != nil || !subset(d.OriginCityIDs, cities) {
 		return errors.New("проверьте города и пункты отправления")
 	}
 	transports, err := choices(d.Transports)
-	if err != nil || !transports[demo.Transport] {
+	if err != nil {
 		return errors.New("проверьте транспорт")
 	}
 	moods, err := choices(d.Moods)
-	if err != nil || !moods[demo.Mood] {
+	if err != nil {
 		return errors.New("проверьте настроения")
 	}
-	if !subset(demo.ExcludedCityIDs, cities) || !subset(demo.VisitedCityIDs, cities) ||
-		!fits(demo.DateFrom, demo.DateTo, demo.DurationDays) || demo.BudgetRub < 1 ||
-		demo.MaxTravelMinutes < 1 || demo.Adults < 1 || demo.Children < 0 {
+	if len(v.ValidateSearch(demo)) != 0 {
 		return errors.New("неверные параметры демоанкеты")
 	}
 
@@ -99,7 +97,10 @@ func (v *Version) validate(public fs.FS) error {
 			strings.TrimSpace(o.Atmosphere) == "" || len(o.Hints) == 0 || slices.ContainsFunc(o.Hints, blank) {
 			return fmt.Errorf("предложение %d: неверные условия поездки или подсказки", i+1)
 		}
-		if matches(demo, o, route.DestinationCityID) {
+		if v.MentionsCity(o.Atmosphere) || slices.ContainsFunc(o.Hints, v.MentionsCity) {
+			return fmt.Errorf("предложение %d: город в тексте конверта", i+1)
+		}
+		if Matches(demo, o, route.DestinationCityID) {
 			destinations[route.DestinationCityID] = true
 		}
 	}
@@ -107,6 +108,17 @@ func (v *Version) validate(public fs.FS) error {
 		return errors.New("демоанкете подходят менее трех разных направлений")
 	}
 	return nil
+}
+
+// MentionsCity проверяет все публичные строки конверта, включая случайный ID.
+func (v *Version) MentionsCity(text string) bool {
+	text = strings.ToLower(text)
+	for _, city := range v.data.Dictionaries.Cities {
+		if strings.Contains(text, strings.ToLower(city.ID)) || strings.Contains(text, strings.ToLower(city.Label)) {
+			return true
+		}
+	}
+	return false
 }
 
 func blank(s string) bool { return strings.TrimSpace(s) == "" }
@@ -117,9 +129,9 @@ func fits(from, to string, days int) bool {
 	return err1 == nil && err2 == nil && days > 0 && int64(days) <= 1+(end.Unix()-start.Unix())/86400
 }
 
-// Интервалы уже проверены и записаны в формате YYYY-MM-DD. Настроение влияет только на порядок.
-func matches(s model.DemoSearch, o model.CatalogOffer, dest string) bool {
-	if s.OriginCityID != o.OriginCityID || s.Transport != o.Transport ||
+// Matches проверяет ограничения анкеты. Интервалы уже проверены и записаны в формате YYYY-MM-DD. Настроение влияет только на порядок.
+func Matches(s model.Search, o model.CatalogOffer, dest string) bool {
+	if s.Adults < 1 || s.Children < 0 || s.OriginCityID != o.OriginCityID || s.Transport != o.Transport ||
 		s.DurationDays != o.DurationDays || s.MaxTravelMinutes < o.TravelMinutes ||
 		s.Adults > o.MaxAdults || s.Children > o.MaxChildren ||
 		slices.Contains(s.ExcludedCityIDs, dest) || slices.Contains(s.VisitedCityIDs, dest) ||

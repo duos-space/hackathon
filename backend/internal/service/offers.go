@@ -1,0 +1,111 @@
+package service
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"slices"
+	"strings"
+
+	"github.com/duos-space/hackathon/backend/internal/catalog"
+	"github.com/duos-space/hackathon/backend/internal/model"
+)
+
+type Adventure struct {
+	Catalog *catalog.Catalog
+}
+
+type ValidationError map[string]string
+
+func (ValidationError) Error() string { return "проверьте поля запроса" }
+
+const maxOffers = 3
+const idBytes = 16
+
+func (a Adventure) Search(session model.Session, s model.Search) (model.State, error) {
+	if session.State.Stage != "form" && session.State.Stage != "offers" {
+		return model.State{}, model.ErrActionUnavailable
+	}
+	v, err := a.Catalog.Version(session.CatalogVersion)
+	if err != nil {
+		return model.State{}, err
+	}
+	if fields := v.ValidateSearch(s); len(fields) > 0 {
+		return model.State{}, ValidationError(fields)
+	}
+
+	selection := &model.Selection{Search: s, Envelopes: make([]model.Envelope, 0, maxOffers)}
+	for _, o := range ranked(v, s) {
+		id, err := newID(v, selection.Envelopes)
+		if err != nil {
+			return model.State{}, err
+		}
+		selection.Envelopes = append(selection.Envelopes, model.Envelope{ID: id, CatalogOfferID: o.ID})
+	}
+	return model.State{Stage: "offers", Selection: selection}, nil
+}
+
+func ranked(v *catalog.Version, s model.Search) []model.CatalogOffer {
+	offers := slices.DeleteFunc(v.Offers(), func(o model.CatalogOffer) bool {
+		return !catalog.Matches(s, o, v.DestinationID(o.RouteID))
+	})
+	// При равенстве сохраняем порядок каталога. Один город может иметь разные настроения.
+	slices.SortStableFunc(offers, func(a, b model.CatalogOffer) int {
+		if (a.Mood == s.Mood) == (b.Mood == s.Mood) {
+			return 0
+		}
+		if a.Mood == s.Mood {
+			return -1
+		}
+		return 1
+	})
+	seen := map[string]bool{}
+	result := make([]model.CatalogOffer, 0, maxOffers)
+	for _, o := range offers {
+		city := v.DestinationID(o.RouteID)
+		if seen[city] {
+			continue
+		}
+		seen[city] = true
+		result = append(result, o)
+		if len(result) == maxOffers {
+			break
+		}
+	}
+	return result
+}
+
+func newID(v *catalog.Version, existing []model.Envelope) (string, error) {
+	// Ограничиваем число попыток и для справочника с короткими кодами городов.
+	for range 32 {
+		var raw [idBytes]byte
+		rand.Read(raw[:])
+		id := hex.EncodeToString(raw[:])
+		if !v.MentionsCity(id) && !slices.ContainsFunc(existing, func(e model.Envelope) bool { return e.ID == id }) {
+			return id, nil
+		}
+	}
+	return "", catalog.ErrUnavailable
+}
+
+func (a Adventure) Reveal(session model.Session, id string) (model.State, error) {
+	if strings.TrimSpace(id) == "" {
+		return model.State{}, ValidationError{"offerId": "Укажите конверт."}
+	}
+	if session.State.Stage != "offers" || session.State.Selection == nil {
+		return model.State{}, model.ErrActionUnavailable
+	}
+	v, err := a.Catalog.Version(session.CatalogVersion)
+	if err != nil {
+		return model.State{}, err
+	}
+	for _, e := range session.State.Selection.Envelopes {
+		if e.ID == id {
+			o, err := v.Offer(e.CatalogOfferID)
+			if err != nil {
+				return model.State{}, err
+			}
+			return model.State{Stage: "revealed", RouteID: o.RouteID}, nil
+		}
+	}
+	return model.State{}, model.ErrActionUnavailable
+}

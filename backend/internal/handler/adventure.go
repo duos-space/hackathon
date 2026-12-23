@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/duos-space/hackathon/backend/internal/model"
+	"github.com/duos-space/hackathon/backend/internal/service"
 )
 
 const sessionCookie = "adventure_session"
@@ -23,14 +24,16 @@ type SessionStore interface {
 }
 
 type Adventure struct {
-	Store        SessionStore
-	Dictionaries func(string) (model.Dictionaries, error)
+	Store SessionStore
+	Game  service.Adventure
 }
 
 func (a Adventure) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/adventure", a.get)
-	mux.HandleFunc("POST /api/v1/adventure/restart", a.command(model.Restart))
+	mux.HandleFunc("POST /api/v1/adventure/restart", a.command(restart))
+	mux.HandleFunc("PUT /api/v1/adventure/search", a.command(a.search))
+	mux.HandleFunc("POST /api/v1/adventure/reveal", a.command(a.reveal))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
@@ -93,9 +96,10 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 }
 
 func (a Adventure) respond(w http.ResponseWriter, session model.Session, err error) {
-	var dictionaries model.Dictionaries
+	var view service.View
+	var fields service.ValidationError
 	if err == nil {
-		dictionaries, err = a.Dictionaries(session.CatalogVersion)
+		view, err = a.Game.View(session)
 	}
 	switch {
 	case errors.Is(err, model.ErrSessionRequired):
@@ -104,13 +108,11 @@ func (a Adventure) respond(w http.ResponseWriter, session model.Session, err err
 		writeJSON(w, 409, apiError{Code: "revision_conflict", Message: "Состояние изменилось. Обновите страницу."})
 	case errors.Is(err, model.ErrActionUnavailable):
 		writeJSON(w, 409, apiError{Code: "action_unavailable", Message: "Действие недоступно. Обновите страницу."})
+	case errors.As(err, &fields):
+		writeJSON(w, 422, apiError{Code: "validation_error", Message: "Проверьте запрос.", Fields: fields})
 	case err != nil:
 		writeJSON(w, 503, apiError{Code: "unavailable", Message: "Сервис временно недоступен"})
 	default:
-		// Не сериализуем внутренний снимок и ключ сессии в публичный ответ.
-		writeJSON(w, 200, map[string]any{
-			"stage": session.State.Stage, "position": session.State.Position, "revision": session.Revision,
-			"offers": []any{}, "passport": []any{}, "dictionaries": dictionaries,
-		})
+		writeJSON(w, 200, view)
 	}
 }

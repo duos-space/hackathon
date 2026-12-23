@@ -1,39 +1,25 @@
 package main
 
-import "github.com/duos-space/hackathon/backend/internal/model"
+import (
+	"testing"
 
-type testCatalog struct {
-	current  string
-	versions map[string]model.Dictionaries
-}
+	"github.com/duos-space/hackathon/backend/internal/catalog"
+	"github.com/duos-space/hackathon/backend/internal/catalog/testdata"
+)
 
-func (c *testCatalog) Ready() bool               { return c.current != "" }
-func (c *testCatalog) CurrentVersion() string    { return c.current }
-func (c *testCatalog) HasVersion(id string) bool { _, ok := c.versions[id]; return ok }
-
-func (c *testCatalog) Dictionaries(id string) (model.Dictionaries, error) {
-	if dict, ok := c.versions[id]; ok {
-		return dict, nil
+// Первый ID задает текущую версию. Последующие доступны сохраненным сессиям.
+func testVersions(t *testing.T, versions ...string) *catalog.Catalog {
+	t.Helper()
+	d, public := testdata.Fixture(t)
+	d.Dictionaries.CatalogVersion = versions[0]
+	files := testdata.Files(t, d)
+	for _, id := range versions[1:] {
+		d.Dictionaries.CatalogVersion = id
+		files[id+".json"] = testdata.Files(t, d)[id+".json"]
 	}
-	return model.Dictionaries{}, model.ErrInvalidState
-}
-
-func demoDictionaries() model.Dictionaries {
-	return model.Dictionaries{
-		CatalogVersion: "demo-v1",
-		Cities: []model.Choice{
-			{ID: "vladimir", Label: "Владимир"},
-			{ID: "kaluga", Label: "Калуга"},
-			{ID: "moscow", Label: "Москва"},
-			{ID: "tula", Label: "Тула"},
-			{ID: "yaroslavl", Label: "Ярославль"},
-		},
-		OriginCityIDs: []string{"moscow"},
-		Transports:    []model.Choice{{ID: "train", Label: "Поезд"}},
-		Moods: []model.Choice{
-			{ID: "discovery", Label: "Открытия"},
-			{ID: "calm", Label: "Спокойствие"},
-			{ID: "festive", Label: "Праздник"},
-		},
+	c, err := catalog.Load(files, public)
+	if err != nil {
+		t.Fatal(err)
 	}
+	return c
 }

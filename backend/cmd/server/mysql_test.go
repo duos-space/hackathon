@@ -55,7 +55,7 @@ func TestMySQLHealth(t *testing.T) {
 		t.Fatal("проверьте часовой пояс и пользователя MySQL")
 	}
 
-	versions := &testCatalog{current: "demo-v1"}
+	versions := testVersions(t, "demo-v1")
 	h := routes(db, nil)
 	check := func(want int) {
 		t.Helper()
@@ -85,9 +85,9 @@ func TestMySQLHealth(t *testing.T) {
 		t.Fatal("таблица adventures недоступна")
 	}
 	check(200)
-	versions.current = ""
+	h = routes(db, nil)
 	check(503)
-	versions.current = "demo-v1"
+	h = routes(db, versions)
 	check(200)
 	db.SetMaxIdleConns(0)
 	offline.Store(true)

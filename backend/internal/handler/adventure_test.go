@@ -10,25 +10,29 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/duos-space/hackathon/backend/internal/catalog"
+	"github.com/duos-space/hackathon/backend/internal/catalog/testdata"
 	"github.com/duos-space/hackathon/backend/internal/model"
+	"github.com/duos-space/hackathon/backend/internal/service"
 )
 
 type testStore struct {
 	key     [32]byte
 	changes int
+	state   model.State
 	err     error
 }
 
 func (s *testStore) Create(_ context.Context, key [32]byte) (model.Session, error) {
 	s.key = key
-	return model.Session{State: model.InitialState()}, s.err
+	return model.Session{CatalogVersion: "demo-v1", State: model.InitialState()}, s.err
 }
 
 func (s *testStore) Read(_ context.Context, key [32]byte) (model.Session, error) {
 	if key != s.key {
 		return model.Session{}, model.ErrSessionRequired
 	}
-	return model.Session{State: model.InitialState(), Revision: 7}, s.err
+	return model.Session{CatalogVersion: "demo-v1", State: model.InitialState(), Revision: 7}, s.err
 }
 
 func (s *testStore) Change(_ context.Context, key [32]byte, rev uint64, apply model.Command) (model.Session, error) {
@@ -39,14 +43,21 @@ func (s *testStore) Change(_ context.Context, key [32]byte, rev uint64, apply mo
 	if s.err != nil {
 		return model.Session{}, s.err
 	}
-	next, err := apply(model.State{Stage: "travelling", Position: 3, RouteID: "internal"})
-	return model.Session{State: next, Revision: rev + 1}, err
+	next, err := apply(model.Session{CatalogVersion: "demo-v1", State: s.state})
+	if err == nil {
+		s.state = next
+	}
+	return model.Session{CatalogVersion: "demo-v1", State: next, Revision: rev + 1}, err
 }
 
-func testAdventure(store SessionStore) http.Handler {
-	return Adventure{Store: store, Dictionaries: func(string) (model.Dictionaries, error) {
-		return model.Dictionaries{CatalogVersion: "demo-v1"}, nil
-	}}.Handler()
+func testAdventure(t *testing.T, store SessionStore) http.Handler {
+	t.Helper()
+	d, public := testdata.Fixture(t)
+	c, err := catalog.Load(testdata.Files(t, d), public)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return Adventure{Store: store, Game: service.Adventure{Catalog: c}}.Handler()
 }
 
 const path = "/api/v1/adventure"
@@ -79,7 +90,7 @@ func TestSessionCookie(t *testing.T) {
 		{"http://demo.test", "https", true},
 	} {
 		store := &testStore{}
-		h := testAdventure(store)
+		h := testAdventure(t, store)
 		r := httptest.NewRequest("GET", tc.url+path, nil)
 		r.Header.Set("X-Forwarded-Proto", tc.forwarded)
 		w := send(t, h, r, 200, "")
@@ -106,8 +117,8 @@ func TestSessionCookie(t *testing.T) {
 
 func TestRestartValidation(t *testing.T) {
 	const valid = `{"revision":0}`
-	store := &testStore{}
-	h := testAdventure(store)
+	store := &testStore{state: model.State{Stage: "travelling", Position: 3, RouteID: "internal"}}
+	h := testAdventure(t, store)
 	cookie := send(t, h, httptest.NewRequest("GET", path, nil), 200, "").Result().Cookies()[0]
 	request := func(body string) *http.Request {
 		r := httptest.NewRequest("POST", "https://demo.test"+path+"/restart", strings.NewReader(body))

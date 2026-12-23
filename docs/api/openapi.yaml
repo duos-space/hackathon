@@ -2,7 +2,7 @@ openapi: 3.0.3
 info:
   title: Туту Приключение
   version: 0.1.0
-  description: Реализованы проверка готовности, чтение сессии на этапе form и перезапуск. Остальные операции описаны как проект контракта MVP.
+  description: Реализованы проверка готовности, чтение сессии, подбор конвертов, раскрытие маршрута и перезапуск. Остальные операции описаны как проект контракта MVP.
 servers:
   - url: /
 paths:
@@ -219,10 +219,53 @@ components:
       properties:
         code: { type: string, enum: [session_required, revision_conflict, action_unavailable, validation_error, unavailable] }
         message: { type: string, minLength: 1 }
-    Search:
+    Choice:
       type: object
       additionalProperties: false
-      required: [revision, originCityId, dateFrom, dateTo, durationDays, budgetRub, adults, children, maxTravelMinutes, transport, excludedCityIds, visitedCityIds, mood]
+      required: [id, label]
+      properties:
+        id: { $ref: '#/components/schemas/Id' }
+        label: { type: string, minLength: 1 }
+    Choices:
+      type: array
+      minItems: 1
+      uniqueItems: true
+      items: { $ref: '#/components/schemas/Choice' }
+    Dictionaries:
+      type: object
+      description: Справочники закрепленной версии каталога. Порядок не зависит от выдачи. ID уникальны в пределах списка.
+      additionalProperties: false
+      required: [catalogVersion, cities, originCityIds, transports, moods]
+      properties:
+        catalogVersion: { $ref: '#/components/schemas/Id' }
+        cities: { $ref: '#/components/schemas/Choices' }
+        originCityIds:
+          description: Непустое подмножество ID городов, доступных для отправления.
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items: { $ref: '#/components/schemas/Id' }
+        transports: { $ref: '#/components/schemas/Choices' }
+        moods: { $ref: '#/components/schemas/Choices' }
+    Search:
+      description: Коды из dictionaries текущей сессии. Длительность не превышает включительное окно дат.
+      allOf:
+        - { $ref: '#/components/schemas/SearchFields' }
+        - type: object
+          required: [revision]
+    SavedSearch:
+      description: Все принятые параметры без ревизии команды. Для новой команды использовать revision из состояния.
+      allOf:
+        - { $ref: '#/components/schemas/SearchFields' }
+        - type: object
+          not:
+            required: [revision]
+            properties:
+              revision: { $ref: '#/components/schemas/Revision' }
+    SearchFields:
+      type: object
+      additionalProperties: false
+      required: [originCityId, dateFrom, dateTo, durationDays, budgetRub, adults, children, maxTravelMinutes, transport, excludedCityIds, visitedCityIds, mood]
       properties:
         revision: { $ref: '#/components/schemas/Revision' }
         originCityId: { $ref: '#/components/schemas/Id' }
@@ -244,6 +287,14 @@ components:
         revision: { $ref: '#/components/schemas/Revision' }
         stage: { type: string, enum: [form, offers, revealed, travelling, finished] }
         position: { $ref: '#/components/schemas/Count' }
+        dictionaries:
+          description: Только на этапах form и offers.
+          allOf:
+            - { $ref: '#/components/schemas/Dictionaries' }
+        search:
+          description: Только на этапе offers, включая пустую выдачу.
+          allOf:
+            - { $ref: '#/components/schemas/SavedSearch' }
         offers:
           type: array
           maxItems: 3
