@@ -602,8 +602,24 @@ class MVPContract(unittest.TestCase):
                     check_mvp(schema, bad)
 
         trip = dict(sample("trip"), adventure=revealed, updatedAt="2026-12-23T10:05:00+03:00")
+        motion = {k: trip[k] for k in ("tripId", "routeVersion", "sequence", "updatedAt", "map")}
+        motion["revision"] = revealed["revision"]
+        position = media(PATHS[trips + "/{tripId}/position"]["get"]["responses"]["200"])["schema"]
+        check_mvp(position, motion)
+        for bad in (dict(motion, sequence=6), dict(motion, adventure=revealed)):
+            with self.assertRaises(ValidationError):
+                check_mvp(position, bad)
         schema = media(PATHS[trips + "/{tripId}"]["get"]["responses"]["200"])["schema"]
         check_mvp(schema, trip)
+        legacy = trip.copy()
+        del legacy["itinerary"]
+        del legacy["orderId"]
+        for path, method in [(trips, "post"), (trips + "/{tripId}", "get"), (trips + "/{tripId}/resume", "post")]:
+            response = media(PATHS[path][method]["responses"]["200"])["schema"]
+            check_mvp(response, legacy)
+            for bad in (dict(legacy, itinerary=None), dict(legacy, orderId=trip["orderId"])):
+                with self.assertRaises(ValidationError):
+                    check_mvp(response, bad)
         del trip["orderId"]
         check_mvp(schema, trip)
         self.assertNotIn("search", revealed)

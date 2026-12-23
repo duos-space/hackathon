@@ -18,6 +18,7 @@ import (
 const accountCookie = "account_session"
 
 type Accounts struct {
+	Game   service.Adventure
 	Store  repository.Accounts
 	Events *AccessEvents
 }
@@ -30,6 +31,7 @@ func (a Accounts) Register(root *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/session/activity", a.session)
 	mux.HandleFunc("DELETE /api/v1/session", a.session)
 	a.registerManagers(mux)
+	a.registerProfile(mux)
 	root.HandleFunc("GET /api/v1/staff/access-events", a.accessEvents)
 	serve := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
@@ -41,7 +43,10 @@ func (a Accounts) Register(root *http.ServeMux) {
 		defer cancel()
 		mux.ServeHTTP(w, r.WithContext(ctx))
 	})
-	for _, path := range []string{"/api/v1/accounts", "/api/v1/session", "/api/v1/session/activity", "/api/v1/staff/managers", "/api/v1/staff/managers/"} {
+	for _, path := range []string{
+		"/api/v1/checkout", "/api/v1/travellers", "/api/v1/travellers/", "/api/v1/trips", "/api/v1/trips/",
+		"/api/v1/accounts", "/api/v1/session", "/api/v1/session/activity", "/api/v1/staff/managers", "/api/v1/staff/managers/",
+	} {
 		root.Handle(path, serve)
 	}
 }
