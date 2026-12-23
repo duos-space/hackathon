@@ -55,7 +55,7 @@ it('после быстрого ответа двойной клик не отк
   expect(screen.getByText('1 из 5')).toBeVisible()
 })
 
-it.each(['город', 'порядок точек', 'набор открыток'])('не принимает шаг, изменивший %s', async change => {
+it.each(['город', 'порядок точек', 'набор открыток', 'название открытки'])('не принимает шаг, изменивший %s', async change => {
   const initial = journey('travelling', 1)
   const next = journey('travelling', 2)
   const earned = { pointId: 'p1', title: 'Первая', imagePath: '/p1.svg' }
@@ -65,6 +65,7 @@ it.each(['город', 'порядок точек', 'набор открыток
   const request = await open({ ...initial, passport: [earned],
     route: { ...initial.route, points: [solved, ...initial.route.points.slice(1)] } })
   const points = [solved, ...next.route.points.slice(1)]
+  if (change === 'название открытки') earned.title = 'Другая'
   if (change === 'порядок точек') [points[3], points[4]] = [points[4]!, points[3]!]
   const route = { destination: change === 'город' ? 'Калуга' : next.route.destination, points }
   request.mockResolvedValueOnce(Response.json(change === 'набор открыток' ? next : { ...next, route, passport: [earned] }))

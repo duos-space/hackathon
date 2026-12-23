@@ -23,13 +23,12 @@ function confirmsTripChange(before: Adventure, after: Adventure, command: Comman
   if (before.stage !== 'travelling' || (after.stage !== 'travelling' && after.stage !== 'finished') ||
       after.position !== before.position + Number(command.action === 'advance') ||
       after.route.destination !== before.route.destination) return false
-  // Завершение фиксирует уже полученные награды без замены и начисления новых.
-  if (command.action === 'finish' && (before.passport.length !== after.passport.length ||
-      before.passport.some((card, i) => {
-        const next = after.passport[i]
-        return next?.pointId !== card.pointId || next.title !== card.title || next.imagePath !== card.imagePath
-      }))) return false
-  // Связь правильных ответов с паспортом уже проверена при чтении снимка.
+  // При ответе на пропущенное задание новая награда может сдвинуть прежние.
+  // Порядок и соответствие решенным точкам уже проверены при чтении снимка.
+  for (const card of before.passport) {
+    const next = after.passport.find(item => item.pointId === card.pointId)
+    if (!next || next.title !== card.title || next.imagePath !== card.imagePath) return false
+  }
   return before.route.points.every((point, index) => {
     const next = after.route.points[index]
     if (next?.pointId !== point.pointId || next.name !== point.name ||

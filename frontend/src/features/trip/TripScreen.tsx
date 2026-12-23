@@ -32,6 +32,7 @@ export function TripScreen({ page, paused, pending, recovery, onAnswer, onAdvanc
   const { route, position, passport } = page
   const { points } = route
   const arrived = position === points.length
+  const finishing = pending === 'finish'
   const heading = useRef<HTMLHeadingElement>(null)
   const opener = useRef<HTMLElement | null>(null)
   const lastStep = useRef(-Infinity)
@@ -77,7 +78,6 @@ export function TripScreen({ page, paused, pending, recovery, onAnswer, onAdvanc
   }, [playing, speed, page.revision])
 
   function openStory(pointId: string, trigger: HTMLElement) {
-    if (pending === 'finish') return
     setError('')
     opener.current = trigger
     setSelectedId(pointId)
@@ -104,14 +104,14 @@ export function TripScreen({ page, paused, pending, recovery, onAnswer, onAdvanc
       {error && <p className="trip-recovery" role="alert">{error}</p>}
       <div className="journey-layout">
         <div className="journey-board">
-          <RouteMap points={points} position={position} onSelect={openStory} />
+          <RouteMap points={points} position={position} disabled={finishing} onSelect={openStory} />
           {arrived ? (
             <div className="journey-arrival">
               <p role="status" className="w-full text-sm font-normal text-blue-100">
                 {passport.length === points.length ? 'Все открытки собраны.' :
                   'Можно вернуться к заданиям. После завершения изменить результат нельзя.'}
               </p>
-              <Button size="sm" variant="outline" disabled={pending === 'finish'}
+              <Button size="sm" variant="outline" disabled={finishing}
                 onClick={event => openStory(points[position - 1]!.pointId, event.currentTarget)}>
                 <BookOpen size={19} aria-hidden="true" />Последняя история
               </Button>
@@ -121,7 +121,7 @@ export function TripScreen({ page, paused, pending, recovery, onAnswer, onAdvanc
                   void finish()
                 }
               }}>
-                {pending === 'finish' ? 'Завершаем поездку…' : 'Завершить поездку'}
+                {finishing ? 'Завершаем поездку…' : 'Завершить поездку'}
               </Button>
             </div>
           ) : (
@@ -162,7 +162,7 @@ export function TripScreen({ page, paused, pending, recovery, onAnswer, onAdvanc
               const current = i === position - 1
               return (
                 <li key={pointId}>
-                  <button className="journey-stop" disabled={closed} aria-current={current ? 'step' : undefined}
+                  <button className="journey-stop" disabled={closed || finishing} aria-current={current ? 'step' : undefined}
                     onClick={event => openStory(pointId, event.currentTarget)}>
                     <span className="stop-number" aria-hidden="true">
                       {closed || current ? i + 1 : <Check size={17} strokeWidth={3} />}

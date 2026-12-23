@@ -57,6 +57,39 @@ it('приостанавливает движение при просмотре 
   expect(request).toHaveBeenCalledTimes(2)
 })
 
+it('показывает локальную открытку с пробелами, кириллицей и версией в имени', async () => {
+  const page = structuredClone(finished)
+  const path = '/postcards/Зима/Вечерние огни.v2.svg'
+  page.passport[1]!.imagePath = path
+  await open(page)
+  expect(cards()[1]!.querySelector('img')).toHaveAttribute('src', path)
+})
+
+it.each(['//example.org/card.svg', '/postcards/../card.svg', '/postcards/%2e%2e/card.svg', '/postcards/.. ',
+  '/postcards/..\\card.svg', '/postcards/..\t/card.svg'])('не загружает картинку за пределами каталога %s', async path => {
+  const page = structuredClone(finished)
+  page.passport[0]!.imagePath = path
+  await open(page)
+  expect(cards()[0]!.querySelector('img')).toBeNull()
+  expect(cards()[0]).toHaveTextContent(page.passport[0]!.title)
+})
+
+it('сохраняет открытки при решении пропущенного задания между двумя наградами', async () => {
+  const { request, user } = await open(arrived)
+  const solved = structuredClone(arrived)
+  solved.revision++
+  Object.assign(solved.route.points[2]!.task, { result: 'correct', attempts: 1 })
+  solved.passport.splice(1, 0, { pointId: 'p3', title: 'Мост', imagePath: '/postcards/p3.svg' })
+  request.mockResolvedValueOnce(tripResponse(solved))
+  await user.click(button(/На карте, Снежный мост/))
+  await user.click(button('Проверить ответ'))
+  expect(screen.getByText(/Верно! Открытка в паспорте/)).toBeVisible()
+  await user.click(button('К маршруту'))
+  await user.click(button(/Паспорт/))
+  expect(cards().map(item => item.querySelector('strong')?.textContent))
+    .toEqual(solved.passport.map(card => card.title))
+})
+
 it('не завершает поездку вторым нажатием при переходе с четвертой точки на пятую', async () => {
   const { request } = await open(journey('travelling', 4))
   request.mockResolvedValueOnce(Response.json(journey('travelling', 5)))
@@ -108,6 +141,9 @@ it('оставляет пятую историю доступной, отпра�
   request.mockReturnValueOnce(pending.promise)
   fireEvent.click(finish())
   fireEvent.click(button('Завершаем поездку…'))
+  expect(button('Последняя история')).toBeDisabled()
+  expect(button(/На карте, Ярославль/)).toBeDisabled()
+  expect(button(/Ярославль.*Текущая остановка/)).toBeDisabled()
   expect(request).toHaveBeenCalledTimes(2)
   expect(request).toHaveBeenLastCalledWith(endpoint + '/finish',
     expect.objectContaining({ method: 'POST', body: JSON.stringify({ revision: arrived.revision }) }))
@@ -181,6 +217,8 @@ it('при 422 оставляет возможность завершить по
   await user.click(finish())
   expect(screen.getByRole('alert')).toHaveTextContent('Проверьте версию.')
   expect(finish()).toBeEnabled()
+  expect(button(/На карте, Ярославль/)).toBeEnabled()
+  expect(button(/Ярославль.*Текущая остановка/)).toBeEnabled()
   request.mockResolvedValueOnce(Response.json(finished))
   await user.click(finish())
   expect(screen.getByText('Поездка завершена')).toBeVisible()

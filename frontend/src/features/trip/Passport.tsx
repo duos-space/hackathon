@@ -7,10 +7,18 @@ import './passport.css'
 
 type Trip = Exclude<Journey, { stage: 'revealed' }>
 
+function isPostcardPath(path: string) {
+  // Браузер удаляет крайние пробелы и часть управляющих символов при разборе URL.
+  if (path !== path.trimEnd() || /[\\?#%\p{Cc}]/u.test(path)) return false
+  const [folder, ...parts] = path.replace(/^\//, '').split('/')
+  return folder === 'postcards' && parts.length > 0 &&
+    parts.every(part => part !== '' && part !== '.' && part !== '..')
+}
+
 function PostcardImage({ path }: { path: string }) {
   const [failed, setFailed] = useState(false)
   // Изображения поставляются вместе с приложением, без сторонних запросов.
-  if (failed || !/^\/?postcards\/[\w/-]+\.[\w]+$/.test(path)) {
+  if (failed || !isPostcardPath(path)) {
     return (
       <div className="postcard-placeholder" aria-hidden="true"><MailOpen size={38} /></div>
     )
