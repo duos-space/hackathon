@@ -33,14 +33,14 @@ func (s *testStore) Create(_ context.Context, key [32]byte) (model.Session, erro
 	return model.Session{CatalogVersion: "demo-v1", State: model.InitialState()}, s.err
 }
 
-func (s *testStore) Read(_ context.Context, key [32]byte) (model.Session, error) {
+func (s *testStore) Read(_ context.Context, key [32]byte, _ [32]byte) (model.Session, error) {
 	if key != s.key {
 		return model.Session{}, model.ErrSessionRequired
 	}
 	return model.Session{CatalogVersion: "demo-v1", State: s.state, Revision: s.revision}, s.err
 }
 
-func (s *testStore) Change(_ context.Context, key [32]byte, rev uint64, apply model.Command) (model.Session, error) {
+func (s *testStore) Change(_ context.Context, key [32]byte, _ [32]byte, rev uint64, apply model.Command) (model.Session, error) {
 	s.changes++
 	if key != s.key {
 		return model.Session{}, model.ErrSessionRequired

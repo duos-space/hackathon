@@ -145,7 +145,7 @@ func (a Adventure) command(prepare func(context.Context, parameters) action) htt
 		if cmd.beforeLock {
 			// Вызов поставщика не удерживает транзакцию. Change повторно проверяет
 			// ревизию после получения блокировки, в том числе после перезапуска игры.
-			current, err := a.Store.Read(r.Context(), key)
+			current, err := a.Store.Read(r.Context(), key, accountToken(r))
 			if err != nil {
 				a.respond(w, model.Session{}, err)
 				return
@@ -166,7 +166,7 @@ func (a Adventure) command(prepare func(context.Context, parameters) action) htt
 				return next, nil
 			}
 		}
-		session, err := a.Store.Change(r.Context(), key, revision, func(s model.Session) (model.State, error) {
+		session, err := a.Store.Change(r.Context(), key, accountToken(r), revision, func(s model.Session) (model.State, error) {
 			if len(values) != 1 || values[0] != generation(key) {
 				return model.State{}, model.ErrRevisionConflict
 			}
