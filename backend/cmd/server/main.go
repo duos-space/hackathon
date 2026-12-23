@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -86,28 +87,25 @@ func run() error {
 		return errors.New("TRIP_GATEWAY_KEY должен содержать не менее 32 байт")
 	}
 	h = withTripEvents(ctx, h, db, routesCatalog, key)
-	if os.Getenv("SUPPLIER_URL") != "" {
-		game := service.Adventure{Catalog: routesCatalog, Inventory: source}
-		accounts := repository.Accounts{DB: db, Games: repository.Sessions{ValidState: game.ValidState}}
-		watcher := repository.Checkout{Accounts: accounts, Supplier: supplier}
-		go watcher.RunCleanup(ctx)
-		if routesCatalog != nil {
-			go watcher.RunBoarding(ctx)
-		}
-	}
 	listener, err := net.Listen("tcp", ":"+cfg.Port)
 	if err != nil {
 		return err
 	}
 	log.Printf("HTTP-сервер слушает порт %s", cfg.Port)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		notification.Worker{DB: db, Provider: phoneProvider}.Run(ctx)
-	}()
+	var workers sync.WaitGroup
+	workers.Go(func() { notification.Worker{DB: db, Provider: phoneProvider}.Run(ctx) })
+	if os.Getenv("SUPPLIER_URL") != "" {
+		game := service.Adventure{Catalog: routesCatalog, Inventory: source}
+		accounts := repository.Accounts{DB: db, Games: repository.Sessions{ValidState: game.ValidState}}
+		watcher := repository.Checkout{Accounts: accounts, Supplier: supplier}
+		workers.Go(func() { watcher.RunCleanup(ctx) })
+		if routesCatalog != nil {
+			workers.Go(func() { watcher.RunBoarding(ctx) })
+		}
+	}
 	err = serve(ctx, listener, h)
 	stop()
-	<-done
+	workers.Wait()
 	return err
 }
 

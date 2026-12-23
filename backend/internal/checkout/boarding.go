@@ -121,7 +121,11 @@ func (r Inspection) Apply(view map[string]any) {
 			continue
 		}
 		item["status"] = c.Status
-		item["reservation"] = object{"status": "consumed"}
+		// Допуск к выписке сам по себе не расходует резерв услуги.
+		switch c.Status {
+		case "issued", "booked", "used", "cancelling", "cancelled":
+			item["reservation"] = object{"status": "consumed"}
+		}
 		item["verification"] = c.Verification
 		if c.Verification != "pending" {
 			item["checkedAt"] = r.CheckedAt
@@ -130,14 +134,12 @@ func (r Inspection) Apply(view map[string]any) {
 		if legs, ok := details["segments"].([]object); ok {
 			for i, l := range legs {
 				switch {
-				case i < len(c.UsedSegments) && c.UsedSegments[i]:
+				case l["status"] == "used" || i < len(c.UsedSegments) && c.UsedSegments[i]:
 					l["status"] = "used"
 				case c.Status == "cancelled" || c.Status == "used":
 					l["status"] = c.Status
 				case c.Verification == "valid":
 					l["status"] = c.Remote.Segments[i].Status
-				default:
-					l["status"] = "reserved"
 				}
 			}
 		}

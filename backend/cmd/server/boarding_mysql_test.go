@@ -101,7 +101,11 @@ func checkBoarding(t *testing.T, db *sql.DB, c repository.Checkout, h *testHolds
 		Notifications           []notification.Notification
 		Services                []struct {
 			ServiceID, Status, CaseID, Verification string
-			Details                                 struct{ Segments []struct{ Status string } }
+			Reservation                             struct {
+				Status    string
+				ExpiresAt *time.Time
+			}
+			Details struct{ Segments []struct{ Status string } }
 		}
 	}
 	read := func() state {
@@ -110,6 +114,11 @@ func checkBoarding(t *testing.T, db *sql.DB, c repository.Checkout, h *testHolds
 		return o
 	}
 	early := read()
+	for _, s := range early.Services {
+		if s.Reservation.Status != "consumed" || s.Reservation.ExpiresAt != nil {
+			t.Fatalf("после выписки у %s остался резерв %v", s.ServiceID, s.Reservation)
+		}
+	}
 	if early.Readiness.CanStart || len(early.Documents) != 1 || early.Documents[0].Kind != "voucher" {
 		t.Fatalf("до срока: %v, %d документов, %s", early.Readiness, len(early.Documents), game.Access)
 	}

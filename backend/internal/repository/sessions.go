@@ -218,11 +218,15 @@ func (s Sessions) change(ctx context.Context, key, token [32]byte, revision uint
 			if err != nil {
 				return model.Session{}, err
 			}
-			_, err = tx.ExecContext(ctx, `UPDATE account_trips t JOIN checkout_holds h USING(order_id) JOIN services s USING(order_id)
- SET h.state='releasing', t.order_status='draft', s.status='draft',s.reservation_expires_at=NULL
- WHERE t.id=? AND t.order_status IN ('draft','reserved') AND h.state='held'`, tripID)
-			if err != nil {
+			var orderID string
+			err = tx.QueryRowContext(ctx, "SELECT order_id FROM account_trips WHERE id=? AND order_status='reserved' FOR UPDATE", tripID).Scan(&orderID)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return model.Session{}, err
+			}
+			if orderID != "" {
+				if err = dropHolds(ctx, tx, orderID); err != nil {
+					return model.Session{}, err
+				}
 			}
 			if _, err = tx.ExecContext(ctx, "UPDATE account_sessions SET trip_id=NULL WHERE token_hash=? AND trip_id=?", token[:], tripID); err != nil {
 				return model.Session{}, err

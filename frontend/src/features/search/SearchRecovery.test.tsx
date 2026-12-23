@@ -108,7 +108,7 @@ it.each([empty, { ...form, revision: 1 }])('не принимает неверн
 })
 
 it.each([
-  [journey('revealed'), 'Направление открыто'],
+  [journey('revealed'), 'Ярославль'],
   [journey('travelling', 3), 'Поездка идет'],
   [journey('finished', 5), 'Поездка завершена'],
 ] as const)('после 409 переходит на этап из другой вкладки без повтора поиска, случай %#', async (next, title) => {
