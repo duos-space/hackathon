@@ -16,7 +16,7 @@
 
 ## Ответы жюри после показа
 
-**Есть ли спрос и сколько вы заработали?** Данных о реальных игроках и выручке пока нет. На [интервью](https://github.com/duos-space/hackathon/issues/40) проверим, кто откроет конверт и захочет продолжить. В пилоте измерим, кто дойдет до награды. Технические прогоны в выборку не входят.
+**Есть ли спрос и сколько вы заработали?** Данных о реальных игроках и выручке пока нет. На [интервью](https://github.com/duos-space/hackathon/blob/d53773a1a160f1a071139211bfb2349c9bca3724/docs/requirements/user-research.md) проверим, кто откроет конверт и захочет продолжить. В пилоте измерим, кто дойдет до награды. Технические прогоны в выборку не входят.
 
 **Как довериться сюрпризу?** Пассажир задает ограничения и исключает города. До выбора видит цену, время и подсказки. Город и маршрут узнает до любого решения о покупке. Если ничего не подходит, можно изменить условия поиска.
 
@@ -34,6 +34,6 @@
 
 ## Материалы команды
 
-- MVP и показ · [План #28](https://github.com/duos-space/hackathon/issues/28) · [Инструкция #24](https://github.com/duos-space/hackathon/issues/24) · [Сценарий #25](../demo.md) · [Готовность к сдаче #27](../deployment/release.md)
+- MVP и показ · [План #28](https://github.com/duos-space/hackathon/issues/28) · [Инструкция #24](https://github.com/duos-space/hackathon/blob/0864c6fb220767b808b9010de8e6834b17858328/docs/guide.md) · [Сценарий #25](../demo.md) · [Готовность к сдаче #27](../deployment/release.md)
 - Бизнес и развитие · [Аудитория, рынок и экономика #37](pilot.md) · [План развития #39](roadmap.md)
-- Проверка гипотез · [Исследование #40](https://github.com/duos-space/hackathon/issues/40) · [Запуск #41](https://github.com/duos-space/hackathon/issues/41) · [Метрики #42](https://github.com/duos-space/hackathon/issues/42)
+- Проверка гипотез · [Исследование #40](https://github.com/duos-space/hackathon/blob/d53773a1a160f1a071139211bfb2349c9bca3724/docs/requirements/user-research.md) · [Запуск #41](https://github.com/duos-space/hackathon/blob/212623cefd1387f0baf7e0b03e9dd98832f916fd/docs/requirements/pilot-launch.md) · [Метрики #42](https://github.com/duos-space/hackathon/blob/a3a9354f15ac88af379cd48deb4751d1f5f58a47/docs/requirements/pilot-analytics.md)

@@ -9,6 +9,20 @@ import (
 	"github.com/duos-space/hackathon/backend/internal/model"
 )
 
+// При входе и командах игры блокируем сессию до игры и поездки.
+// Для гостя отсутствие сессии допустимо. Права проверяем по актуальной привязке.
+func lockSessionToken(ctx context.Context, tx *sql.Tx, token [32]byte) error {
+	if token == ([32]byte{}) {
+		return nil
+	}
+	var locked int
+	err := tx.QueryRowContext(ctx, "SELECT 1 FROM account_sessions WHERE token_hash=? FOR UPDATE", token[:]).Scan(&locked)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	return err
+}
+
 // Bind и Change сериализуются на одной строке adventures. Уникальный ключ
 // дополнительно запрещает создание двух поездок из одного выбора.
 func (s Sessions) Bind(ctx context.Context, tx *sql.Tx, key [32]byte, revision uint64, accountID string, previous [32]byte) (string, error) {

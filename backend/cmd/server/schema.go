@@ -29,7 +29,11 @@ SELECT
         AND table_name='trip_connections' AND column_name='closing' AND is_nullable='NO' AND column_default='0')
     AND (SELECT COUNT(*) = 6 FROM information_schema.tables
         WHERE table_schema = DATABASE() AND engine = 'InnoDB' AND table_name IN (
-            'accounts', 'account_sessions', 'account_trips', 'manager_operations', 'manager_audit', 'manager_case_assignments'))
+            'accounts', 'account_sessions', 'account_trips', 'manager_operations', 'manager_audit', 'manager_case_assignments',
+            'travellers', 'profile_operations'))
+    AND (SELECT COUNT(*) = 4 FROM information_schema.columns WHERE table_schema=DATABASE()
+        AND ((table_name='account_trips' AND column_name IN ('order_id','order_status','past'))
+          OR (table_name='passengers' AND column_name='display_name')))
     AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE()
         AND table_name='account_sessions' AND column_name='trip_id' AND column_type='char(32)' AND is_nullable='YES')
     AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE()
