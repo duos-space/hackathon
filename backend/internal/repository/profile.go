@@ -63,6 +63,10 @@ func (p Profile) Once(key string, request any, apply func() (any, error)) (json.
 	if !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
+	// Проверка повтора до выхода из транзакции за данными поставщика.
+	if apply == nil {
+		return nil, nil
+	}
 	result, err := apply()
 	if err != nil {
 		return nil, err

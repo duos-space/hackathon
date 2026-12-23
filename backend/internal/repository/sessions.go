@@ -119,7 +119,29 @@ func (s Sessions) Change(ctx context.Context, key, token [32]byte, revision uint
 		return model.Session{}, model.ErrRevisionConflict
 	}
 	if tripID != "" {
+		if session.State.Stage == "revealed" && next.Stage == "travelling" {
+			var blocked bool
+			if err = tx.QueryRowContext(ctx, "SELECT order_id IS NOT NULL AND order_status NOT IN ('complete','partial') FROM account_trips WHERE id=? FOR UPDATE", tripID).Scan(&blocked); err != nil {
+				return model.Session{}, err
+			}
+			if blocked {
+				return model.Session{}, model.ErrActionUnavailable
+			}
+		}
 		if next.Stage == "form" {
+			// Не освобождаем pending до завершения POST. При потере процесса
+			// сверка обработает его после истечения срока операции.
+			_, err = tx.ExecContext(ctx, `UPDATE checkout_holds h JOIN account_trips t USING(order_id)
+ SET h.state='aborted' WHERE t.id=? AND h.state='pending'`, tripID)
+			if err != nil {
+				return model.Session{}, err
+			}
+			_, err = tx.ExecContext(ctx, `UPDATE account_trips t JOIN checkout_holds h USING(order_id) JOIN services s USING(order_id)
+ SET h.state='releasing', t.order_status='draft', s.status='draft',s.reservation_expires_at=NULL
+ WHERE t.id=? AND t.order_status IN ('draft','reserved') AND h.state='held'`, tripID)
+			if err != nil {
+				return model.Session{}, err
+			}
 			_, err = tx.ExecContext(ctx, "UPDATE account_trips SET session_hash=NULL WHERE id=?", tripID)
 		} else {
 			_, err = tx.ExecContext(ctx, "UPDATE account_trips SET revision=?,state=? WHERE id=?", revision+1, data, tripID)

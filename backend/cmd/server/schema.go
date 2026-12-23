@@ -30,9 +30,9 @@ SELECT
     AND (SELECT COUNT(*) = 4 FROM information_schema.columns WHERE table_schema=DATABASE()
         AND ((table_name='account_trips' AND column_name IN ('order_id','order_status','past'))
           OR (table_name='passengers' AND column_name='display_name')))
-    AND (SELECT COUNT(*) = 18 FROM information_schema.tables
+    AND (SELECT COUNT(*) = 20 FROM information_schema.tables
         WHERE table_schema = DATABASE() AND engine = 'InnoDB' AND table_name IN (
-            'orders', 'quotes', 'passengers', 'services', 'order_slots', 'service_slots', 'tickets',
+            'checkout_versions', 'checkout_holds', 'orders', 'quotes', 'passengers', 'services', 'order_slots', 'service_slots', 'tickets',
             'segments', 'flight_segments', 'rail_segments', 'ticket_segments', 'hotel_stays',
             'room_nights', 'fare_lines', 'fees', 'discounts', 'fee_allocations', 'discount_allocations'))
     AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE()

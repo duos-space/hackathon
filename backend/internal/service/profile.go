@@ -15,12 +15,15 @@ var demoProfiles = []model.DemoProfile{
 	{ID: "profile-5", Name: "Пассажир 5", Category: "adult", Document: "ru_internal_passport", Phone: "unsupported"},
 }
 
+const PolicyVersion = 1
+const PolicyPurpose = "Оформление демонстрационной поездки"
+
 func Checkout() any {
 	return map[string]any{
 		"profiles": demoProfiles,
 		"policy": map[string]any{
-			"version": 1, "purpose": "Оформление демонстрационной поездки",
-			"data":       []string{"Вымышленный профиль", "Категория пассажира"},
+			"version": PolicyVersion, "purpose": PolicyPurpose,
+			"data":       []string{"Вымышленный профиль", "Категория пассажира", "Тестовый документ и телефон", "Согласие и полномочия"},
 			"recipients": []string{"Симулятор перевозчика и отеля"},
 			"retention":  "До удаления данных демонстрационного стенда",
 			"withdrawal": "Обратитесь в поддержку до оформления",

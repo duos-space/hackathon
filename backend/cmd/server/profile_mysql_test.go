@@ -235,6 +235,8 @@ func TestMySQLProfile(t *testing.T) {
 		t.Helper()
 		request(c, "POST", "/adventure/"+action, fmt.Sprintf(`{"revision":%d}`, rev), "", want)
 	}
+	command(one, "start", 2, 409)
+	exec("UPDATE account_trips SET order_status='complete' WHERE id=?", trip.ID)
 	command(one, "start", 2, 200)
 	command(one, "advance", 3, 200)
 	command(one, "restart", 4, 200)

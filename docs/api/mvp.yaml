@@ -191,6 +191,7 @@ paths:
         '401': { $ref: '#/components/responses/Authentication' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: './openapi.yaml#/components/responses/Invalid' }
         '503': { $ref: './openapi.yaml#/components/responses/Unavailable' }
   /api/v1/adventure/start:
     post:

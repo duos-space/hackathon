@@ -24,10 +24,11 @@ cleanup() {
 }
 trap cleanup EXIT
 {
-  for table in orders services; do
+  for table in orders services checkout_holds; do
     echo "GRANT SELECT, INSERT, UPDATE ON $table TO '$account'@'%';"
   done
-  for table in order_slots service_slots passengers tickets ticket_segments segments \
+  echo "GRANT SELECT, INSERT, DELETE ON passengers TO '$account'@'%';"
+  for table in order_slots service_slots checkout_versions tickets ticket_segments segments \
     flight_segments rail_segments hotel_stays room_nights quotes fare_lines fees discounts \
     fee_allocations discount_allocations; do
     echo "GRANT SELECT, INSERT ON $table TO '$account'@'%';"
