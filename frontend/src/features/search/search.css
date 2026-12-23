@@ -38,8 +38,7 @@
   box-shadow: none;
 }
 
-.trip-intro p,
-.trip-result p {
+.trip-intro p {
   font-size: clamp(1rem, 1.45vw, 1.25rem);
   max-width: 25em;
   margin-block: 1rem 1.5rem;
@@ -54,8 +53,7 @@
   background: #233c77;
 }
 
-.trip-intro svg,
-.trip-result svg {
+.trip-intro svg {
   color: var(--color-primary);
 }
 
@@ -236,22 +234,11 @@
   margin-bottom: 1rem;
 }
 
-.trip-result,
 .trip-recovery,
 .trip-screen > [role="status"] {
   text-align: center;
   max-width: 42rem;
   margin: 5vh auto 0;
-}
-
-.trip-result h1 {
-  font-size: clamp(2rem, 4.6vw, 4rem);
-  margin-block: 1rem;
-}
-
-.trip-result p,
-.trip-result svg {
-  margin-inline: auto;
 }
 
 .trip-recovery {
