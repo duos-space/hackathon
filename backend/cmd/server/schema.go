@@ -32,12 +32,20 @@ SELECT
                 AND column_default = 'CURRENT_TIMESTAMP(6)'
                 AND (column_name = 'created_at' OR extra LIKE '%on update CURRENT_TIMESTAMP(6)%'))
         ))
+    -- При создании сессии приложение передает только эти четыре значения.
+    AND NOT EXISTS (SELECT 1 FROM information_schema.columns
+        WHERE table_schema = DATABASE() AND table_name = 'adventures'
+            AND column_name NOT IN ('session_hash', 'schema_version', 'catalog_version', 'state')
+            AND is_nullable = 'NO' AND column_default IS NULL
+            AND generation_expression = '' AND extra NOT LIKE '%auto_increment%')
     AND (SELECT COUNT(*) = 2 FROM information_schema.table_constraints AS tc
         JOIN information_schema.check_constraints AS cc USING (constraint_schema, constraint_name)
         WHERE tc.table_schema = DATABASE() AND tc.table_name = 'adventures'
             AND tc.constraint_type = 'CHECK' AND tc.enforced = 'YES'
             AND ((tc.constraint_name = 'chk_adventures_schema' AND cc.check_clause = ?)
-                OR (tc.constraint_name = 'chk_adventures_state' AND CAST(cc.check_clause AS BINARY) IN (?, ?))))
+                OR (tc.constraint_name = 'chk_adventures_state'
+                    -- У литерала OBJECT префикс кодировки зависит от клиента миграции.
+                    AND CAST(REGEXP_REPLACE(cc.check_clause, ' = _[a-z0-9]+', ' = ') AS BINARY) IN (?, ?))))
 `
 
 func checkDatabase(ctx context.Context, db *sql.DB) error {
@@ -54,8 +62,8 @@ func checkDatabase(ctx context.Context, db *sql.DB) error {
 	var compatible bool
 	err = db.QueryRowContext(ctx, schemaQuery,
 		"(`schema_version` > 0)",
-		"(json_type(`state`) = _utf8mb4\\'OBJECT\\')",
-		"(json_type(`state`) = _utf8mb4'OBJECT')",
+		"(json_type(`state`) = \\'OBJECT\\')",
+		"(json_type(`state`) = 'OBJECT')",
 	).Scan(&compatible)
 	if err != nil {
 		return err

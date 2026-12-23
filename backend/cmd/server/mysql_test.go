@@ -23,9 +23,9 @@ func TestMySQLHealth(t *testing.T) {
 	switch phase {
 	case "":
 		t.Skip("нужна изолированная MySQL")
-	case "absent", "missing-key", "ready":
+	case "absent", "missing-key", "required-column", "ready":
 	default:
-		t.Fatal("TEST_MYSQL_SCHEMA должен быть absent, missing-key или ready")
+		t.Fatal("TEST_MYSQL_SCHEMA должен быть absent, missing-key, required-column или ready")
 	}
 	cfg, err := config.Load()
 	if err != nil {
@@ -79,6 +79,17 @@ func TestMySQLHealth(t *testing.T) {
 	}
 	if err != nil {
 		t.Fatal("таблица adventures недоступна")
+	}
+	if phase == "required-column" {
+		var required bool
+		err := db.QueryRowContext(t.Context(), `SELECT is_nullable = 'NO' AND column_default IS NULL
+            FROM information_schema.columns WHERE table_schema = DATABASE()
+            AND table_name = 'adventures' AND column_name = 'legacy_id'`).Scan(&required)
+		if err != nil || !required {
+			t.Fatal("ожидался обязательный столбец legacy_id без значения по умолчанию")
+		}
+		check(503)
+		return
 	}
 	if phase == "missing-key" {
 		var keys int

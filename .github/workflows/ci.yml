@@ -78,6 +78,16 @@ jobs:
           health missing-key
           query <<< 'ALTER TABLE adventures ADD PRIMARY KEY (session_hash)'
           health ready
+          query <<< 'ALTER TABLE adventures ADD legacy_id BIGINT NOT NULL'
+          health required-column
+          query <<< 'ALTER TABLE adventures ALTER COLUMN legacy_id SET DEFAULT 0'
+          health ready
+          query <<'SQL'
+          SET NAMES latin1;
+          ALTER TABLE adventures DROP CHECK chk_adventures_state;
+          ALTER TABLE adventures ADD CONSTRAINT chk_adventures_state CHECK (JSON_TYPE(state) = 'OBJECT');
+          SQL
+          health ready
 
       - name: Check Go
         if: hashFiles('backend/go.mod') != ''
