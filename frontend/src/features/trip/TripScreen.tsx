@@ -1,5 +1,5 @@
-import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from 'react'
-import { BookOpen, Check, ChevronRight, FastForward, LockKeyhole, Mail, MapPin, Pause,
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { BookOpen, Check, ChevronRight, FastForward, LockKeyhole, MapPin, Pause,
   Play, SkipForward, X } from 'lucide-react'
 import { Dialog } from 'radix-ui'
 import type { Journey } from '@/api/adventure'
@@ -8,6 +8,7 @@ import type { Errors } from '@/api/search'
 import { Button } from '@/components/ui/button'
 import { RouteMap } from './RouteMap'
 import { PointTask } from './PointTask'
+import { PassportDialog } from './Passport'
 import './trip.css'
 
 type Props = {
@@ -18,6 +19,7 @@ type Props = {
   recovery: ReactNode
   onAnswer: (pointId: string, answerIds: string[]) => Promise<Errors | undefined>
   onAdvance: () => Promise<Errors | undefined>
+  onFinish: () => Promise<Errors | undefined>
 }
 
 const speeds = [
@@ -25,37 +27,52 @@ const speeds = [
   { label: 'Ускоренная скорость', value: 3 },
 ]
 const intervalSeconds = 15
+const doubleClickMs = 400
 
-export function TripScreen({ page, readVersion, paused, pending, recovery, onAnswer, onAdvance }: Props) {
+export function TripScreen({ page, readVersion, paused, pending, recovery, onAnswer, onAdvance, onFinish }: Props) {
   const { route, position, passport } = page
   const { points } = route
   const arrived = position === points.length
+  const finishing = pending === 'finish'
   const heading = useRef<HTMLHeadingElement>(null)
+  const finishButton = useRef<HTMLButtonElement>(null)
   const opener = useRef<HTMLElement | null>(null)
   const lastStep = useRef(-Infinity)
+  const [passportOpen, setPassportOpen] = useState(false)
   const [speed, setSpeed] = useState(1)
   const [running, setRunning] = useState(false)
-  const [stepError, setStepError] = useState<{ page: Props['page']; message: string }>()
+  const [commandError, setCommandError] = useState<{ page: Props['page']; message: string }>()
+  const error = !recovery && commandError?.page === page ? commandError.message : undefined
   const [selectedId, setSelectedId] = useState<string>()
   const selected = points.find((point, i) => i < position && point.pointId === selectedId)
   const [answeringId, setAnsweringId] = useState<string>()
   const [errors, setErrors] = useState(() => ({ readVersion, messages: new Map<string, string>() }))
   const messages = errors.readVersion === readVersion ? errors.messages : undefined
-  const blocked = paused || !!selected || arrived
+  const blocked = paused || !!selected || passportOpen || arrived
   const playing = running && !blocked
 
+  if (arrived && running) setRunning(false)
+
   useEffect(() => { heading.current?.focus({ preventScroll: true }) }, [])
+  useEffect(() => {
+    if (arrived && error) finishButton.current?.focus()
+  }, [arrived, error])
+
+  useLayoutEffect(() => {
+    // Защита от повторного нажатия начинается при появлении кнопки финиша.
+    if (arrived && lastStep.current !== -Infinity) lastStep.current = performance.now()
+  }, [arrived])
 
   async function advance() {
     // Клиент блокирует параллельные команды. Здесь защищаем и от двух
     // последовательных событий, если первый ответ пришел почти мгновенно.
     const now = performance.now()
-    if (blocked || document.hidden || now - lastStep.current < 400) return
+    if (blocked || document.hidden || now - lastStep.current < doubleClickMs) return
     lastStep.current = now
-    setStepError(undefined)
+    setCommandError(undefined)
     const errors = await onAdvance()
     if (errors) {
-      setStepError({ page, message: Object.values(errors).join(' ') })
+      setCommandError({ page, message: Object.values(errors).join(' ') })
       setRunning(false)
     }
   }
@@ -77,8 +94,15 @@ export function TripScreen({ page, readVersion, paused, pending, recovery, onAns
   }, [playing, speed, page.revision])
 
   function openStory(pointId: string, trigger: HTMLElement) {
+    if (arrived) setCommandError(undefined)
     opener.current = trigger
     setSelectedId(pointId)
+  }
+
+  async function finish() {
+    setCommandError(undefined)
+    const rejected = await onFinish()
+    if (rejected) setCommandError({ page, message: Object.values(rejected).join(' ') })
   }
 
   function setPointError(pointId: string, message?: string) {
@@ -98,10 +122,8 @@ export function TripScreen({ page, readVersion, paused, pending, recovery, onAns
   }
 
   const status = pending === 'advance' ? 'Едем дальше…' :
-    paused || selected ? 'Движение приостановлено' : running ? 'В пути' :
+    paused || selected || passportOpen ? 'Движение приостановлено' : running ? 'В пути' :
     position ? 'На паузе' : 'На старте'
-  const count = passport.length
-  const cards = count === 1 ? 'открытка' : count > 1 && count < 5 ? 'открытки' : 'открыток'
 
   return (
     <section className="journey" aria-labelledby="journey-heading">
@@ -114,21 +136,31 @@ export function TripScreen({ page, readVersion, paused, pending, recovery, onAns
       <div className="journey-title">
         <h1 tabIndex={-1} ref={heading} id="journey-heading">{arrived ? 'Поезд прибыл' : 'Поездка идет'}</h1>
         <div className="journey-city"><MapPin aria-hidden="true" />{route.destination}</div>
-        <div className="journey-cards">
-          <Mail aria-hidden="true" />
-          <span className="sr-only">В паспорте</span>
-          <span>{count} {cards}</span>
-        </div>
+        <PassportDialog page={page} onOpenChange={setPassportOpen} />
       </div>
-      {!recovery && stepError?.page === page && <p className="trip-recovery" role="alert">{stepError.message}</p>}
+      {!arrived && error && <p className="trip-recovery" role="alert">{error}</p>}
       <div className="journey-layout">
         <div className="journey-board">
-          <RouteMap points={points} position={position} onSelect={openStory} />
+          <RouteMap points={points} position={position} disabled={finishing} onSelect={openStory} />
           {arrived ? (
             <div className="journey-arrival">
-              <span role="status">Все истории открыты</span>
-              <Button onClick={event => openStory(points[position - 1]!.pointId, event.currentTarget)}>
+              <p role="status" className="w-full text-sm font-normal text-blue-100">
+                {passport.length === points.length ? 'Все открытки собраны.' :
+                  'Можно вернуться к заданиям. После завершения изменить результат нельзя.'}
+              </p>
+              {error && <p id="finish-error" className="w-full text-amber-200" role="alert">{error}</p>}
+              <Button size="sm" variant="outline" disabled={finishing}
+                onClick={event => openStory(points[position - 1]!.pointId, event.currentTarget)}>
                 <BookOpen size={19} aria-hidden="true" />Последняя история
+              </Button>
+              <Button size="sm" ref={finishButton} aria-describedby={error ? 'finish-error' : undefined}
+                disabled={!!pending || !!recovery} onClick={event => {
+                  // Второй клик по «Дальше» может попасть на новую кнопку. Клавиатура дает detail=0.
+                  if (event.detail === 0 || (event.detail === 1 && performance.now() - lastStep.current >= doubleClickMs)) {
+                    void finish()
+                  }
+                }}>
+                {finishing ? 'Завершаем поездку…' : 'Завершить поездку'}
               </Button>
             </div>
           ) : (
@@ -169,7 +201,7 @@ export function TripScreen({ page, readVersion, paused, pending, recovery, onAns
               const current = i === position - 1
               return (
                 <li key={pointId}>
-                  <button className="journey-stop" disabled={closed} aria-current={current ? 'step' : undefined}
+                  <button className="journey-stop" disabled={closed || finishing} aria-current={current ? 'step' : undefined}
                     onClick={event => openStory(pointId, event.currentTarget)}>
                     <span className="stop-number" aria-hidden="true">
                       {closed || current ? i + 1 : <Check size={17} strokeWidth={3} />}
