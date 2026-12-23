@@ -39,11 +39,15 @@ const fromOffers = git('show', envelopes + ':' + screen).toString()
 const fromTrip = git('show', revision + ':' + screen).toString()
 const prefix = fromOffers.split('const stageTitles')[0]
   .replace('import { SearchForm }', fromTrip.match(/import \{ FinishedScreen .+\nimport \{ TripScreen .+\nimport \{ DemoRoute .+\n/)[0] + 'import { SearchForm }')
-const body = fromTrip.slice(fromTrip.indexOf('function tripKey'))
-  .replace('sessionVersion, readVersion }', 'sessionVersion, readVersion, envelopeNumber }')
+const component = fromTrip.indexOf('export function SearchScreen(')
+if (component === -1) throw Error('Не найден компонент SearchScreen')
+// Добавляем номер конверта независимо от состава и порядка версий в снимке клиента.
+const body = fromTrip.slice(component)
+  .replace('adventure: page,', 'adventure: page, envelopeNumber,')
   .replace('            onSearch={data', fromOffers.match(/ +opening=.+\n +onReveal=.+\n/)[0] + '            onSearch={data')
   .replace('<JourneyStatus page={page} />', '<RoutePreview route={page.route} envelopeNumber={envelopeNumber} />')
-if (!body.includes('<DemoRoute ') || !body.includes('<RoutePreview ')) throw Error('Не собран экран старта')
+if (!body.includes('adventure: page, envelopeNumber,') || !body.includes('<DemoRoute ') ||
+    !body.includes('<RoutePreview ')) throw Error('Не собран экран старта')
 writeFileSync(resolve(cwd, screen), prefix + body)
 
 // Пояснение для игры выводит DemoRoute. Текст #78 относится к оформлению билетов.
@@ -61,9 +65,9 @@ writeFileSync(shell, readFileSync(shell, 'utf8')
 // Проверить составные файлы после всех замен. Компонент старта и тесты не патчим.
 for (const [file, digest] of Object.entries({
   'components/AppShell.tsx': 'e4c74d71026629d789ec19bfc8f2e8fa394fe8f1a888f1da255c17a1a2a914b5',
-  'features/search/SearchScreen.tsx': '75f5a8270a700feaf9361da8f3396ea584ed46e13dcbd9e7e843735fd79e6098',
+  'features/search/SearchScreen.tsx': 'e567ac3c6bc8adc4782e239757843126318b3afb42c8736e4645db1d29cd3708',
   'features/envelopes/RoutePreview.tsx': '13b66ff4f903f46f0de8ce64959c94eaae4c3e9e802b2ae284dd7494660fc9b8',
-  'api/client.ts': 'b97d72a54524e605d83f7b013348035c2f526a263d584cb4736d5dbb21a54082',
+  'api/client.ts': 'dc147399e7047299160b4b5beb4038bf2984c58c6e1b8d7d8f188170b2005ea7',
   'api/adventure.ts': '830fab17b95a81bfa4c137ae2fe7b2cab08568dd64abb4a42f31b5eef8d074d1',
 })) {
   const text = readFileSync(resolve(cwd, 'frontend/src', file), 'utf8').replaceAll('\r', '').trimEnd()
