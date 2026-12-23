@@ -4,6 +4,7 @@ import type { Journey, SearchPage } from '@/api/adventure'
 import { createAdventureClient } from '@/api/client'
 import type { Errors, Search } from '@/api/search'
 import { Button } from '@/components/ui/button'
+import { TripScreen } from '@/features/trip/TripScreen'
 import { SearchForm } from './SearchForm'
 import './search.css'
 
@@ -52,11 +53,10 @@ function SearchStep({ page, busy, blocked, onSearch }: Props) {
 
 const stageTitles = {
   revealed: 'Направление открыто',
-  travelling: 'Поездка идет',
   finished: 'Поездка завершена',
 }
 
-function JourneyStatus({ page, paused }: { page: Journey; paused: boolean }) {
+function JourneyStatus({ page }: { page: Exclude<Journey, { stage: 'travelling' }> }) {
   const title = useRef<HTMLHeadingElement>(null)
   useEffect(() => { title.current?.focus() }, [page.stage])
   const { stage, position, route, passport } = page
@@ -67,23 +67,22 @@ function JourneyStatus({ page, paused }: { page: Journey; paused: boolean }) {
         {stageTitles[stage]}
       </h1>
       <p className="mt-5 text-3xl font-bold">{route.destination}</p>
-      {stage === 'travelling' && position > 0 && (
-        <p className="mt-2 text-lg">{route.points[position - 1]?.name}</p>
-      )}
       <p className="mt-5 text-blue-100">Пройдено {position} из {route.points.length} остановок</p>
       <p className="mt-1 text-blue-100">В паспорте {passport.length} {cards}</p>
-      {stage === 'travelling' && paused && (
-        <p role="status" className="mt-4">
-          {position === route.points.length ? 'Поезд прибыл' : 'Движение приостановлено'}
-        </p>
-      )}
     </section>
   )
 }
 
-export function SearchScreen() {
+function tripKey(page: Extract<Journey, { stage: 'travelling' }>, sessionVersion: number) {
+  // В travelling только шаг и принятая попытка увеличивают ревизию.
+  const attempts = page.route.points.reduce((sum, point) => sum + (point.task?.attempts ?? 0), 0)
+  const startRevision = page.revision - page.position - attempts
+  return JSON.stringify([sessionVersion, startRevision, page.route.destination, ...page.route.points.map(p => p.pointId)])
+}
+
+export function SearchScreen({ aboutOpen = false }: { aboutOpen?: boolean }) {
   const [client] = useState(createAdventureClient)
-  const { adventure: page, pending, paused, warning, sessionVersion } = useSyncExternalStore(
+  const { adventure: page, pending, paused, warning, sessionVersion, readVersion } = useSyncExternalStore(
     client.subscribe, client.getSnapshot,
   )
   const alert = useRef<HTMLDivElement>(null)
@@ -91,8 +90,10 @@ export function SearchScreen() {
   useEffect(() => {
     let mounted = true
     queueMicrotask(() => { if (mounted) void client.load() })
+    window.addEventListener('offline', client.disconnect)
     return () => {
       mounted = false
+      window.removeEventListener('offline', client.disconnect)
       client.dispose()
     }
   }, [client])
@@ -101,25 +102,34 @@ export function SearchScreen() {
     if (warning && !pending) alert.current?.focus()
   }, [warning, pending])
 
+  const recovery = warning && (
+    <div className="trip-recovery" role="alert" tabIndex={-1} ref={alert}>
+      {warning}
+      <Button size="sm" disabled={!!pending} onClick={() => void client.load()}>
+        <RotateCcw size={16} aria-hidden="true" />
+        {pending === 'read' ? 'Загружаем данные' : 'Обновить данные'}
+      </Button>
+    </div>
+  )
+
   return (
     <div className="trip-screen">
-      {warning && (
-        <div className="trip-recovery" role="alert" tabIndex={-1} ref={alert}>
-          {warning}
-          <Button size="sm" disabled={!!pending} onClick={() => void client.load()}>
-            <RotateCcw size={16} aria-hidden="true" />
-            {pending === 'read' ? 'Загружаем данные' : 'Обновить данные'}
-          </Button>
-        </div>
-      )}
+      {page?.stage !== 'travelling' && recovery}
       {!page && !warning && <p role="status">Загружаем условия поездки…</p>}
       {page && (
         page.stage === 'form' || page.stage === 'offers' ? (
           <SearchStep key={[sessionVersion, page.dictionaries.catalogVersion, page.revision].join(':')}
             page={page} busy={pending === 'search'} blocked={!!pending || !!warning}
             onSearch={data => client.send(page, { action: 'search', data })} />
+        ) : page.stage === 'travelling' ? (
+          <TripScreen
+            key={tripKey(page, sessionVersion)} readVersion={readVersion}
+            page={page} paused={paused || aboutOpen}
+            pending={pending} recovery={recovery}
+            onAnswer={(pointId, answerIds) => client.send(page, { action: 'answer', data: { pointId, answerIds } })}
+            onAdvance={() => client.send(page, { action: 'advance' })} />
         ) : (
-          <JourneyStatus page={page} paused={paused} />
+          <JourneyStatus page={page} />
         )
       )}
     </div>

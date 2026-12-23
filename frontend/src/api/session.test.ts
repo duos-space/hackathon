@@ -1,7 +1,7 @@
 import { locks } from 'node:worker_threads'
 import { afterEach, expect, it, vi } from 'vitest'
 import { createAdventureClient } from './client'
-import { form, generation, journey, newSessionResponse, readResponse } from '@/test/adventure'
+import { empty, form, generation, journey, newSessionResponse, readResponse } from '@/test/adventure'
 import { readAdventure } from './session'
 
 afterEach(() => vi.unstubAllGlobals())
@@ -102,6 +102,27 @@ it('принимает меньшую ревизию при смене сесс�
   await client.load()
   await client.load()
   expect(client.getSnapshot()).toMatchObject({ adventure: form, sessionVersion: 1, warning: '' })
+})
+
+it('после поврежденной метки блокирует команды и отклоняет меньшую ревизию той же сессии', async () => {
+  const request = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(readResponse(empty))
+    .mockResolvedValueOnce(readResponse(form, '!'.repeat(43)))
+    .mockResolvedValueOnce(readResponse(form))
+    .mockResolvedValueOnce(readResponse(empty))
+  vi.stubGlobal('fetch', request)
+  const client = createAdventureClient()
+  await client.load()
+  const page = client.getSnapshot().adventure!
+  await client.load()
+  expect(client.getSnapshot().warning).toBeTruthy()
+  await client.send(page, { action: 'search', data: empty.search })
+  expect(request).toHaveBeenCalledTimes(2)
+  await client.load()
+  expect(client.getSnapshot().warning).toContain('устаревший ответ')
+  expect(client.getSnapshot().adventure).toBe(page)
+  await client.load()
+  expect(client.getSnapshot()).toMatchObject({ adventure: empty, sessionVersion: 0, warning: '' })
 })
 
 it('без метки сессии не разрешает запись', async () => {
