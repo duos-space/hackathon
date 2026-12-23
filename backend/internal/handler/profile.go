@@ -62,11 +62,7 @@ func (a Accounts) readProfile(r *http.Request, p repository.Profile) (any, error
 	case "/api/v1/trips":
 		return p.Trips(q.Get("period"), q.Get("cursor"), a.Game)
 	default:
-		t, err := p.Trip(r.PathValue("tripId"))
-		if err != nil {
-			return nil, err
-		}
-		return a.Game.TripSnapshot(t)
+		return p.TripView(r.PathValue("tripId"), a.Game)
 	}
 }
 

@@ -22,6 +22,7 @@ type PassengerSelection struct {
 type SavedTrip struct {
 	ID                   string
 	Session              Session
+	CurrentTrip          *Trip
 	OrderID, OrderStatus string
 	UpdatedAt            string
 }

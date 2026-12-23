@@ -362,3 +362,8 @@ func TestRestartValidation(t *testing.T) {
 	store.err = model.ErrActionUnavailable
 	send(t, h, request(valid), 409, "action_unavailable")
 }
+
+func (s *testStore) ReadTrip(ctx context.Context, key, token [32]byte) (model.SavedTrip, error) {
+	session, err := s.Read(ctx, key, token)
+	return model.SavedTrip{Session: session}, err
+}
