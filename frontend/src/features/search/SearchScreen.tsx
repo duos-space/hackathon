@@ -1,28 +1,23 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { Mail, RotateCcw } from 'lucide-react'
+import { RotateCcw } from 'lucide-react'
 import type { SearchPage } from '@/api/adventure'
 import { createAdventureClient } from '@/api/client'
 import type { Errors, Search } from '@/api/search'
 import { Button } from '@/components/ui/button'
+import { Envelopes, type EnvelopeSelection } from '@/features/envelopes/Envelopes'
 import { CheckoutScreen } from '@/features/checkout/CheckoutScreen'
 import { FinishedScreen } from '@/features/trip/FinishedScreen'
 import { TripScreen } from '@/features/trip/TripScreen'
 import { SearchForm } from './SearchForm'
 import './search.css'
 
-function resultTitle(count: number) {
-  if (count === 0) return 'Подходящих направлений пока нет'
-  return count === 1 ? 'Найдено 1 направление' : 'Найдено ' + count + ' направления'
-}
-
-type Props = {
+type Props = EnvelopeSelection & {
   page: SearchPage
   busy: boolean
-  blocked: boolean
   onSearch: (search: Search) => Promise<Errors | undefined>
 }
 
-function SearchStep({ page, busy, blocked, onSearch }: Props) {
+function SearchStep({ page, busy, onSearch, ...selection }: Props) {
   const [editing, setEditing] = useState(false)
   const showOffers = page.stage === 'offers' && !editing
   const container = useRef<HTMLDivElement>(null)
@@ -34,20 +29,11 @@ function SearchStep({ page, busy, blocked, onSearch }: Props) {
   return (
     <div ref={container}>
       {showOffers ? (
-        <div className="trip-result">
-          <Mail size={48} aria-hidden="true" />
-          <h1 tabIndex={-1}>{resultTitle(page.offers.length)}</h1>
-          {page.offers.length < 3 && (
-            <p>Попробуйте изменить даты, бюджет или время в пути и повторить поиск.</p>
-          )}
-          <Button disabled={blocked} onClick={() => setEditing(true)}>
-            Изменить условия
-          </Button>
-        </div>
+        <Envelopes offers={page.offers} {...selection} onEdit={() => setEditing(true)} />
       ) : (
         <SearchForm data={page.dictionaries}
           initial={page.stage === 'offers' ? page.search : undefined}
-          busy={busy} blocked={blocked} onSearch={onSearch} />
+          busy={busy} blocked={selection.blocked} onSearch={onSearch} />
       )}
     </div>
   )
@@ -57,7 +43,7 @@ type SearchScreenProps = { aboutOpen?: boolean; onSearchActive?: (active: boolea
 
 export function SearchScreen({ aboutOpen = false, onSearchActive }: SearchScreenProps) {
   const [client] = useState(createAdventureClient)
-  const { adventure: page, generation, pending, paused, warning, sessionVersion, tripVersion, readVersion } = useSyncExternalStore(
+  const { adventure: page, generation, envelopeNumber, pending, paused, warning, sessionVersion, tripVersion, readVersion } = useSyncExternalStore(
     client.subscribe, client.getSnapshot,
   )
   const alert = useRef<HTMLDivElement>(null)
@@ -98,6 +84,8 @@ export function SearchScreen({ aboutOpen = false, onSearchActive }: SearchScreen
         searching ? (
           <SearchStep key={[sessionVersion, page.dictionaries.catalogVersion, page.revision].join(':')}
             page={page} busy={pending === 'search'} blocked={!!pending || !!warning}
+            opening={pending === 'reveal' ? envelopeNumber : undefined}
+            onReveal={offerId => client.send(page, { action: 'reveal', data: { offerId } })}
             onSearch={data => client.send(page, { action: 'search', data })} />
         ) : page.stage === 'travelling' ? (
           <TripScreen
@@ -112,7 +100,7 @@ export function SearchScreen({ aboutOpen = false, onSearchActive }: SearchScreen
             onRestart={() => client.send(page, { action: 'restart' })} />
         ) : (
           generation && <CheckoutScreen key={[sessionVersion, readVersion, page.revision].join(':')}
-            selection={{ generation, revision: page.revision, destination: page.route.destination }}
+            page={page} generation={generation} envelopeNumber={envelopeNumber}
             blocked={!!pending || !!warning} onReload={() => void client.load()}
             onStart={() => void client.send(page, { action: 'start' })}
             onRestart={() => void client.send(page, { action: 'restart' })} />

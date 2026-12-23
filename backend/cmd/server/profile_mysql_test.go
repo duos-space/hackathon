@@ -242,6 +242,8 @@ func TestMySQLProfile(t *testing.T) {
 		t.Helper()
 		request(c, "POST", "/adventure/"+action, fmt.Sprintf(`{"revision":%d}`, rev), "", want)
 	}
+	command(one, "start", 2, 409)
+	exec("UPDATE account_trips SET order_status='complete' WHERE id=?", trip.ID)
 	command(one, "start", 2, 200)
 	command(one, "advance", 3, 200)
 	command(one, "restart", 4, 200)
@@ -314,7 +316,7 @@ func TestMySQLProfile(t *testing.T) {
 		t.Helper()
 		var snapshot service.TripView
 		read(w, &snapshot)
-		if snapshot.ID != owner.TripID || snapshot.Sequence != 1 || snapshot.Adventure.Position != 1 ||
+		if snapshot.ID != owner.TripID || !snapshot.GameOnly || snapshot.OrderID != "" || snapshot.Sequence != 1 || snapshot.Adventure.Position != 1 ||
 			len(snapshot.Map.Points) != 5 || snapshot.Map.Points[0].ID != "t1" ||
 			snapshot.Adventure.Route == nil || len(snapshot.Adventure.Route.Points) != 5 ||
 			snapshot.Adventure.Route.Points[0].Task == nil || snapshot.Adventure.Route.Points[1].Task != nil ||
@@ -323,6 +325,10 @@ func TestMySQLProfile(t *testing.T) {
 		}
 	}
 	checkLegacy(request(legacy, "GET", legacyPath, "", "", 200))
+	checkLegacy(request(legacy, "POST", legacyPath+"/resume", selection(legacy.id, 5), "legacy", 200))
+	// В версии профиля до оформления сохраненный ответ не содержал gameOnly.
+	legacyKey := sha256.Sum256([]byte("legacy"))
+	exec("UPDATE profile_operations SET response=JSON_REMOVE(response, '$.gameOnly') WHERE owner_id=? AND key_hash=?", legacy.id, legacyKey[:])
 	checkLegacy(request(legacy, "POST", legacyPath+"/resume", selection(legacy.id, 5), "legacy", 200))
 	var restored service.View
 	read(request(legacy, "GET", "/adventure", "", "", 200), &restored)

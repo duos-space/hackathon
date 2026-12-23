@@ -63,10 +63,9 @@ type Rate struct {
 
 var ErrUnavailable = errors.New("нет полного ответа поставщика")
 
-// NewSource не переключает работающий стенд на локальные остатки при сетевой ошибке.
-func NewSource(address, token string) (Source, error) {
+func endpoint(address, token string) (*url.URL, error) {
 	if address == "" && token == "" {
-		return Demo, nil
+		return nil, nil
 	}
 	u, err := url.Parse(address)
 	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" ||
@@ -74,7 +73,23 @@ func NewSource(address, token string) (Source, error) {
 		len(strings.TrimSpace(token)) < 32 {
 		return nil, errors.New("проверьте SUPPLIER_URL и SUPPLIER_TOKEN")
 	}
-	client := http.Client{Timeout: 2 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	return u, nil
+}
+
+func supplierClient() http.Client {
+	return http.Client{Timeout: 2 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+}
+
+// NewSource не переключает работающий стенд на локальные остатки при сетевой ошибке.
+func NewSource(address, token string) (Source, error) {
+	u, err := endpoint(address, token)
+	if err != nil {
+		return nil, err
+	}
+	if u == nil {
+		return Demo, nil
+	}
+	client := supplierClient()
 	return func(ctx context.Context, route string) ([]Option, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.JoinPath("v1/routes", url.PathEscape(route)).String(), nil)
 		if err != nil {
