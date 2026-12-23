@@ -54,7 +54,11 @@ it('передает поиск и перезапуск через Vite с ис�
   const cookie = first.headers.get('Set-Cookie')?.split(';')[0]
   const generation = first.headers.get('X-Adventure-Generation')
   if (!cookie || !generation) throw new Error('Прокси не вернул cookie или метку сессии')
-  for (const [method, action, data] of [['PUT', 'search', search], ['POST', 'restart', { revision: 1 }]] as const) {
+  for (const [method, action, data] of [
+    ['POST', 'restart', { revision: 0 }],
+    ['PUT', 'search', search],
+    ['POST', 'restart', { revision: 1 }],
+  ] as const) {
     const path = endpoint + '/' + action
     const body = JSON.stringify(data)
     const response = await fetch(origin + path, {

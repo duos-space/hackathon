@@ -31,12 +31,25 @@ services:
         condition: service_healthy
     environment:
       PORT: ${PORT:-8080}
+      DEMO_TIME: "${DEMO_TIME-2026-12-24T07:40:00+03:00}"
       DB_HOST: db
       DB_PORT: "3306"
       DB_NAME: ${DB_NAME:-hackathon}
       DB_USER: ${DB_USER:-hackathon}
       DB_PASSWORD: ${DB_PASSWORD:?Run sh scripts/init-env.sh}
       DB_TLS: ${DB_TLS:-false}
+      SUPPLIER_URL: ${SUPPLIER_URL:-}
+      SUPPLIER_TOKEN: ${SUPPLIER_TOKEN:-}
+      TRIP_GATEWAY_KEY: ${TRIP_GATEWAY_KEY:-}
+      USER_SESSION_TTL: ${USER_SESSION_TTL:-168h}
+      USER_SESSION_IDLE: ${USER_SESSION_IDLE:-24h}
+      STAFF_SESSION_TTL: ${STAFF_SESSION_TTL:-8h}
+      YOOKASSA_SHOP_ID: ${YOOKASSA_SHOP_ID:-}
+      YOOKASSA_SECRET_KEY: ${YOOKASSA_SECRET_KEY:-}
+      YOOKASSA_RETURN_URL: ${YOOKASSA_RETURN_URL:-}
+      STAFF_SESSION_IDLE: ${STAFF_SESSION_IDLE:-15m}
+      TWILIO_TEST_ACCOUNT_SID: ${TWILIO_TEST_ACCOUNT_SID:-}
+      TWILIO_TEST_AUTH_TOKEN: ${TWILIO_TEST_AUTH_TOKEN:-}
     ports:
       - "127.0.0.1:${PORT:-8080}:${PORT:-8080}"
 

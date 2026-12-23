@@ -10,7 +10,7 @@ trap 'rm -rf "$source_dir"' EXIT
 git archive "$RELEASE_SHA" | tar -x -C "$source_dir"
 cd "$source_dir"
 revision="org.opencontainers.image.revision=$RELEASE_SHA"
-docker build --platform linux/amd64 --label "$revision" -t "$APP_REPOSITORY:$RELEASE_SHA" .
+docker build --platform linux/amd64 --build-arg VITE_MODE=game-demo --label "$revision" -t "$APP_REPOSITORY:$RELEASE_SHA" .
 docker build --platform linux/amd64 --label "$revision" -t "$MIGRATION_REPOSITORY:$RELEASE_SHA" \
   -f deploy/migrate.Dockerfile backend/migrations
 printf 'RELEASE_SHA=%s\nRELEASE_CATALOG=%s\n' "$RELEASE_SHA" "$(cat backend/internal/catalog/data/current.txt)"

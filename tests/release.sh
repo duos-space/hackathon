@@ -138,6 +138,21 @@ jq '{revision, offerId: .offers[0].offerId}' "$tmp/offers" > "$tmp/reveal"
 api -H "@$tmp/generation" -d "@$tmp/reveal" "$endpoint/reveal" | jq -S . > "$tmp/state"
 jq -e '.stage == "revealed" and .revision == 2' "$tmp/state"
 
+# На стендах гость начинает игру без поставщика и оформления.
+api -H "@$tmp/generation" -d '{"revision":2}' "$endpoint/start" |
+  jq -e '.stage == "travelling" and .revision == 3 and .position == 0'
+api -H "@$tmp/generation" -d '{"revision":3}' "$endpoint/advance" > "$tmp/first"
+jq -e '.position == 1 and .revision == 4' "$tmp/first"
+jq -e --slurpfile trip "$tmp/first" '
+  $trip[0].route.points[0].pointId as $id |
+  .routes[].points[0] | select(.pointId == $id) |
+  {revision: $trip[0].revision, pointId: $id, answerIds: .task.answer}
+' "backend/internal/catalog/data/$RELEASE_CATALOG.json" > "$tmp/answer"
+api -H "@$tmp/generation" -d "@$tmp/answer" "$endpoint/answer" | jq -S . > "$tmp/state"
+jq -e '.revision == 5 and (.passport | length == 1) and
+  .passport[0].pointId == .route.points[0].pointId' "$tmp/state"
+api "$endpoint" | jq -S . | cmp - "$tmp/state"
+
 # У независимого стенда свой пароль, проверяемое имя TLS и пустая БД.
 reserve_password=$(sed -n 's/^DB_PASSWORD=//p' "$tmp/reserve.env")
 query <<SQL

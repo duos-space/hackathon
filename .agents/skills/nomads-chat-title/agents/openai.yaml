@@ -1,0 +1,7 @@
+interface:
+  display_name: "Номады · Названия чатов"
+  short_description: "Номера задач и PR в заголовке чата, ссылки в конце ответа"
+  default_prompt: "Используй $nomads-chat-title для заголовка текущего чата по задачам и PR проекта «Номады»."
+
+policy:
+  allow_implicit_invocation: true
