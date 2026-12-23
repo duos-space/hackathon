@@ -119,12 +119,16 @@ func TestMySQLPrepaid(t *testing.T) {
 		in := Agreement{TripID: trip.ID, Mode: "prepaid", Revision: 2, RouteVersion: trip.Session.CatalogVersion}
 		other := in
 		other.RouteVersion += "-other"
-		if _, err := p.Agree(newID(), other); !errors.Is(err, ErrDemoMissing) {
+		if _, err := p.agreePrepaid(newID(), other); !errors.Is(err, ErrDemoMissing) {
 			t.Fatalf("неверный ответ на другую версию маршрута: %v", err)
 		}
 		key := newID()
 		for range 2 {
-			result, err := p.Agree(key, in)
+			id, err := p.agreePrepaid(key, in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			result, err := p.Order(id)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -175,7 +179,7 @@ func TestMySQLPrepaid(t *testing.T) {
 		}
 		orderID := want[trip.Session.State.RouteID]
 		exec("UPDATE payments SET status='refund_pending' WHERE order_id=?", orderID)
-		if _, err := p.Agree(key, in); !errors.Is(err, ErrDemoMissing) {
+		if _, err := p.agreePrepaid(key, in); !errors.Is(err, ErrDemoMissing) {
 			t.Fatalf("повтор вернул заказ после начала возврата: %v", err)
 		}
 		exec("UPDATE payments SET status='confirmed' WHERE order_id=?", orderID)

@@ -19,18 +19,8 @@ type refundView struct {
 	Status     string   `json:"status"`
 }
 
-// ReadOrder завершает транзакцию владельца до сетевой проверки формы.
-// Повтор согласования возвращает заказ по тем же правилам, что и GET.
-func (b Billing) ReadOrder(ctx context.Context, token [32]byte, read func(Profile) (map[string]any, error)) (map[string]any, error) {
-	var view map[string]any
-	err := b.WithProfile(ctx, token, func(p Profile) error {
-		var err error
-		view, err = read(p)
-		return err
-	})
-	if err != nil {
-		return nil, err
-	}
+// Только для владельца после завершения транзакции чтения заказа.
+func (b Billing) withPaymentURL(ctx context.Context, token [32]byte, view map[string]any) (map[string]any, error) {
 	if payment, ok := view["payment"].(Payment); ok {
 		id, _ := view["orderId"].(string)
 		if err := b.addPaymentURL(ctx, token, id, &payment); err != nil {

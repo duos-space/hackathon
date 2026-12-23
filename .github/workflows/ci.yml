@@ -95,7 +95,7 @@ jobs:
             cd backend
             TEST_MYSQL_SCHEMA="$1" go test -count=1 -v -run '^TestMySQLHealth$' ./cmd/server
             if [ "${2:-}" = sessions ]; then
-              TEST_MYSQL_SCHEMA=ready go test -p 1 -race -count=1 -v -run '^TestMySQL(Sessions|Offers|Order|Accounts|Managers|Profile|TripEvents|Checkout|Prepaid|Payments)$' ./cmd/server ./internal/repository
+              TEST_MYSQL_SCHEMA=ready go test -p 1 -race -count=1 -v -run '^TestMySQL(Sessions|Offers|Answer|Order|Accounts|Managers|Profile|TripEvents|Checkout|Prepaid|Payments)$' ./cmd/server ./internal/repository
               TEST_MYSQL_SCHEMA=ready go test -race -count=1 -v ./internal/notification
             fi
           )
@@ -114,8 +114,10 @@ jobs:
             VALUES ('upgrade-56',1,1,'RUB',120000,UTC_TIMESTAMP(6));
           INSERT INTO checkout_events(order_id,status) VALUES ('upgrade-56','draft');
           SQL
+          # На master уже применена посадка. Обновляем без -allow-missing.
+          docker compose run --rm migrate up-to 20261224015900
           # Операция до появления признака отправки могла дойти до магазина.
-          docker compose run --rm migrate up-to 20261224001656
+          docker compose run --rm migrate up-to 20261224020056
           query <<'SQL'
           INSERT INTO payments(payment_id,order_id,quote_version,amount_kopecks,status,next_check)
             VALUES (REPEAT('a',32),'upgrade-56',1,120000,'checking',NULL);

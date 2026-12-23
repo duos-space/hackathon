@@ -29,6 +29,7 @@ type testHolds struct {
 	inventory.Booking
 	scenario      string
 	beforeReserve func()
+	beforeLookup  func()
 	held          bool
 	delayRelease  bool
 	calls         int
@@ -116,6 +117,10 @@ func (h *testHolds) Release(_ context.Context, route, id string, slots []model.S
 	return nil
 }
 func (h *testHolds) Lookup(_ context.Context, route, id string) (inventory.Booking, error) {
+	if hook := h.beforeLookup; hook != nil {
+		h.beforeLookup = nil
+		hook()
+	}
 	if h.scenario == "unknown" {
 		return inventory.Booking{}, inventory.ErrUnavailable
 	}
@@ -139,7 +144,8 @@ func checkCheckout(t *testing.T, outcome string) {
 	db, _ := testDatabase(t)
 	versions := bundledCatalog(t)
 	holds := &testHolds{}
-	api := routesWithLimits(db, versions, holds.source, config.DefaultLimits(), holds)
+	now := time.Now()
+	api := routesWithLimits(db, versions, holds.source, config.DefaultLimits(), holds, func() time.Time { return now })
 	var cookies []*http.Cookie
 	var gen string
 	request := func(method, path, body, key string, want int, out any) {
@@ -161,12 +167,21 @@ func checkCheckout(t *testing.T, outcome string) {
 		if w.Code != want || w.Header().Get("Cache-Control") != "no-store" {
 			t.Fatalf("%s %s: %d вместо %d", method, path, w.Code, want)
 		}
-		if out != nil {
+		if file, ok := out.(*string); ok {
+			if !strings.HasPrefix(w.Header().Get("Content-Type"), "text/plain") || w.Header().Get("Content-Disposition") != `attachment; filename="document.txt"` {
+				t.Fatal("небезопасное имя или тип оригинала")
+			}
+			*file = w.Body.String()
+		} else if out != nil {
 			if err := json.Unmarshal(w.Body.Bytes(), out); err != nil {
 				t.Fatal(err)
 			}
 		}
-		cookies = append(cookies, w.Result().Cookies()...)
+		if method == "GET" && path == "/adventure" && len(cookies) > 0 && w.Header().Get("X-Adventure-Session-Created") == "true" {
+			cookies = append(cookies, replacementCookie(t, w))
+		} else {
+			cookies = append(cookies, w.Result().Cookies()...)
+		}
 		if g := w.Header().Get("X-Adventure-Generation"); g != "" {
 			gen = g
 		}
@@ -186,8 +201,10 @@ func checkCheckout(t *testing.T, outcome string) {
 				t.Error(err)
 			}
 		}
+		cleanup("DELETE d FROM notification_deliveries d JOIN order_notifications n ON n.id=d.notification_id WHERE n.order_id=?", order.OrderID)
+		cleanup("DELETE FROM order_notifications WHERE order_id=?", order.OrderID)
 		cleanup("DELETE FROM account_trips WHERE account_id=?", account.AccountID)
-		for _, table := range []string{"checkout_events", "checkout_holds", "checkout_versions", "passengers", "fee_allocations", "discount_allocations", "fees", "discounts", "fare_lines", "room_nights", "hotel_stays", "ticket_segments", "tickets", "service_slots", "rail_segments", "flight_segments", "segments", "order_slots", "services", "quotes", "orders"} {
+		for _, table := range []string{"boarding_cases", "boarding_documents", "boarding_checks", "checkout_events", "checkout_holds", "checkout_versions", "passengers", "fee_allocations", "discount_allocations", "fees", "discounts", "fare_lines", "room_nights", "hotel_stays", "ticket_segments", "tickets", "service_slots", "rail_segments", "flight_segments", "segments", "order_slots", "services", "quotes", "orders"} {
 			cleanup("DELETE FROM "+table+" WHERE order_id=?", order.OrderID)
 		}
 		cleanup("DELETE FROM profile_operations WHERE owner_id=?", account.AccountID)
@@ -205,6 +222,7 @@ func checkCheckout(t *testing.T, outcome string) {
 	request("GET", "/adventure/itinerary?revision=1", "", "", 409, nil)
 	request("POST", "/adventure/reveal", fmt.Sprintf(`{"revision":1,"offerId":%q}`, offers.Offers[0].ID), "", 200, nil)
 	request("GET", "/adventure/itinerary?revision=1", "", "", 409, nil)
+	request("POST", "/adventure/start", `{"revision":2}`, "", 409, nil)
 	var plan service.DemoItinerary
 	request("GET", "/adventure/itinerary?revision=2", "", "", 200, &plan)
 	if len(plan.Legs) != 2 || plan.CheckIn == "" || plan.CheckOut == "" || plan.Hotel == "" || plan.Total == 0 || plan.Cancellation == "" {
@@ -387,7 +405,7 @@ func checkCheckout(t *testing.T, outcome string) {
 	if strings.HasPrefix(outcome, "payment-") {
 		provider := &testProvider{}
 		var b repository.Billing
-		api, b = billingRoutes(db, versions, holds.source, config.DefaultLimits(), holds, provider, make(chan struct{}, 1))
+		api, b = billingRoutes(db, versions, holds.source, config.DefaultLimits(), holds, provider, make(chan struct{}, 1), time.Now)
 		checkPayment(t, b, provider, holds, token, id, order.Quote.TotalKopecks, outcome, request, func() {
 			if outcome == "payment-rejected" {
 				refresh(2, "new-reservation", 200)
@@ -396,12 +414,13 @@ func checkCheckout(t *testing.T, outcome string) {
 				}
 				return
 			}
-			if outcome != "payment-issue" {
-				return
+			want := "refunded"
+			if strings.HasPrefix(outcome, "payment-pending-") {
+				want = "pending"
 			}
 			var current paidOrder
 			request("POST", tripPath+"/orders", agree, "draft", 200, &current)
-			if current.Payment.Status != "refunded" || current.Payment.URL != "" {
+			if current.Payment.Status != want || current.Payment.URL != "" {
 				t.Fatal("повтор согласования вернул устаревший снимок")
 			}
 		})
@@ -494,6 +513,7 @@ func checkCheckout(t *testing.T, outcome string) {
 	}
 	if outcome == "issue" {
 		checkState("issuing", "reserved", "held", paying+",issuing")
+		checkBoarding(t, db, c, holds, id, request, &now, api)
 	} else {
 		checkState("cancelled", "cancelled", "released", paying+",cancelled")
 	}

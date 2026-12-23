@@ -69,12 +69,16 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	var reservations checkout.Supplier
+	if os.Getenv("SUPPLIER_URL") != "" {
+		reservations = supplier
+	}
 	provider, err := payments.New(os.Getenv("YOOKASSA_SHOP_ID"), os.Getenv("YOOKASSA_SECRET_KEY"), os.Getenv("YOOKASSA_RETURN_URL"))
 	if err != nil {
 		return err
 	}
 	wake := make(chan struct{}, 1)
-	h, billing := billingRoutes(db, routesCatalog, source, limits, supplier, provider, wake)
+	h, billing := billingRoutes(db, routesCatalog, source, limits, reservations, provider, wake, time.Now)
 	dist, err := os.OpenRoot("../frontend/dist")
 	if err == nil {
 		defer dist.Close()
@@ -100,8 +104,13 @@ func run() error {
 		workers.Go(func() { billing.Run(ctx, wake) })
 	}
 	if os.Getenv("SUPPLIER_URL") != "" {
-		cleanup := repository.Checkout{Accounts: repository.Accounts{DB: db}, Supplier: supplier}
-		workers.Go(func() { cleanup.RunCleanup(ctx) })
+		game := service.Adventure{Catalog: routesCatalog, Inventory: source}
+		accounts := repository.Accounts{DB: db, Games: repository.Sessions{ValidState: game.ValidState}}
+		watcher := repository.Checkout{Accounts: accounts, Supplier: supplier}
+		workers.Go(func() { watcher.RunCleanup(ctx) })
+		if routesCatalog != nil {
+			workers.Go(func() { watcher.RunBoarding(ctx) })
+		}
 	}
 	err = serve(ctx, listener, h)
 	stop()
@@ -135,15 +144,15 @@ func routes(db *sql.DB, versions *catalog.Catalog) http.Handler {
 }
 
 func routesWithInventory(db *sql.DB, versions *catalog.Catalog, source inventory.Source) http.Handler {
-	return routesWithLimits(db, versions, source, config.DefaultLimits(), nil)
+	return routesWithLimits(db, versions, source, config.DefaultLimits(), nil, time.Now)
 }
 
-func routesWithLimits(db *sql.DB, versions *catalog.Catalog, source inventory.Source, limits config.SessionLimits, supplier checkout.Supplier) http.Handler {
-	h, _ := billingRoutes(db, versions, source, limits, supplier, nil, nil)
+func routesWithLimits(db *sql.DB, versions *catalog.Catalog, source inventory.Source, limits config.SessionLimits, supplier checkout.Supplier, boardingTime func() time.Time) http.Handler {
+	h, _ := billingRoutes(db, versions, source, limits, supplier, nil, nil, boardingTime)
 	return h
 }
 
-func billingRoutes(db *sql.DB, versions *catalog.Catalog, source inventory.Source, limits config.SessionLimits, supplier checkout.Supplier, provider payments.Provider, wake chan<- struct{}) (http.Handler, repository.Billing) {
+func billingRoutes(db *sql.DB, versions *catalog.Catalog, source inventory.Source, limits config.SessionLimits, supplier checkout.Supplier, provider payments.Provider, wake chan<- struct{}, boardingTime func() time.Time) (http.Handler, repository.Billing) {
 	if versions == nil {
 		versions = &catalog.Catalog{}
 	}
@@ -157,7 +166,7 @@ func billingRoutes(db *sql.DB, versions *catalog.Catalog, source inventory.Sourc
 	}
 	mux.Handle("GET /health", handler.Health(checkSchema, versions.Ready))
 	game := service.Adventure{Catalog: versions, Inventory: source}
-	sessions := repository.Sessions{DB: db, CatalogVersion: versions.CurrentVersion(), ValidState: game.ValidState}
+	sessions := repository.Sessions{BoardingTime: boardingTime, Supplier: supplier, DB: db, CatalogVersion: versions.CurrentVersion(), ValidState: game.ValidState}
 	accounts := handler.Accounts{Provider: provider, Wake: wake, Supplier: supplier, Game: game, Store: repository.Accounts{DB: db, Limits: limits, Games: sessions}, Events: &handler.AccessEvents{}}
 	accounts.Register(mux)
 	adventure := handler.Adventure{Store: sessions, Game: game}

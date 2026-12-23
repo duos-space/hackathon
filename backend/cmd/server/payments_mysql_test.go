@@ -126,6 +126,7 @@ func checkPayment(t *testing.T, b repository.Billing, provider *testProvider, ho
 	path := "/orders/" + id
 	defer func() {
 		for _, q := range []string{
+			"DELETE d FROM notification_deliveries d JOIN order_notifications n ON n.id=d.notification_id WHERE n.order_id=?",
 			"DELETE FROM order_notifications WHERE order_id=?",
 			"DELETE a FROM manager_case_assignments a JOIN payment_events e ON e.event_id=a.case_id JOIN payments p USING(payment_id) WHERE p.order_id=?",
 			"DELETE e FROM payment_events e JOIN payments p USING(payment_id) WHERE p.order_id=?",
@@ -233,6 +234,7 @@ func checkPayment(t *testing.T, b repository.Billing, provider *testProvider, ho
 		// Не сдвигаем next_check. Клиент запрашивает форму до фоновой сверки.
 		request("POST", path+"/payments", body, "pay", 200, &replay)
 		current := read().Payment
+		replayAgreement()
 		if first.ID != replay.ID || first.ID != current.ID || replay.URL != "" || current.URL != "" ||
 			len(provider.calls) != 1 || provider.lookups != 0 {
 			t.Fatal("устаревшая форма", replay.URL != "", current.URL != "", len(provider.calls))

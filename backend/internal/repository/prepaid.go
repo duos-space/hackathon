@@ -2,6 +2,7 @@ package repository
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 
 	"github.com/duos-space/hackathon/backend/internal/model"
@@ -39,4 +40,38 @@ func (p Profile) prepaid(t model.SavedTrip) (any, error) {
 		return nil, err
 	}
 	return orderRef{OrderID: id}, nil
+}
+
+func (p Profile) agreePrepaid(key string, in Agreement) (string, error) {
+	replay := true
+	raw, err := p.Once(key, in, func() (any, error) {
+		replay = false
+		t, err := p.agreementTrip(in)
+		if err != nil {
+			return nil, err
+		}
+		return p.prepaid(t)
+	})
+	if err != nil {
+		return "", err
+	}
+	var ref orderRef
+	// У ранее записанных команд orderId есть в полном снимке заказа.
+	if json.Unmarshal(raw, &ref) != nil || !validProfileID(ref.OrderID) {
+		return "", model.ErrInvalidState
+	}
+	if replay {
+		t, err := p.Trip(in.TripID)
+		if err != nil {
+			return "", err
+		}
+		if t.Session.State.Chosen == nil || t.Session.CatalogVersion != in.RouteVersion || t.OrderID != "" && t.OrderID != ref.OrderID {
+			return "", ErrDemoMissing
+		}
+		t.OrderID = ref.OrderID
+		if _, err = p.prepaid(t); err != nil {
+			return "", err
+		}
+	}
+	return ref.OrderID, nil
 }

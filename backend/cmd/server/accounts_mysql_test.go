@@ -150,7 +150,8 @@ func TestMySQLAccounts(t *testing.T) {
 		t.Fatal("вход без выбора не должен привязывать игру")
 	}
 	blank := request("GET", "/adventure", "", "", game, cookie(plain))
-	defer removeGame(cookie(blank))
+	check(blank, 200)
+	defer removeGame(replacementCookie(t, blank))
 	if blank.Header().Get("X-Adventure-Session-Created") != "true" || !strings.Contains(blank.Body.String(), `"stage":"form"`) {
 		t.Fatal("ожидалась новая форма для восстановления через список поездок")
 	}
@@ -182,7 +183,8 @@ func TestMySQLAccounts(t *testing.T) {
 	for _, auth := range []*http.Cookie{other, old} {
 		check(request("POST", "/adventure/restart", `{"revision":2}`, gen, game, auth), 401)
 		blank := request("GET", "/adventure", "", "", game, auth)
-		fresh := cookie(blank)
+		check(blank, 200)
+		fresh := replacementCookie(t, blank)
 		defer removeGame(fresh)
 		if blank.Header().Get("X-Adventure-Session-Created") != "true" || !strings.Contains(blank.Body.String(), `"stage":"form"`) {
 			t.Fatal("чужая поездка раскрыта")
@@ -244,7 +246,8 @@ func TestMySQLAccounts(t *testing.T) {
 			t.Fatalf("старая команда вернула %d вместо 401 session_required", stale.Code)
 		}
 		blank := request("GET", "/adventure", "", "", guest, fresh)
-		next := cookie(blank)
+		check(blank, 200)
+		next := replacementCookie(t, blank)
 		defer removeGame(next)
 		var view struct {
 			Stage    string

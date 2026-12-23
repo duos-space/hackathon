@@ -1,4 +1,5 @@
 import type { z } from 'zod'
+import { readOriginal } from './original'
 import {
   checkout, editableOrder, itinerary, order, payment, session, travellers, trip,
   type DocumentInfo, type Itinerary, type Order, type PassengerOptions,
@@ -164,13 +165,11 @@ export async function pay(value: Order, signal: AbortSignal) {
 export async function download(value: Order, doc: DocumentInfo, signal: AbortSignal) {
   const url = orderPath(value) + '/documents/' + path(doc.documentId) + '/versions/' + doc.version
   const response = await request(url, signal)
-  if (response.headers.get('Content-Type')?.split(';')[0] !== 'application/pdf') throw new Error()
-  const file = await response.blob()
+  const { file, filename } = await readOriginal(response)
   signal.throwIfAborted()
-  if (!file.size) throw new Error()
   const link = document.createElement('a')
   link.href = URL.createObjectURL(file)
-  link.download = 'document.pdf'
+  link.download = filename
   link.click()
   window.setTimeout(() => URL.revokeObjectURL(link.href), 1000)
 }

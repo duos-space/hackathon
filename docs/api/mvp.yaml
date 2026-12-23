@@ -652,8 +652,10 @@ paths:
         - { name: version, in: path, required: true, schema: { $ref: '#/components/schemas/Version' } }
       responses:
         '200':
-          description: Оригинал без изменений. Cache-Control no-store.
+          description: Оригинал без изменений. Симулятор выдает UTF-8 с нейтральным именем document.txt. Cache-Control no-store.
           content:
+            text/plain:
+              schema: { type: string }
             application/pdf:
               schema: { type: string, format: binary }
         '401': { $ref: '#/components/responses/Authentication' }
@@ -1064,7 +1066,7 @@ components:
     Trip:
       type: object
       additionalProperties: false
-      description: Для старой поездки без сохраненного расчета поле itinerary отсутствует. Маршрут, карта и прогресс доступны без повторного подбора. Для заказа расчет обязателен.
+      description: Для старой игры без расчета возвращается gameOnly без itinerary и orderId. Маршрут, карта и прогресс доступны без повторного подбора. Для заказа расчет обязателен.
       required: [tripId, routeVersion, adventure, map, sequence, updatedAt]
       oneOf:
         - required: [itinerary]
