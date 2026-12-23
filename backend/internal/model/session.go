@@ -59,6 +59,19 @@ func DecodeState(data []byte) (State, error) {
 	if dec.Decode(&state) != nil || (fields["routeId"] != nil && state.RouteID == "") {
 		return State{}, ErrInvalidState
 	}
+	// При декодировании структуры encoding/json не различает регистр ключей.
+	// Не принимаем чужое поле за результат задания даже при наличии обоих вариантов.
+	if raw := fields["results"]; raw != nil {
+		var results map[string]map[string]json.RawMessage
+		if json.Unmarshal(raw, &results) != nil {
+			return State{}, ErrInvalidState
+		}
+		for _, result := range results {
+			if len(result) != 2 || result["attempts"] == nil || result["result"] == nil {
+				return State{}, ErrInvalidState
+			}
+		}
+	}
 	// Ноль детей допустим, но пропуск поля или null не равны нулю.
 	if state.Selection != nil {
 		var saved struct {
