@@ -9,25 +9,33 @@ import (
 	"strings"
 	"sync"
 	"testing"
-
-	"github.com/duos-space/hackathon/backend/internal/model"
+	"time"
 )
 
 func issueReply(b Booking, index int) {
 	s := &b.Services[index]
-	s.Number = "DEMO-" + b.RouteID + "-" + b.ID + "-" + s.ID
-	kind := "receipt"
 	s.Status = "issued"
 	for i := range s.Segments {
 		s.Segments[i].Status = s.Status
 	}
 	if s.ID == "hotel" {
-		s.Status, kind = "booked", "voucher"
+		s.Status = "booked"
+	}
+	issueReplyDocuments(b, index, 1)
+}
+
+func issueReplyDocuments(b Booking, index, version int) {
+	s := &b.Services[index]
+	s.Number = TicketNumber(b.RouteID, b.ID, s.ID, version)
+	s.Documents = nil
+	kind := "receipt"
+	if s.ID == "hotel" {
+		kind = "voucher"
 	}
 	raw, _ := json.Marshal(s)
-	s.Documents = []ServiceDocument{{s.Number + "-" + kind, kind, 1, "ДЕМО\n" + string(raw)}}
+	s.Documents = []ServiceDocument{{s.Number + "-" + kind, kind, version, "ДЕМО\n" + string(raw)}}
 	if s.Access == "boarding" {
-		s.Documents = append(s.Documents, ServiceDocument{s.Number + "-admission", "admission", 1, "ДЕМО. Допуск " + s.Number})
+		s.Documents = append(s.Documents, ServiceDocument{s.Number + "-admission", "admission", version, "ДЕМО. Допуск " + s.Number})
 	}
 }
 
@@ -39,6 +47,15 @@ func TestIssueService(t *testing.T) {
 	}{
 		{"retry", "retry", "", []string{"issue", "hold-1", "remind", "issue"}, nil},
 		{"lost reply", "retry", "already", []string{"issue"}, nil},
+		{"lost reply after boarding", "retry", "boarding", []string{"issue"}, nil},
+		{"lost reply after exchange", "retry", "exchange", []string{"issue"}, nil},
+		{"exchange after partial use", "retry", "partial-exchange", []string{"issue"}, nil},
+		{"mixed document versions", "retry", "mixed", []string{"issue"}, ErrUnavailable},
+		{"partial retry", "retry", "partial", []string{"issue"}, nil},
+		{"partial clarify", "clarify", "partial", []string{"issue"}, nil},
+		{"partial check", "check", "partial", []string{"issue"}, nil},
+		{"partial invalid document", "retry", "partial-invalid", []string{"issue"}, ErrUnavailable},
+		{"out of order use", "retry", "out-of-order", []string{"issue"}, ErrUnavailable},
 		{"issued by manager", "retry", "manual", []string{"issue", "hold-1"}, nil},
 		{"manual reminder", "clarify", "", []string{"issue", "hold-1", "remind"}, ErrNotIssued},
 		{"manual verification", "check", "", []string{"issue", "hold-1"}, ErrNotIssued},
@@ -48,7 +65,10 @@ func TestIssueService(t *testing.T) {
 		{"cancelled", "retry", "cancelled", []string{"issue", "hold-1"}, ErrUnavailable},
 		{"different passenger", "retry", "passenger", []string{"issue", "hold-1"}, ErrUnavailable},
 		{"refused reminder", "retry", "refuse", []string{"issue", "hold-1", "remind"}, ErrNotIssued},
-		{"changed before issue", "first", "changed", []string{"issue"}, model.ErrQuoteChanged},
+		{"recover issued on first attempt", "first", "recover", []string{"issue", "hold-1"}, nil},
+		{"recover partial on first attempt", "first", "partial", []string{"issue", "hold-1"}, nil},
+		{"reject invalid original on first attempt", "first", "invalid", []string{"issue", "hold-1"}, ErrUnavailable},
+		{"changed before issue", "first", "changed", []string{"issue", "hold-1"}, ErrUnissuedReleased},
 		{"first refused", "first", "refuse", []string{"issue"}, ErrNotIssued},
 		{"first", "first", "", []string{"issue"}, nil},
 		{"unknown mode", "other", "", nil, ErrUnavailable},
@@ -69,6 +89,31 @@ func TestIssueService(t *testing.T) {
 				}
 				if r.Method == http.MethodGet && k == "issue" {
 					switch tc.scenario {
+					case "exchange", "mixed":
+						issueReply(b, 1)
+						issueReplyDocuments(b, 1, 2)
+						if tc.scenario == "mixed" {
+							b.Services[1].Documents[1].Version = 1
+						}
+					case "partial", "partial-exchange", "partial-invalid", "out-of-order":
+						issueReply(b, 1)
+						segment := 0
+						if tc.scenario == "out-of-order" {
+							segment = 1
+						}
+						now := time.Now().UTC()
+						b.Services[1].Segments[segment].BoardingAt = &now
+						b.Services[1].Segments[segment].Status = "used"
+						if tc.scenario == "partial-exchange" {
+							issueReplyDocuments(b, 1, 2)
+						}
+						if tc.scenario == "partial-invalid" {
+							b.Services[1].Documents[0].Content = "ДЕМО\n{}"
+						}
+					case "boarding":
+						issueReply(b, 1)
+						now := time.Now().UTC()
+						b.Services[1].Segments[0].BoardingAt = &now
 					case "already":
 						issueReply(b, 1)
 					case "unknown":
@@ -100,6 +145,13 @@ func TestIssueService(t *testing.T) {
 						t.Error("команда поставщику")
 					}
 					if tc.scenario == "changed" {
+						for i := range b.Services {
+							s := &b.Services[i]
+							s.Status = "cancelled"
+							for j := range s.Segments {
+								s.Segments[j].Status = s.Status
+							}
+						}
 						w.WriteHeader(http.StatusConflict)
 						w.Write([]byte(`{"code":"quote_changed"}`))
 						return
@@ -111,6 +163,18 @@ func TestIssueService(t *testing.T) {
 					}
 					if k == "issue" {
 						issueReply(b, 1)
+						switch tc.scenario {
+						case "recover", "partial", "invalid":
+							if tc.scenario == "partial" {
+								now := time.Now().UTC()
+								b.Services[1].Segments[0].BoardingAt = &now
+								b.Services[1].Segments[0].Status = "used"
+							}
+							if tc.scenario == "invalid" {
+								b.Services[1].Documents[0].Content = "ДЕМО\n{}"
+							}
+							panic(http.ErrAbortHandler)
+						}
 					}
 				} else {
 					t.Error("лишний запрос")
@@ -125,7 +189,18 @@ func TestIssueService(t *testing.T) {
 			number, err := c.IssueService(t.Context(), trip, "hold-1", "ticket-slot-3", "issue", "remind", tc.mode)
 			mu.Lock()
 			defer mu.Unlock()
-			if !slices.Equal(calls, tc.want) || err != tc.err || err == nil && number != "DEMO-rail-south-hold-1-ticket-a3" || err != nil && number != "" {
+			wantNumber := "DEMO-rail-south-hold-1-ticket-a3"
+			if tc.scenario == "exchange" || tc.scenario == "partial-exchange" {
+				wantNumber += "-v2"
+			}
+			if tc.scenario == "partial" || tc.scenario == "partial-exchange" {
+				partial, ok := err.(*PartialUse)
+				if !ok || partial.Number != wantNumber || partial.Used != 1 || number != "" || !slices.Equal(calls, tc.want) {
+					t.Fatalf("сверка частично использованного билета: %v, %q, %v", calls, number, err)
+				}
+				return
+			}
+			if !slices.Equal(calls, tc.want) || err != tc.err || err == nil && number != wantNumber || err != nil && number != "" {
 				t.Fatalf("запросы %v, номер %q, ошибка %v", calls, number, err)
 			}
 		})
@@ -143,6 +218,66 @@ func TestIssueHotel(t *testing.T) {
 	b.Services[2].Nights[0].Room = "102"
 	if _, err := ref.inspect(b); err != ErrUnavailable {
 		t.Fatal("номер отеля изменился")
+	}
+}
+
+func TestReconcileUnissuedBooking(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*Booking)
+		want   error
+	}{
+		{"released", func(*Booking) {}, ErrUnissuedReleased},
+		{"duplicate segment", func(b *Booking) { b.Services[0].Segments[1] = b.Services[0].Segments[0] }, ErrUnavailable},
+		{"wrong passenger", func(b *Booking) { b.Services[0].Passenger = b.Services[1].Passenger }, ErrUnavailable},
+		{"missing hotel details", func(b *Booking) { b.Services[2].Nights, b.Services[2].Guests = nil, nil }, ErrUnavailable},
+		{"duplicate night", func(b *Booking) { b.Services[2].Nights[1] = b.Services[2].Nights[0] }, ErrUnavailable},
+		{"wrong guest", func(b *Booking) { b.Services[2].Guests[1] = "a1" }, ErrUnavailable},
+		{"missing price", func(b *Booking) { b.Services[2].Price = nil }, ErrUnavailable},
+		{"missing", func(b *Booking) { b.Services = b.Services[:2] }, ErrUnavailable},
+		{"different revision", func(b *Booking) { b.Version++ }, ErrUnavailable},
+		{"issued then cancelled", func(b *Booking) { b.Services[0].Number = "DEMO-1" }, ErrUnavailable},
+		{"document remains", func(b *Booking) { b.Services[0].Documents = []ServiceDocument{{ID: "d"}} }, ErrUnavailable},
+		{"still reserved", func(b *Booking) { b.Services[2].Status = "reserved" }, ErrUnavailable},
+		{"expired", func(b *Booking) { b.Services[2].Status = "expired" }, ErrUnissuedReleased},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			trip, b := demoReservation(t, "rail-south")
+			trip.ExpiresAt = b.ExpiresAt
+			for i := range b.Services {
+				s := &b.Services[i]
+				s.Status = "cancelled"
+				for n := range s.Segments {
+					s.Segments[n].Status = "cancelled"
+				}
+			}
+			tc.change(&b)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == "POST" && path.Base(r.URL.Path) == "lost" {
+					panic(http.ErrAbortHandler)
+				}
+				if r.Method != "GET" {
+					t.Error("повторная выписка при восстановлении")
+				}
+				if path.Base(r.URL.Path) == "issue" {
+					w.WriteHeader(404)
+					w.Write([]byte(`{"code":"not_found"}`))
+					return
+				}
+				json.NewEncoder(w).Encode(b)
+			}))
+			defer server.Close()
+			c, err := NewReservations(server.URL, strings.Repeat("x", 32))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = c.IssueService(t.Context(), trip, b.ID, "ticket-slot-3", "issue", "remind", "check"); err != tc.want {
+				t.Fatalf("неверный результат сверки %v", err)
+			}
+			if _, err = c.IssueService(t.Context(), trip, b.ID, "ticket-slot-3", "lost", "remind", "first"); err != tc.want {
+				t.Fatalf("неверный результат сверки после обрыва POST %v", err)
+			}
+		})
 	}
 }
 

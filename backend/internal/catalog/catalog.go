@@ -39,14 +39,29 @@ type dataset struct {
 	Routes            []model.CatalogRoute `json:"routes"`
 }
 
-// Для обязательных полей с допустимым нулем отличаем число от пропуска и null
-// при чтении JSON. После загрузки расчеты работают с обычными целыми числами.
+type coordinateInput struct {
+	Lat *float64 `json:"lat"`
+	Lon *float64 `json:"lon"`
+}
+
+func (c coordinateInput) valid() bool {
+	return c.Lat != nil && c.Lon != nil && *c.Lat >= -90 && *c.Lat <= 90 && *c.Lon >= -180 && *c.Lon <= 180
+}
+
+// Для обязательных полей с допустимым нулем отличаем число от пропуска и null.
 func (d *dataset) decode(raw []byte) error {
 	var input struct {
-		SearchUpgradeFrom string               `json:"searchUpgradeFrom,omitempty"`
-		Dictionaries      model.Dictionaries   `json:"dictionaries"`
-		Routes            []model.CatalogRoute `json:"routes"`
-		Demo              struct {
+		SearchUpgradeFrom string             `json:"searchUpgradeFrom,omitempty"`
+		Dictionaries      model.Dictionaries `json:"dictionaries"`
+		Routes            []struct {
+			model.CatalogRoute
+			Origin coordinateInput `json:"origin"`
+			Points []struct {
+				model.CatalogPoint
+				Coordinates coordinateInput `json:"coordinates"`
+			} `json:"points"`
+		} `json:"routes"`
+		Demo struct {
 			model.Search
 			Children *int `json:"children"`
 		} `json:"demo"`
@@ -68,7 +83,29 @@ func (d *dataset) decode(raw []byte) error {
 		return errors.New("демоанкета: укажите children")
 	}
 	d.SearchUpgradeFrom = input.SearchUpgradeFrom
-	d.Dictionaries, d.Routes = input.Dictionaries, input.Routes
+	d.Dictionaries = input.Dictionaries
+	d.Routes = make([]model.CatalogRoute, len(input.Routes))
+	for i, route := range input.Routes {
+		if !route.Origin.valid() {
+			return fmt.Errorf("маршрут %d: проверьте координаты отправления", i+1)
+		}
+		r := route.CatalogRoute
+		r.Origin = model.Coordinate{Lat: *route.Origin.Lat, Lon: *route.Origin.Lon}
+		previous := r.Origin
+		for j, point := range route.Points {
+			if !point.Coordinates.valid() {
+				return fmt.Errorf("маршрут %d, точка %d: проверьте широту и долготу", i+1, j+1)
+			}
+			p := point.CatalogPoint
+			p.Coordinates = model.Coordinate{Lat: *point.Coordinates.Lat, Lon: *point.Coordinates.Lon}
+			if p.Coordinates == previous {
+				return fmt.Errorf("маршрут %d, точка %d: совпадают соседние координаты", i+1, j+1)
+			}
+			previous = p.Coordinates
+			r.Points = append(r.Points, p)
+		}
+		d.Routes[i] = r
+	}
 	d.Demo = input.Demo.Search
 	d.Demo.Children = *input.Demo.Children
 	d.Offers = make([]model.CatalogOffer, len(input.Offers))

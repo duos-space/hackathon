@@ -15,12 +15,14 @@ import (
 )
 
 type issuanceProbe struct {
-	mu          sync.Mutex
-	hotelKey    string
-	hotelCalls  int
-	issued      map[string]string
-	crash       context.CancelFunc
-	duringIssue func()
+	direct         bool
+	mu             sync.Mutex
+	hotelKey       string
+	partialOnRetry string
+	hotelCalls     int
+	issued         map[string]string
+	crash          context.CancelFunc
+	duringIssue    func()
 }
 
 func (h *testHolds) IssueService(ctx context.Context, trip model.Trip, booking, service, key, reminder, mode string) (string, error) {
@@ -30,18 +32,46 @@ func (h *testHolds) IssueService(ctx context.Context, trip model.Trip, booking, 
 		return "", model.ErrInvalidState
 	}
 	if h.scenario == "changed-at-issue" {
-		return "", model.ErrQuoteChanged
+		for i := range h.Services {
+			s := &h.Services[i]
+			s.Status = "cancelled"
+			for j := range s.Segments {
+				s.Segments[j].Status = "cancelled"
+			}
+		}
+		if !h.Booking.Unissued(trip) {
+			return "", inventory.ErrUnavailable
+		}
+		h.held = false
+		return "", inventory.ErrUnissuedReleased
 	}
 	if h.issued == nil {
 		h.issued = map[string]string{}
+	}
+	index := -1
+	for i, item := range h.Services {
+		if service == fmt.Sprintf("ticket-slot-%d", i+1) && item.ID != "hotel" || service == "hotel" && item.ID == "hotel" {
+			index = i
+			break
+		}
+	}
+	if index < 0 {
+		return "", model.ErrInvalidState
 	}
 	if h.issued[service] != "" {
 		if mode == "first" || h.issued[service] != key {
 			return "", model.ErrInvalidState
 		}
-		return "confirmed-" + service, nil
+		if h.partialOnRetry == service {
+			return "", &inventory.PartialUse{Number: h.Services[index].Number, Used: 1}
+		}
+		return h.Services[index].Number, nil
 	}
-	if service == "hotel" {
+	if h.direct {
+		if mode != "first" {
+			return "", model.ErrInvalidState
+		}
+	} else if service == "hotel" {
 		if h.hotelKey == "" {
 			h.hotelKey = key
 		}
@@ -57,12 +87,15 @@ func (h *testHolds) IssueService(ctx context.Context, trip model.Trip, booking, 
 			return "", inventory.ErrNotIssued
 		}
 	}
+	if err := h.issueOriginal(index, 1); err != nil {
+		return "", err
+	}
 	h.issued[service] = key
 	if h.crash != nil {
 		h.crash()
 		h.crash = nil
 	}
-	return "confirmed-" + service, nil
+	return h.Services[index].Number, nil
 }
 
 func checkJobCount(t *testing.T, db *sql.DB, id string, want int) {

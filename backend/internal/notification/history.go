@@ -40,6 +40,9 @@ var templates = map[string]template{
 	"support":             {"support", "Передано менеджеру", "Открыть обращение", false},
 	"document":            {"document", "Документы готовы", "Открыть документы", false},
 	"boarding":            {"boarding", "Посадка открыта", "Открыть билет", false},
+	"cancelling":          {"cancellation", "Отмена в обработке", "Проверить заказ", false},
+	"partially_used":      {"cancellation", "Часть билета использована. Остальные участки действуют", "Проверить заказ", false},
+	"used":                {"cancellation", "Услуга уже использована, отмена недоступна", "Проверить заказ", false},
 	"cancelled":           {"cancellation", "Услуга отменена", "Проверить заказ", false},
 	"refunded":            {"refund", "Возврат подтвержден", "Проверить заказ", false},
 	"delay":               {"delay", "Риск опоздания", "Проверить время отправления в заказе", true},
@@ -149,6 +152,23 @@ func recordEvent(ctx context.Context, tx *sql.Tx, e Event, call bool) error {
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO notification_deliveries
  (notification_id,channel,status,due_at) VALUES (?,'sms',?,?)`, key, status, due.UTC())
+	return err
+}
+
+// AdvanceTicketDeadline синхронизирует срок активного уведомления с обращением.
+// В очередь и к менеджеру попадают только SMS с незавершенным ожиданием.
+// При своевременной доставке due_at уже NULL, при поздней сохраняется до передачи.
+func AdvanceTicketDeadline(ctx context.Context, tx *sql.Tx, e Event, immediate bool) error {
+	_, err := tx.ExecContext(ctx, `UPDATE order_notifications n
+ LEFT JOIN notification_deliveries d ON n.id=d.notification_id
+ AND d.channel='sms' AND d.due_at IS NOT NULL AND n.manager_at IS NULL
+ SET n.deadline=LEAST(n.deadline,?),
+ n.manager_at=IF(? AND d.notification_id IS NOT NULL,?,n.manager_at),
+ d.status=IF(? AND d.status='created','failed',d.status),
+ d.due_at=IF(?,NULL,LEAST(d.due_at,?))
+ WHERE n.order_id=? AND n.recipient_id=? AND n.event_id=? AND n.event_type='ticket_problem'
+ AND n.active`,
+		e.Deadline.UTC(), immediate, e.OccurredAt.UTC(), immediate, immediate, e.Deadline.UTC(), e.OrderID, e.RecipientID, e.EventID)
 	return err
 }
 

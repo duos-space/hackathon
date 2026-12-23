@@ -8,12 +8,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/duos-space/hackathon/backend/internal/notification"
-
 	"github.com/duos-space/hackathon/backend/internal/catalog"
 	"github.com/duos-space/hackathon/backend/internal/checkout"
 	"github.com/duos-space/hackathon/backend/internal/config"
 	"github.com/duos-space/hackathon/backend/internal/model"
+	"github.com/duos-space/hackathon/backend/internal/notification"
 	"github.com/duos-space/hackathon/backend/internal/service"
 	"github.com/go-sql-driver/mysql"
 )
@@ -30,7 +29,8 @@ func prepaidDemo(t *testing.T) (Profile, []model.SavedTrip, service.Adventure) {
 	}
 	db := sql.OpenDB(connector)
 	t.Cleanup(func() { db.Close() })
-	tx, err := db.BeginTx(t.Context(), nil)
+	// Уровень изоляции такой же, как при чтении профиля через HTTP.
+	tx, err := db.BeginTx(t.Context(), &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,8 +74,8 @@ func checkPreparedOrder(p Profile, trip model.SavedTrip) error {
 		return err
 	}
 	order, _ := view.(map[string]any)
-	readiness, _ := order["readiness"].(map[string]any)
-	if readiness["canStart"] != true {
+	readiness, _ := order["readiness"].(checkout.Readiness)
+	if !readiness.CanStart {
 		return errors.New("заказ оплачен, но поездку нельзя начать")
 	}
 	return nil
@@ -123,7 +123,8 @@ func TestMySQLPrepaid(t *testing.T) {
 		}
 	}
 	exec("SAVEPOINT boarding")
-	exec("DELETE FROM order_notifications WHERE order_id=? AND event_type='boarding'", want[trips[0].Session.State.RouteID])
+	id := want[trips[0].Session.State.RouteID]
+	exec("DELETE FROM order_notifications WHERE order_id=? AND recipient_id=? AND event_id=?", id, p.owner, id+"-boarding")
 	if err := checkPreparedOrder(p, trips[0]); err == nil {
 		t.Fatal("поездка без посадки прошла проверку стенда")
 	}
@@ -209,6 +210,24 @@ func TestMySQLPrepaid(t *testing.T) {
 			missing(p, trip)
 		}
 		exec("UPDATE account_trips SET order_status='complete' WHERE order_id=?", orderID)
+		// Автономный заказ без внешней брони нельзя отменять.
+		if err := p.CancelServices(newID(), Cancellation{OrderID: orderID, Version: 2, ServiceIDs: []string{"hotel"}}); !errors.Is(err, model.ErrActionUnavailable) {
+			t.Fatalf("отмена без внешней брони: %v", err)
+		}
+		// У нулевой строки статус платежа остается confirmed даже после отмены.
+		for _, status := range []string{"cancelling", "cancelled", "used"} {
+			exec("UPDATE services SET status=? WHERE order_id=? AND service_id='ticket-slot-1'", status, orderID)
+			if _, err := p.Agree(key, in); !errors.Is(err, ErrDemoMissing) {
+				t.Fatalf("повтор вернул заказ с услугой %s: %v", status, err)
+			}
+		}
+		// У частично использованного билета обратный участок все еще действует.
+		exec("UPDATE services SET status='issued' WHERE order_id=? AND service_id='ticket-slot-1'", orderID)
+		exec("UPDATE ticket_segments SET status='used' WHERE order_id=? AND service_id='ticket-slot-1' AND position=1", orderID)
+		if _, err := p.Agree(key, in); !errors.Is(err, ErrDemoMissing) {
+			t.Fatalf("повтор вернул заказ с использованным участком: %v", err)
+		}
+		exec("UPDATE ticket_segments SET status='issued' WHERE order_id=? AND service_id='ticket-slot-1' AND position=1", orderID)
 		exec("UPDATE payments SET status='refund_pending' WHERE order_id=?", orderID)
 		if _, err := p.Agree(key, in); !errors.Is(err, ErrDemoMissing) {
 			t.Fatalf("повтор вернул заказ после начала возврата: %v", err)
@@ -299,7 +318,7 @@ func prepareThree(t *testing.T, p Profile, trips []model.SavedTrip) map[string]s
 		if err = p.appendSnapshot(snapshot); err != nil {
 			t.Fatal(err)
 		}
-		if err = setIssueDecision(p.ctx, p.tx, ticket.OrderID, true); err != nil {
+		if err = setOrderStatus(p.ctx, p.tx, ticket.OrderID, "issuing"); err != nil {
 			t.Fatal(err)
 		}
 		paymentID := newID()
@@ -311,7 +330,7 @@ func prepareThree(t *testing.T, p Profile, trips []model.SavedTrip) map[string]s
 			t.Fatal(err)
 		}
 		// Все задания завершаются до фиксации фикстур. Внешних броней нет.
-		if err = enqueueIssuance(p.ctx, p.tx, snapshot); err != nil {
+		if err = enqueueIssuance(p.ctx, p.tx, snapshot, ticket.ExpiresAt); err != nil {
 			t.Fatal(err)
 		}
 		for _, line := range ticket.Quote.Lines {
@@ -321,7 +340,7 @@ func prepareThree(t *testing.T, p Profile, trips []model.SavedTrip) map[string]s
 			}
 			exec(`INSERT INTO issuance_attempts(job_id,attempt,occurred_at,result)
  VALUES (?,0,UTC_TIMESTAMP(6),'confirmed')`, job.id)
-			if err = job.confirm(p.ctx, p.tx, "DEMO-"+job.id); err != nil {
+			if err = job.confirm(p.ctx, p.tx, issuedService{number: "DEMO-" + job.id}); err != nil {
 				t.Fatal(err)
 			}
 		}

@@ -9,12 +9,14 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/duos-space/hackathon/backend/internal/catalog"
 	"github.com/duos-space/hackathon/backend/internal/checkout"
 	"github.com/duos-space/hackathon/backend/internal/config"
+	"github.com/duos-space/hackathon/backend/internal/gateway"
 	"github.com/duos-space/hackathon/backend/internal/handler"
 	"github.com/duos-space/hackathon/backend/internal/inventory"
 	"github.com/duos-space/hackathon/backend/internal/notification"
@@ -28,6 +30,19 @@ func main() {
 	if err := run(); err != nil {
 		log.Fatal(err)
 	}
+}
+
+// DEMO_TIME задает часы расписания. Резервы, сессии, платежи и очередь
+// всегда используют текущее время.
+func scheduleClock(value string) (func() time.Time, error) {
+	if value == "" {
+		return time.Now, nil
+	}
+	fixed, err := time.Parse(time.RFC3339, value)
+	if err != nil {
+		return nil, errors.New("DEMO_TIME должен содержать время в формате RFC3339")
+	}
+	return func() time.Time { return fixed }, nil
 }
 
 func run() error {
@@ -72,7 +87,15 @@ func run() error {
 		return err
 	}
 	wake := make(chan struct{}, 1)
-	h, billing := billingRoutes(db, routesCatalog, source, limits, supplier, provider, wake)
+	clock, err := scheduleClock(os.Getenv("DEMO_TIME"))
+	if err != nil {
+		return err
+	}
+	var reservations checkout.Supplier
+	if os.Getenv("SUPPLIER_URL") != "" {
+		reservations = supplier
+	}
+	h, billing := billingRoutesAt(db, routesCatalog, source, limits, reservations, provider, wake, clock)
 	dist, err := os.OpenRoot("../frontend/dist")
 	if err == nil {
 		defer dist.Close()
@@ -82,27 +105,35 @@ func run() error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if provider != nil {
-		go billing.Run(ctx, wake)
+	key := os.Getenv("TRIP_GATEWAY_KEY")
+	if key != "" && len(key) < 32 {
+		return errors.New("TRIP_GATEWAY_KEY должен содержать не менее 32 байт")
 	}
-	if os.Getenv("SUPPLIER_URL") != "" {
-		cleanup := repository.Checkout{Accounts: repository.Accounts{DB: db}, Supplier: supplier}
-		go cleanup.RunCleanup(ctx)
-		go (repository.Issuance{Accounts: cleanup.Accounts, Supplier: supplier}).Run(ctx)
-	}
+	h = withTripEvents(ctx, h, db, routesCatalog, key)
 	listener, err := net.Listen("tcp", ":"+cfg.Port)
 	if err != nil {
 		return err
 	}
 	log.Printf("HTTP-сервер слушает порт %s", cfg.Port)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		notification.Worker{DB: db, Provider: telephony}.Run(ctx)
-	}()
+	var workers sync.WaitGroup
+	workers.Go(func() { notification.Worker{DB: db, Provider: telephony}.Run(ctx) })
+	if provider != nil {
+		workers.Go(func() { billing.Run(ctx, wake) })
+	}
+	if os.Getenv("SUPPLIER_URL") != "" {
+		game := service.Adventure{Catalog: routesCatalog, Inventory: source}
+		accounts := repository.Accounts{DB: db, Games: repository.Sessions{ValidState: game.ValidState, BoardingTime: clock}}
+		watcher := repository.Checkout{Accounts: accounts, Supplier: supplier}
+		workers.Go(func() { watcher.RunCleanup(ctx) })
+		if routesCatalog != nil {
+			workers.Go(func() { watcher.RunBoarding(ctx) })
+		}
+		workers.Go(func() { (repository.Cancellations{DB: db, Supplier: supplier}).Run(ctx) })
+		workers.Go(func() { (repository.Issuance{Accounts: accounts, Supplier: supplier}).Run(ctx) })
+	}
 	err = serve(ctx, listener, h)
 	stop()
-	<-done
+	workers.Wait()
 	return err
 }
 
@@ -132,15 +163,11 @@ func routes(db *sql.DB, versions *catalog.Catalog) http.Handler {
 }
 
 func routesWithInventory(db *sql.DB, versions *catalog.Catalog, source inventory.Source) http.Handler {
-	return routesWithLimits(db, versions, source, config.DefaultLimits(), nil)
-}
-
-func routesWithLimits(db *sql.DB, versions *catalog.Catalog, source inventory.Source, limits config.SessionLimits, supplier checkout.Supplier) http.Handler {
-	h, _ := billingRoutes(db, versions, source, limits, supplier, nil, nil)
+	h, _ := billingRoutesAt(db, versions, source, config.DefaultLimits(), nil, nil, nil, time.Now)
 	return h
 }
 
-func billingRoutes(db *sql.DB, versions *catalog.Catalog, source inventory.Source, limits config.SessionLimits, supplier checkout.Supplier, provider payments.Provider, wake chan<- struct{}) (http.Handler, repository.Billing) {
+func billingRoutesAt(db *sql.DB, versions *catalog.Catalog, source inventory.Source, limits config.SessionLimits, supplier checkout.Supplier, provider payments.Provider, wake chan<- struct{}, clock func() time.Time) (http.Handler, repository.Billing) {
 	if versions == nil {
 		versions = &catalog.Catalog{}
 	}
@@ -154,12 +181,30 @@ func billingRoutes(db *sql.DB, versions *catalog.Catalog, source inventory.Sourc
 	}
 	mux.Handle("GET /health", handler.Health(checkSchema, versions.Ready))
 	game := service.Adventure{Catalog: versions, Inventory: source}
-	sessions := repository.Sessions{DB: db, CatalogVersion: versions.CurrentVersion(), SearchVersion: versions.SearchVersion, ValidState: game.ValidState}
+	sessions := repository.Sessions{Supplier: supplier, BoardingTime: clock, DB: db, SearchVersion: versions.SearchVersion, CatalogVersion: versions.CurrentVersion(), ValidState: game.ValidState}
 	accounts := handler.Accounts{Provider: provider, Wake: wake, Supplier: supplier, Game: game, Store: repository.Accounts{DB: db, Limits: limits, Games: sessions}, Events: &handler.AccessEvents{}}
 	accounts.Register(mux)
 	adventure := handler.Adventure{Store: sessions, Game: game}
 	mux.Handle("/api/v1/", adventure.Handler())
 	return mux, repository.Billing{Checkout: repository.Checkout{Accounts: accounts.Store, Game: game, Supplier: supplier}, Provider: provider}
+}
+
+func withTripEvents(ctx context.Context, app http.Handler, db *sql.DB, versions *catalog.Catalog, key string) http.Handler {
+	if versions == nil {
+		versions = &catalog.Catalog{}
+	}
+	mux := http.NewServeMux()
+	mux.Handle("/", app)
+	positions := handler.Positions{Store: repository.Positions{DB: db}, Game: service.Adventure{Catalog: versions}}
+	mux.HandleFunc("GET /api/v1/trips/{tripId}/position", positions.Snapshot)
+	if key == "" {
+		mux.HandleFunc("GET /api/v1/trip-events", positions.Socket)
+	} else {
+		stream := handler.TripGateway{Positions: positions, Connections: repository.Connections{DB: db}, Client: gateway.New(), Secret: key}
+		mux.Handle("POST /api/internal/trip-events", stream)
+		go stream.Run(ctx)
+	}
+	return mux
 }
 
 func serve(ctx context.Context, listener net.Listener, h http.Handler) error {

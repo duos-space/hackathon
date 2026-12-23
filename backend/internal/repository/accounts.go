@@ -88,8 +88,8 @@ func (a Accounts) Authenticate(ctx context.Context, tx *sql.Tx, token [32]byte) 
 	if err != nil {
 		return s, err
 	}
-	err = tx.QueryRowContext(ctx, `SELECT offline_binding,expires_at,idle_expires_at,COALESCE(trip_id,'') FROM account_sessions
- WHERE token_hash=? AND account_id=? FOR UPDATE`, token[:], id).Scan(&s.OfflineBinding, &s.ExpiresAt, &s.IdleExpiresAt, &s.TripID)
+	err = tx.QueryRowContext(ctx, `SELECT offline_binding,expires_at,idle_expires_at FROM account_sessions
+ WHERE token_hash=? AND account_id=? FOR UPDATE`, token[:], id).Scan(&s.OfflineBinding, &s.ExpiresAt, &s.IdleExpiresAt)
 	if errors.Is(err, sql.ErrNoRows) || err == nil && !s.Active(time.Now()) {
 		return model.AccountSession{}, model.ErrLoginRequired
 	}
@@ -98,6 +98,16 @@ func (a Accounts) Authenticate(ctx context.Context, tx *sql.Tx, token [32]byte) 
 
 func (a Accounts) Session(ctx context.Context, token [32]byte) (model.AccountSession, error) {
 	return a.WithSession(ctx, token, nil)
+}
+
+// SessionForGame возвращает только поездку, привязанную к обеим cookie.
+// После переноса игры в другой браузер старый вход теряет эту привязку.
+func (a Accounts) SessionForGame(ctx context.Context, token, guest [32]byte) (model.AccountSession, error) {
+	return a.WithSession(ctx, token, func(tx *sql.Tx, s *model.AccountSession) error {
+		return tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT t.id FROM account_sessions a
+ JOIN account_trips t ON t.id=a.trip_id AND t.account_id=a.account_id
+ WHERE a.token_hash=? AND t.account_id=? AND t.session_hash=?),'')`, token[:], s.AccountID, guest[:]).Scan(&s.TripID)
+	})
 }
 
 type SessionAction func(*sql.Tx, *model.AccountSession) error

@@ -66,6 +66,7 @@ func checkSearchUpgrade(t *testing.T) {
 	}
 	chosen := offers.Selection.Envelopes[0]
 	offers.Selection.Envelopes = []model.Envelope{chosen}
+	*offers.Selection.OfferCount = len(offers.Selection.Envelopes)
 	offers.Selection.Search.DateFrom, offers.Selection.Search.DateTo = "2026-12-24", "2026-12-26"
 	for i := range chosen.Trip.Segments {
 		leg := &chosen.Trip.Segments[i]

@@ -64,6 +64,7 @@ jobs:
         run: |
           python3 tests/test_demo_catalog.py
           python3 tests/test_postcard_files.py
+          python3 tests/test_mysql_results.py
 
       - uses: actions/setup-node@v4
         with:
@@ -95,7 +96,7 @@ jobs:
             cd backend
             TEST_MYSQL_SCHEMA="$1" go test -count=1 -v -run '^TestMySQLHealth$' ./cmd/server
             if [ "${2:-}" = sessions ]; then
-              TEST_MYSQL_SCHEMA=ready go test -p 1 -race -count=1 -v -run '^TestMySQL(Sessions|Offers|Order|Accounts|Managers|Profile|Checkout|Prepaid|Payments)$' ./cmd/server ./internal/repository
+              TEST_MYSQL_SCHEMA=ready go test -p 1 -race -count=1 -v -run '^TestMySQL(Sessions|Offers|Answer|Order|Accounts|Managers|Profile|TripEvents|Checkout|Prepaid|Payments|Cancellation)$' ./cmd/server ./internal/repository
               TEST_MYSQL_SCHEMA=ready go test -race -count=1 -v ./internal/notification
             fi
           )
@@ -109,6 +110,13 @@ jobs:
           query() {
             docker compose exec -T db sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" mysql --protocol=TCP -h 127.0.0.1 -u "$MYSQL_USER" "$MYSQL_DATABASE" -BN'
           }
+          # На одноразовой БД проверяем обе части схемы по отдельности.
+          query <<< 'RENAME TABLE checkout_holds TO paused_holds'
+          health missing-order-table
+          query <<< 'RENAME TABLE paused_holds TO checkout_holds, notification_deliveries TO paused_deliveries'
+          health missing-order-table
+          query <<< 'RENAME TABLE paused_deliveries TO notification_deliveries'
+          health ready
           # Режим меняет администратор внутри тестового контейнера.
           # Сервер и тест готовности используют только права приложения.
           admin() {
@@ -165,6 +173,22 @@ jobs:
           ALTER TABLE adventures ADD CONSTRAINT chk_adventures_state CHECK (JSON_TYPE(state) = 'OBJECT');
           SQL
           health ready
+
+      - name: Check concurrent commands and recovery on MySQL 8.4
+        shell: bash
+        run: |
+          set -o pipefail
+          trap 'docker compose down -v' EXIT
+          docker compose up -d --wait --wait-timeout 180 db
+          docker compose run --rm migrate
+          (
+            . ./.env
+            unset MYSQL_ROOT_PASSWORD
+            export PORT DB_HOST DB_PORT DB_NAME DB_USER DB_PASSWORD DB_TLS
+            cd backend
+            TEST_MYSQL_SCHEMA=ready go test -race -count=2 -json -run '^TestMySQL(Sessions|Offers|Answer|AnswerFinish|Availability)$' ./cmd/server
+          ) | python3 scripts/check-mysql-tests.py
+          docker compose exec -T db sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" mysql --protocol=TCP -h 127.0.0.1 -u "$MYSQL_USER" "$MYSQL_DATABASE" -BN -e "SELECT COUNT(*) FROM adventures"' | grep -qx 0
 
       - name: Check Go
         if: hashFiles('backend/go.mod') != ''

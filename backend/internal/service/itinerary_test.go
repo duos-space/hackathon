@@ -210,6 +210,7 @@ func TestLegacySelection(t *testing.T) {
 	if a.ValidState(s.CatalogVersion, state) {
 		t.Fatal("потерянный расчет принят за старую выдачу")
 	}
+	state.Selection.OfferCount = nil
 	state.Selection.WithQuotes = false
 	s.State = state
 	view, err := a.View(s)
@@ -219,6 +220,28 @@ func TestLegacySelection(t *testing.T) {
 	next, err := a.Reveal(s, view.Offers[0].ID)
 	if err != nil || next.Selection != nil || !a.ValidState(s.CatalogVersion, next) {
 		t.Fatal("старый выбор подменен новым расчетом")
+	}
+	state.Selection.Envelopes = state.Selection.Envelopes[:1]
+	if a.ValidState(s.CatalogVersion, state) {
+		t.Fatal("принята неполная выдача без расчетов")
+	}
+}
+
+func TestLegacyQuoteWithoutCount(t *testing.T) {
+	a, s, query := setupSearch(t)
+	a.Inventory = func(context.Context, string) ([]inventory.Option, error) { return nil, nil }
+	state, err := a.Search(t.Context(), s, query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.Selection.OfferCount = nil
+	raw, err := json.Marshal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, err := model.DecodeState(raw)
+	if err != nil || !a.ValidState(s.CatalogVersion, restored) {
+		t.Fatal("старая пустая выдача с расчетами должна восстановиться")
 	}
 }
 

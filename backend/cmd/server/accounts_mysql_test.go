@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/duos-space/hackathon/backend/internal/model"
+	"github.com/duos-space/hackathon/backend/internal/service"
 )
 
 func TestMySQLAccounts(t *testing.T) {
@@ -150,7 +151,9 @@ func TestMySQLAccounts(t *testing.T) {
 		t.Fatal("вход без выбора не должен привязывать игру")
 	}
 	blank := request("GET", "/adventure", "", "", game, cookie(plain))
-	defer removeGame(cookie(blank))
+	check(blank, 200)
+	freshGame := replacementCookie(t, blank)
+	defer removeGame(freshGame)
 	if blank.Header().Get("X-Adventure-Session-Created") != "true" || !strings.Contains(blank.Body.String(), `"stage":"form"`) {
 		t.Fatal("ожидалась новая форма для восстановления через список поездок")
 	}
@@ -170,7 +173,12 @@ func TestMySQLAccounts(t *testing.T) {
 	// Новый сервер и сохраненная браузером cookie, без локального состояния.
 	h = routes(db, versions)
 	restored := read(request("GET", "/session", "", "", active))
-	if restored.TripID != session.TripID || !restored.IdleExpiresAt.Equal(session.IdleExpiresAt) || restored.OfflineBinding != session.OfflineBinding {
+	if restored.TripID != "" || read(request("GET", "/session", "", "", game, active)).TripID != s.TripID ||
+		read(request("GET", "/session", "", "", game, cookie(plain))).TripID != "" ||
+		read(request("GET", "/session", "", "", freshGame, active)).TripID != "" {
+		t.Fatal("поездка должна быть доступна только с парой cookie текущего входа")
+	}
+	if !restored.IdleExpiresAt.Equal(session.IdleExpiresAt) || restored.OfflineBinding != session.OfflineBinding {
 		t.Fatal("фоновое чтение изменило вход")
 	}
 	check(request("POST", "/session/activity", "{}", "", active), 422)
@@ -182,7 +190,8 @@ func TestMySQLAccounts(t *testing.T) {
 	for _, auth := range []*http.Cookie{other, old} {
 		check(request("POST", "/adventure/restart", `{"revision":2}`, gen, game, auth), 401)
 		blank := request("GET", "/adventure", "", "", game, auth)
-		fresh := cookie(blank)
+		check(blank, 200)
+		fresh := replacementCookie(t, blank)
 		defer removeGame(fresh)
 		if blank.Header().Get("X-Adventure-Session-Created") != "true" || !strings.Contains(blank.Body.String(), `"stage":"form"`) {
 			t.Fatal("чужая поездка раскрыта")
@@ -244,7 +253,8 @@ func TestMySQLAccounts(t *testing.T) {
 			t.Fatalf("старая команда вернула %d вместо 401 session_required", stale.Code)
 		}
 		blank := request("GET", "/adventure", "", "", guest, fresh)
-		next := cookie(blank)
+		check(blank, 200)
+		next := replacementCookie(t, blank)
 		defer removeGame(next)
 		var view struct {
 			Stage    string
@@ -350,4 +360,80 @@ func TestMySQLAccounts(t *testing.T) {
 	offline.Store(true)
 	check(request("GET", "/session", "", "", other), 503)
 	offline.Store(false)
+}
+
+// После нового раскрытия клиент выбирает оплаченный заказ и возвращается
+// в исходную поездку. При перезагрузке у него остаются только cookie.
+func checkPrepaidResume(t *testing.T, request func(string, string, string, string, int, any), holds *testHolds, tripID, orderID string) {
+	t.Helper()
+	var game, form, offers, revealed service.View
+	request("GET", "/adventure", "", "", 200, &game)
+	request("POST", "/adventure/restart", fmt.Sprintf(`{"revision":%d}`, game.Revision), "", 200, &form)
+	var owner model.AccountSession
+	request("GET", "/session", "", "", 200, &owner)
+	if owner.AccountID == "" || owner.TripID != "" {
+		t.Fatal("сброс не отвязал поездку от входа")
+	}
+	raw, err := os.ReadFile("../docs/api/fixtures/search.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var search map[string]any
+	if err = json.Unmarshal(raw, &search); err != nil {
+		t.Fatal(err)
+	}
+	search["revision"] = form.Revision
+	raw, err = json.Marshal(search)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// В каталоге снова есть места для нового подбора. Бронь исходного заказа сохраняется.
+	holds.held = false
+	request("PUT", "/adventure/search", string(raw), "", 200, &offers)
+	holds.held = true
+	if len(offers.Offers) == 0 {
+		t.Fatal("нет предложений для повторного раскрытия")
+	}
+	request("POST", "/adventure/reveal", fmt.Sprintf(`{"revision":%d,"offerId":%q}`, offers.Revision, offers.Offers[0].ID), "", 200, &revealed)
+	selection := fmt.Sprintf(`{"revision":%d,"expectedAccountId":%q}`, revealed.Revision, owner.AccountID)
+	var fresh, resumed service.TripView
+	request("POST", "/trips", selection, "fresh", 200, &fresh)
+	if fresh.ID == "" || fresh.ID == tripID || fresh.OrderID != "" {
+		t.Fatal("повторное раскрытие не создало отдельную поездку")
+	}
+	var paid struct {
+		OrderID, TripID string
+		paidOrder
+	}
+	request("POST", "/trips/"+fresh.ID+"/orders", fmt.Sprintf(`{"revision":%d,"routeVersion":%q,"mode":"prepaid"}`, revealed.Revision, fresh.Version), "prepaid", 200, &paid)
+	if paid.OrderID != orderID || paid.TripID != tripID || paid.Payment.Status != "confirmed" {
+		t.Fatal("не найден исходный оплаченный заказ")
+	}
+	request("POST", "/trips/"+paid.TripID+"/resume", selection, "resume-paid", 200, &resumed)
+	if resumed.ID != tripID || resumed.OrderID != orderID || resumed.Adventure.Revision <= revealed.Revision {
+		t.Fatal("не восстановлена исходная поездка")
+	}
+	for range 2 {
+		var current service.View
+		request("GET", "/adventure", "", "", 200, &current)
+		request("GET", fmt.Sprintf("/adventure/itinerary?revision=%d", current.Revision), "", "", 200, nil)
+		var session model.AccountSession
+		request("GET", "/session", "", "", 200, &session)
+		if session.AccountID != owner.AccountID || session.TripID != tripID {
+			t.Fatal("после resume сессия потеряла исходную поездку")
+		}
+		var trip service.TripView
+		request("GET", "/trips/"+session.TripID, "", "", 200, &trip)
+		if trip.ID != session.TripID || trip.OrderID != orderID || trip.Adventure.Revision != current.Revision {
+			t.Fatal("утрачена привязка заказа к поездке")
+		}
+		var restored struct {
+			OrderID, TripID string
+			paidOrder
+		}
+		request("GET", "/orders/"+trip.OrderID, "", "", 200, &restored)
+		if restored.OrderID != orderID || restored.TripID != tripID || restored.Payment.ID != paid.Payment.ID || restored.Payment.Status != "confirmed" {
+			t.Fatal("заказ не восстановлен после перезагрузки")
+		}
+	}
 }

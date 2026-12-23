@@ -12,19 +12,16 @@ import (
 
 type issuedLine struct {
 	id, status, phase, caseID, number string
-	retries                           int
-	scheduled, created                time.Time
+	retries, used                     int
+	scheduled                         time.Time
 	waiting, confirmed                sql.NullTime
 }
 
-func (p Profile) issuanceView(o order, history []checkout.Event) (map[string]any, error) {
-	view := o.View(o.ID, o.OrderStatus, history)
-	if o.OrderStatus != "issuing" && o.OrderStatus != "partial" && o.OrderStatus != "complete" {
-		return view, nil
-	}
+func (p Profile) issuedLines(o order) ([]issuedLine, error) {
 	rows, err := p.tx.QueryContext(p.ctx, `SELECT j.service_id,s.status,j.phase,COALESCE(j.case_id,''),COALESCE(t.ticket_number,h.booking_number,''),
- COALESCE((SELECT MAX(attempt) FROM issuance_attempts WHERE job_id=j.id),0), j.run_at,j.created_at,
- a.occurred_at,j.confirmed_at
+ COALESCE((SELECT MAX(attempt) FROM issuance_attempts WHERE job_id=j.id),0), j.run_at,
+ a.occurred_at,j.confirmed_at,
+ (SELECT COUNT(*) FROM ticket_segments ts WHERE ts.order_id=j.order_id AND ts.service_id=j.service_id AND ts.status='used')
  FROM issuance_jobs j JOIN services s USING(order_id,service_id)
  LEFT JOIN tickets t USING(order_id,service_id)
  LEFT JOIN hotel_stays h USING(order_id,service_id)
@@ -34,42 +31,57 @@ func (p Profile) issuanceView(o order, history []checkout.Event) (map[string]any
 		return nil, err
 	}
 	defer rows.Close()
-	byID := map[string]issuedLine{}
-
-	var first, last time.Time
+	var lines []issuedLine
 	for rows.Next() {
 		var l issuedLine
-		if err = rows.Scan(&l.id, &l.status, &l.phase, &l.caseID, &l.number, &l.retries, &l.scheduled, &l.created, &l.waiting, &l.confirmed); err != nil {
+		if err = rows.Scan(&l.id, &l.status, &l.phase, &l.caseID, &l.number, &l.retries, &l.scheduled, &l.waiting, &l.confirmed, &l.used); err != nil {
 			return nil, err
 		}
-		if len(byID) == 0 {
-			history = append(history, checkout.Event{Status: "issuing", Time: l.created})
+		lines = append(lines, l)
+	}
+	return lines, rows.Err()
+}
+
+func (p Profile) issuanceView(o order, history []checkout.Event) (map[string]any, error) {
+	state, err := p.serviceState(o)
+	if err != nil {
+		return nil, err
+	}
+	view := o.View(o.ID, o.OrderStatus, history, state)
+	if quote := view["quote"].(checkout.Quote); quote.ValidUntil != nil {
+		now := time.Now()
+		deadline := issueDeadline(o.Trip, now, p.games.now())
+		if !now.Before(deadline) {
+			quote.ValidUntil = nil
+		} else if deadline.Before(*quote.ValidUntil) {
+			quote.ValidUntil = &deadline
 		}
+		view["quote"] = quote
+	}
+	if o.OrderStatus != "issuing" && o.OrderStatus != "partial" && o.OrderStatus != "complete" && o.OrderStatus != "cancelling" && o.OrderStatus != "cancelled" {
+		return view, nil
+	}
+	lines, err := p.issuedLines(o)
+	if err != nil {
+		return nil, err
+	}
+	byID := map[string]issuedLine{}
+
+	for _, l := range lines {
 		byID[l.id] = l
 		if l.waiting.Valid {
 			history = append(history, checkout.Event{Status: "waiting", ServiceID: l.id, Time: l.waiting.Time})
 		}
 		if l.confirmed.Valid {
-			history = append(history, checkout.Event{Status: l.status, ServiceID: l.id, Time: l.confirmed.Time})
-			if first.IsZero() || l.confirmed.Time.Before(first) {
-				first = l.confirmed.Time
+			issued := "issued"
+			if l.id == "hotel" {
+				issued = "booked"
 			}
-			if l.confirmed.Time.After(last) {
-				last = l.confirmed.Time
-			}
+			history = append(history, checkout.Event{Status: issued, ServiceID: l.id, Time: l.confirmed.Time})
 		}
-	}
-	if err = rows.Err(); err != nil {
-		return nil, err
 	}
 	if len(byID) == 0 {
 		return view, nil
-	}
-	if !first.IsZero() {
-		history = append(history, checkout.Event{Status: "partial", Time: first})
-	}
-	if o.OrderStatus == "complete" {
-		history = append(history, checkout.Event{Status: "complete", Time: last})
 	}
 	view["acceptedVersion"] = o.Trip.Quote.Version
 	for _, item := range view["services"].([]map[string]any) {
@@ -78,6 +90,12 @@ func (p Profile) issuanceView(o order, history []checkout.Event) (map[string]any
 			return nil, model.ErrInvalidState
 		}
 		l.apply(item, o.Trip.ExpiresAt)
+	}
+	// Повтор согласования может вернуть локальную карточку
+	// без сетевой проверки. Отмененный игровой билет уже блокирует старт.
+	switch byID["ticket-"+o.Trip.Slots[0].ID].status {
+	case "cancelled", "cancelling", "used":
+		view["readiness"] = checkout.Readiness{Boarding: "closed", Reasons: []string{"game_ticket_invalid"}}
 	}
 	slices.SortStableFunc(history, func(a, b checkout.Event) int { return a.Time.Compare(b.Time) })
 	view["history"] = history
@@ -105,19 +123,34 @@ func (l issuedLine) apply(item map[string]any, expires time.Time) {
 			item["nextRetryAt"] = l.scheduled
 		}
 	}
-	if l.confirmed.Valid {
-		item["verification"], item["checkedAt"] = "valid", l.confirmed.Time
+	switch l.status {
+	case "cancelled":
+		item["verification"] = "invalid"
+		item["reservation"] = map[string]any{"status": "released"}
+		segment = "cancelled"
+	case "cancelling":
+		item["reservation"] = map[string]any{"status": "releasing"}
+	case "used":
 		item["reservation"] = map[string]any{"status": "consumed"}
-		if l.id == "hotel" {
-			details["bookingNumber"] = l.number
-		} else {
-			details["ticketNumber"] = l.number
+		segment = "used"
+	default:
+		if l.confirmed.Valid {
+			item["verification"], item["checkedAt"] = "valid", l.confirmed.Time
+			item["reservation"] = map[string]any{"status": "consumed"}
+			if l.id == "hotel" {
+				details["bookingNumber"] = l.number
+			} else {
+				details["ticketNumber"] = l.number
+			}
+			segment = "issued"
 		}
-		segment = "issued"
 	}
 	if legs, ok := details["segments"].([]map[string]any); ok {
-		for _, leg := range legs {
+		for i, leg := range legs {
 			leg["status"] = segment
+			if segment == "issued" && i < l.used {
+				leg["status"] = "used"
+			}
 		}
 	}
 }

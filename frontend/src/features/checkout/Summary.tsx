@@ -42,10 +42,11 @@ export function Summary({ order, route, onPay, onStart, onDiscard }: Props) {
   return (
     <section className="order-panel" aria-live="polite">
       <p>Заказ № {order.orderId}</p>
-      <h2>{statuses[order.status]}</h2>
-      {editable && needsRefresh && <p className="order-note">
-        Оплата отклонена. Выберите пассажиров и обновите все брони, чтобы получить новый расчет.
-      </p>}
+      <h2>{order.status === 'paying' && payment?.status === 'confirmed'
+        ? 'Проверяем брони перед выпиской' : statuses[order.status]}</h2>
+      {editable && needsRefresh && (
+        <p className="order-note"><strong>{payments.failed}</strong>. Для повторной оплаты обновите все брони и подтвердите новый расчет.</p>
+      )}
       {editable && !needsRefresh && order.status === 'reserved' && <>
         {quote.changes.map((change, i) => <p className="order-note" key={i}>{change}</p>)}
         {route.totalKopecks !== quote.totalKopecks && <p>При выборе {price(route.totalKopecks)}</p>}

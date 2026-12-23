@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
-	"strings"
+	"time"
 
 	"github.com/duos-space/hackathon/backend/internal/checkout"
 	"github.com/duos-space/hackathon/backend/internal/notification"
@@ -19,7 +19,7 @@ type refundView struct {
 	Status     string   `json:"status"`
 }
 
-func (p Profile) paymentView(o order, history []checkout.Event) (any, error) {
+func (p Profile) paymentView(o order, history []checkout.Event) (map[string]any, error) {
 	var payment Payment
 	err := scanPayment(p.tx.QueryRowContext(p.ctx, paymentFields+` WHERE order_id=?
  ORDER BY active_order IS NOT NULL DESC,created_at DESC LIMIT 1 FOR SHARE`, o.OrderID), &payment)
@@ -45,23 +45,17 @@ func (p Profile) paymentView(o order, history []checkout.Event) (any, error) {
 		}
 		o.Snapshot = original
 	}
+	payment.hideExpiredURL(o.Trip, p.games)
 	view, err := p.issuanceView(o, history)
 	if err != nil {
 		return nil, err
 	}
 	history = view["history"].([]checkout.Event)
-	if o.OrderStatus == "cancelled" {
-		var releasing bool
-		if err = p.tx.QueryRowContext(p.ctx, "SELECT EXISTS(SELECT 1 FROM checkout_holds WHERE order_id=? AND state='releasing')", o.OrderID).Scan(&releasing); err != nil {
-			return nil, err
-		}
-		if releasing {
-			for _, s := range view["services"].([]map[string]any) {
-				s["reservation"] = map[string]any{"status": "releasing"}
-			}
-		}
+	// Старый отказ остается в истории. Обновленная бронь ожидает
+	// согласования уже другой версии, у которой еще нет платежа.
+	if payment.Status != "failed" || payment.Version == o.Trip.Quote.Version {
+		view["payment"] = payment
 	}
-	view["payment"] = payment
 	if payment.Status != "failed" {
 		view["acceptedVersion"] = payment.Version
 	}
@@ -92,31 +86,54 @@ func (p Profile) paymentView(o order, history []checkout.Event) (any, error) {
 		return nil, err
 	}
 	view["refunds"], view["paidKopecks"], view["refundedKopecks"], view["balanceKopecks"] = refunds, paid, refunded, paid-refunded
-	notes, loaded := view["notifications"].([]notification.Notification)
-	if !loaded {
-		notes, err = notification.History(p.ctx, p.tx, o.OrderID, p.owner)
-	}
+	events, err := p.tx.QueryContext(p.ctx, `SELECT kind,e.status,occurred_at,COALESCE(j.service_id,'') FROM payment_events e
+ JOIN payments p USING(payment_id)
+ LEFT JOIN issuance_jobs j ON e.kind='cancellation' AND j.id=e.operation_id AND j.order_id=p.order_id
+ WHERE p.order_id=? ORDER BY occurred_at,event_id`, o.OrderID)
 	if err != nil {
 		return nil, err
 	}
-	for _, note := range notes {
-		// В автономной репетиции посадку открывает сохраненное событие.
-		if note.Kind == "boarding" && o.Session.State.Stage == "revealed" && o.OrderStatus == "complete" &&
-			payment.Status == "confirmed" && payment.Version == o.Trip.Quote.Version && payment.Amount == o.Trip.Quote.TotalKopecks && view["gameSegmentId"] != "" {
-			view["readiness"] = map[string]any{"canStart": true, "boarding": "event", "reasons": []string{}}
+	defer events.Close()
+
+	for events.Next() {
+		var kind, status, service string
+		var at time.Time
+		if err = events.Scan(&kind, &status, &at, &service); err != nil {
+			return nil, err
 		}
-		// После отмены активный состав выписки больше не загружается.
-		if o.OrderStatus == "cancelled" && note.Kind == "waiting" && note.ServiceID != "" {
-			history = append(history, checkout.Event{Status: "waiting", ServiceID: note.ServiceID, Time: note.OccurredAt})
-			continue
+		if service == "" {
+			status = kind + "_" + status
 		}
-		// Уведомления выписки не заменяют последнюю запись статуса заказа.
-		if strings.HasPrefix(note.EventID, o.OrderID+"-") {
-			continue
-		}
-		history = append(history, checkout.Event{Status: note.Status, Time: note.OccurredAt})
+		history = append(history, checkout.Event{Status: status, Time: at, ServiceID: service})
 	}
-	slices.SortStableFunc(history, func(a, b checkout.Event) int { return a.Time.Compare(b.Time) })
+	if err = events.Err(); err != nil {
+		return nil, err
+	}
+	notes, ok := view["notifications"].([]notification.Notification)
+	if !ok {
+		notes, err = notification.History(p.ctx, p.tx, o.OrderID, p.owner)
+		if err != nil {
+			return nil, err
+		}
+	}
+	slices.SortStableFunc(history, func(a, b checkout.Event) int {
+		if n := a.Time.Compare(b.Time); n != 0 {
+			return n
+		}
+		// При совпадении меток итог заказа идет после завершения услуги.
+		if a.Status == "complete" && b.Status != "complete" {
+			return 1
+		}
+		if b.Status == "complete" && a.Status != "complete" {
+			return -1
+		}
+		return 0
+	})
+	if ready, err := p.fixtureReady(o); err != nil {
+		return nil, err
+	} else if ready && view["gameSegmentId"] != "" {
+		view["readiness"] = checkout.Readiness{CanStart: true, Boarding: "event", Reasons: []string{}}
+	}
 	view["notifications"], view["history"] = notes, history
 	return view, nil
 }

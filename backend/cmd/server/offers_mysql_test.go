@@ -49,7 +49,7 @@ func TestBundledOffers(t *testing.T) {
 			s.State = offers
 			view, err := game.View(s)
 			if err != nil || len(view.Offers) != 3 || view.Offers[0].PriceRub.String() != fmt.Sprint(tc.price) {
-				t.Fatalf("неверный порядок или цена конвертов: %v, %v", view.Offers, err)
+				t.Fatal("неверный порядок или цена конвертов")
 			}
 			revealed, err := game.Reveal(s, view.Offers[0].ID)
 			if err != nil {
@@ -59,7 +59,7 @@ func TestBundledOffers(t *testing.T) {
 			view, err = game.View(s)
 			if err != nil || view.Route == nil || view.Route.Destination != tc.city ||
 				len(view.Route.Points) != 5 || view.Route.Points[0].PointID != tc.firstPoint {
-				t.Fatalf("ожидался маршрут в %s из пяти точек, получено %v, %v", tc.city, view.Route, err)
+				t.Fatalf("ожидался маршрут в %s из пяти точек", tc.city)
 			}
 		})
 	}
@@ -70,12 +70,12 @@ func TestMySQLOffers(t *testing.T) {
 		t.Skip("нужна изолированная MySQL с таблицей adventures")
 	}
 	t.Run("SearchUpgrade", checkSearchUpgrade)
-	for _, stage := range []string{"revealed", "finished"} {
-		t.Run(stage, func(t *testing.T) { checkTripRestart(t, stage) })
+	for _, stage := range []string{"revealed", "finished", "damaged"} {
+		t.Run(stage, func(t *testing.T) { checkOffers(t, stage) })
 	}
 }
 
-func checkTripRestart(t *testing.T, stage string) {
+func checkOffers(t *testing.T, stage string) {
 	db, _ := testDatabase(t)
 	h := routes(db, testVersions(t, "demo-v1"))
 	const url = "https://demo.test/api/v1/adventure"
@@ -139,7 +139,29 @@ func checkTripRestart(t *testing.T, stage string) {
 	var offers service.View
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &offers) != nil || offers.Revision != 1 || len(offers.Offers) != 3 ||
 		offers.Dictionaries == nil || offers.Dictionaries.CatalogVersion != "demo-v1" {
-		t.Fatalf("поиск: %s", w.Body.String())
+		t.Fatalf("неверный результат поиска, HTTP %d", w.Code)
+	}
+	key := sha256.Sum256([]byte(a.cookie.Value))
+	if stage == "damaged" {
+		ctx := t.Context()
+		_, err := db.ExecContext(ctx, `UPDATE adventures SET state = JSON_SET(state, '$.selection.envelopes', JSON_ARRAY())
+			WHERE session_hash = ?`, key[:])
+		if err != nil {
+			t.Fatal("не удалось удалить конверты")
+		}
+		var before string
+		if err := db.QueryRowContext(ctx, "SELECT state FROM adventures WHERE session_hash = ?", key[:]).Scan(&before); err != nil {
+			t.Fatal("не удалось прочитать поврежденную выдачу")
+		}
+		get := request("GET", "", "")
+		reset := request("POST", "/restart", `{"revision":1}`)
+		var unchanged bool
+		err = db.QueryRowContext(ctx, `SELECT revision = 1 AND catalog_version = 'demo-v1' AND schema_version = 1
+			AND state = CAST(? AS JSON) FROM adventures WHERE session_hash = ?`, before, key[:]).Scan(&unchanged)
+		if get.Code != 503 || reset.Code != 503 || err != nil || !unchanged {
+			t.Fatalf("поврежденная выдача: GET %d, перезапуск %d, строка сохранена %t", get.Code, reset.Code, unchanged)
+		}
+		return
 	}
 	t.Run("ReplacedSession", func(t *testing.T) {
 		// Обе вкладки видят ревизию 1, но браузер уже отправляет cookie второй.
@@ -190,34 +212,21 @@ func checkTripRestart(t *testing.T, stage string) {
 		t.Fatal("принят конверт из замененной выдачи")
 	}
 
-	start := make(chan struct{})
-	responses := make(chan *httptest.ResponseRecorder, 2)
-	for _, o := range offers.Offers[:2] {
-		go func() {
-			<-start
-			responses <- reveal(o.ID)
-		}()
-	}
-	close(start)
-	winner, loser := <-responses, <-responses
-	if winner.Code == 409 {
-		winner, loser = loser, winner
-	}
-	if winner.Code != 200 || loser.Code != 409 || !strings.Contains(loser.Body.String(), `"revision_conflict"`) {
-		t.Fatalf("раскрытие: %d, %d", winner.Code, loser.Code)
-	}
+	index, winner := raceCommands(t,
+		func() *httptest.ResponseRecorder { return reveal(offers.Offers[0].ID) },
+		func() *httptest.ResponseRecorder { return reveal(offers.Offers[1].ID) },
+	)
 	var revealed service.View
 	dec := json.NewDecoder(strings.NewReader(winner.Body.String()))
 	dec.DisallowUnknownFields()
 	if dec.Decode(&revealed) != nil || revealed.Stage != "revealed" || revealed.Revision != 4 || revealed.Position != 0 ||
 		revealed.Route == nil || len(revealed.Route.Points) != 5 || revealed.Dictionaries != nil || revealed.Search != nil ||
-		(revealed.Route.Destination != "Ярославль" && revealed.Route.Destination != "Тула") {
+		revealed.Route.Destination != []string{"Ярославль", "Тула"}[index] {
 		t.Fatal("неверная проекция раскрытия")
 	}
-	if request("GET", "", "").Body.String() != winner.Body.String() {
+	if got := request("GET", "", ""); got.Code != 200 || got.Body.String() != winner.Body.String() {
 		t.Fatal("маршрут не восстановлен")
 	}
-	key := sha256.Sum256([]byte(a.cookie.Value))
 	readChosen := func() *model.Selection {
 		t.Helper()
 		var raw []byte

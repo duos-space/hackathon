@@ -32,6 +32,7 @@ func Fixture(t *testing.T) (Dataset, fstest.MapFS) {
 	public := fstest.MapFS{}
 	for i, dest := range []string{"yaroslavl", "tula", "vladimir"} {
 		r := model.CatalogRoute{ID: []string{"rail-north", "rail-south", "rail-east"}[i], DestinationCityID: dest}
+		r.Origin = model.Coordinate{Lat: 55, Lon: 37}
 		for j, kind := range []string{"single", "multiple", "order", "single", "multiple"} {
 			id := fmt.Sprintf("%s-%d", dest, j)
 			x, y := float64(j)/4, 1-float64(j)/4
@@ -40,6 +41,7 @@ func Fixture(t *testing.T) (Dataset, fstest.MapFS) {
 			answer := map[string][]string{"single": {"b"}, "multiple": {"a", "c"}, "order": {"b", "c", "a"}}
 			r.Points = append(r.Points, model.CatalogPoint{
 				PointID: id, Name: id, X: &x, Y: &y, Story: "Тестовая история", Source: "https://example.org/" + id,
+				Coordinates: model.Coordinate{Lat: 56 + float64(j), Lon: 37 + float64(i)},
 				Task: model.CatalogTask{Type: kind, Question: "Вопрос", Answer: answer[kind],
 					Options: []model.CatalogOption{{ID: "a", Text: "А"}, {ID: "b", Text: "Б"}, {ID: "c", Text: "В"}}},
 				Postcard: model.CatalogPostcard{Title: id, ImagePath: "/" + path},

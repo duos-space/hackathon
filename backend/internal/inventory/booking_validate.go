@@ -18,6 +18,13 @@ type Booking struct {
 	Services  []ReservedService `json:"services"`
 }
 
+type ServiceDocument struct {
+	ID      string `json:"documentId"`
+	Kind    string `json:"kind"`
+	Version int    `json:"version"`
+	Content string `json:"content"`
+}
+
 type ReservedService struct {
 	ID         string            `json:"serviceId"`
 	Price      *int64            `json:"baseKopecks"`
@@ -32,9 +39,11 @@ type ReservedService struct {
 	RequiredAt *time.Time        `json:"requiredAt,omitempty"`
 	Number     string            `json:"number,omitempty"`
 	Documents  []ServiceDocument `json:"documents,omitempty"`
+	Reminders  []time.Time       `json:"reminders,omitempty"`
 }
 
 type ReservedSegment struct {
+	BoardingAt *time.Time `json:"boardingAt,omitempty"`
 	Leg
 	Seat   string `json:"seat"`
 	Status string `json:"status"`
@@ -88,7 +97,7 @@ func (b Booking) validate(t model.Trip, now time.Time, allowInactive bool) error
 	}
 	seen := map[string]bool{}
 	for _, s := range b.Services {
-		if seen[s.ID] || s.Price == nil || s.Access == "" || s.Number != "" || len(s.Documents) != 0 {
+		if seen[s.ID] || s.Price == nil || s.Access == "" || len(s.Documents) != 0 || s.Number != "" {
 			return ErrUnavailable
 		}
 		seen[s.ID] = true
@@ -144,6 +153,44 @@ func (s ReservedService) checkHotel(t model.Trip, ids []string) error {
 }
 
 func (s ReservedService) checkTicket(t model.Trip, slot string) error {
+	if s.Access == "early" && (s.RequiredAt == nil || s.RequiredAt.IsZero()) {
+		return ErrUnavailable
+	}
+	for _, leg := range s.Segments {
+		if leg.Status != s.Status {
+			if err := reservationStatus(leg.Status); err != nil {
+				return err
+			}
+			return model.ErrQuoteChanged
+		}
+		if leg.BoardingAt != nil {
+			return ErrUnavailable
+		}
+	}
+	return s.checkRoute(t, slot)
+}
+
+// У выписанного билета использованные участки идут подряд с начала
+// маршрута. После последнего участка вся услуга переходит в used.
+func (s ReservedService) usedSegments() (int, error) {
+	used := 0
+	for i, leg := range s.Segments {
+		if leg.Status == "used" {
+			if used != i || (s.Status != "issued" && s.Status != "used") {
+				return 0, ErrUnavailable
+			}
+			used++
+		} else if leg.Status != s.Status {
+			return 0, ErrUnavailable
+		}
+	}
+	if len(s.Segments) == 0 || (used == len(s.Segments)) != (s.Status == "used") {
+		return 0, ErrUnavailable
+	}
+	return used, nil
+}
+
+func (s ReservedService) checkRoute(t model.Trip, slot string) error {
 	if s.Carrier == "" || len(s.Guests) != 0 || s.Property != "" || len(s.Segments) != len(t.Segments) || len(s.Nights) != 0 ||
 		(s.Access != "early" && s.Access != "immediate" && s.Access != "boarding") {
 		return ErrUnavailable
@@ -151,10 +198,7 @@ func (s ReservedService) checkTicket(t model.Trip, slot string) error {
 	if s.Carrier != "Демо-перевозчик" || (t.Access != "" && s.Access != t.Access) || t.EarlyDisclosure != (s.Access != "boarding") {
 		return model.ErrQuoteChanged
 	}
-	if s.Access == "early" {
-		if s.RequiredAt == nil || s.RequiredAt.IsZero() {
-			return ErrUnavailable
-		}
+	if s.Access == "early" && s.RequiredAt != nil && !s.RequiredAt.IsZero() {
 		if !s.RequiredAt.Equal(t.Segments[0].Departure.Add(-30 * time.Minute)) {
 			return model.ErrQuoteChanged
 		}
@@ -165,12 +209,6 @@ func (s ReservedService) checkTicket(t model.Trip, slot string) error {
 			return ErrUnavailable
 		}
 		seen[l.ID] = true
-		if l.Status != s.Status {
-			if err := reservationStatus(l.Status); err != nil {
-				return err
-			}
-			return model.ErrQuoteChanged
-		}
 		if l.ID == "" || l.From == "" || l.To == "" || l.Number == "" || l.Seat == "" || l.Departure.IsZero() || l.Arrival.IsZero() {
 			return ErrUnavailable
 		}

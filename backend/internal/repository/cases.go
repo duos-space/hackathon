@@ -19,14 +19,21 @@ type Attempt struct {
 	Reply  string    `json:"providerReply"`
 }
 
+type CasePayment struct {
+	PaymentID string `json:"paymentId"`
+	Reason    string `json:"reason"`
+}
+
 type IssueCase struct {
-	ID           string     `json:"caseId"`
-	Order        string     `json:"orderId"`
-	Service      string     `json:"serviceId"`
-	Deadline     time.Time  `json:"deadline"`
-	Status       string     `json:"status"`
-	Attempts     []Attempt  `json:"attempts"`
-	Replacements []struct{} `json:"replacements"`
+	ID           string       `json:"caseId"`
+	Order        string       `json:"orderId"`
+	Service      string       `json:"serviceId,omitempty"`
+	Payment      *CasePayment `json:"payment,omitempty"`
+	Refund       *refundView  `json:"refund,omitempty"`
+	Deadline     *time.Time   `json:"deadline,omitempty"`
+	Status       string       `json:"status"`
+	Attempts     []Attempt    `json:"attempts"`
+	Replacements []struct{}   `json:"replacements"`
 }
 
 type Cases struct {
@@ -47,21 +54,36 @@ func (q Issuance) Cases(ctx context.Context, token [32]byte, cursor string) (Cas
 	return page, err
 }
 
-// Ограничиваем число обращений до присоединения истории из 0-6 попыток.
+// Страницу строим по обращениям до присоединения попыток и строк возврата.
 func readCases(ctx context.Context, tx *sql.Tx, cursor, id string) (Cases, error) {
 	page := Cases{Items: []IssueCase{}}
-	where := "case_id>?"
+	where := "m.case_id>?"
+	args := []any{cursor, cursor}
+	boarding := ` UNION ALL
+ SELECT case_id,order_id,service_id,NULL,deadline,'open','','','',0,''
+ FROM boarding_cases WHERE resolved_at IS NULL AND case_id>?`
 	if id != "" {
-		where = "case_id=?"
-		cursor = id
+		where = "m.case_id=?"
+		args = []any{id}
+		boarding = ""
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT j.case_id,j.order_id,j.service_id,j.deadline,
- CASE WHEN m.closed_at IS NOT NULL THEN 'closed' WHEN m.manager_id IS NULL THEN 'open' ELSE 'in_progress' END,
- a.attempt,a.occurred_at,a.result
- FROM (SELECT id,case_id,order_id,service_id,deadline FROM issuance_jobs WHERE `+where+`
- ORDER BY case_id LIMIT 51) j
- JOIN manager_case_assignments m ON m.case_id=j.case_id
- LEFT JOIN issuance_attempts a ON a.job_id=j.id ORDER BY j.case_id,a.attempt`, cursor)
+	rows, err := tx.QueryContext(ctx, `SELECT c.case_id,c.order_id,c.service_id,c.deadline,c.status,
+ a.attempt,a.occurred_at,a.result,c.refund_id,c.payment_id,c.amount_kopecks,c.refund_status,l.service_id,c.reason
+ FROM (SELECT m.case_id,COALESCE(j.order_id,p.order_id) AS order_id,COALESCE(j.service_id,'') AS service_id,
+ j.id,j.deadline,CASE WHEN m.closed_at IS NOT NULL THEN 'closed' WHEN m.manager_id IS NULL THEN 'open' ELSE 'in_progress' END AS status,
+ COALESCE(r.refund_id,'') AS refund_id,COALESCE(p.payment_id,'') AS payment_id,COALESCE(e.status,'') AS reason,
+ COALESCE(r.amount_kopecks,0) AS amount_kopecks,COALESCE(r.status,'') AS refund_status
+ FROM manager_case_assignments m
+ LEFT JOIN issuance_jobs j ON j.case_id=m.case_id
+ LEFT JOIN payment_events e ON e.event_id=m.case_id AND e.kind='support'
+ LEFT JOIN payment_refunds r ON r.payment_id=e.payment_id AND r.refund_id=e.operation_id
+ LEFT JOIN payments p ON p.payment_id=e.payment_id
+ WHERE `+where+` AND (j.id IS NOT NULL OR r.refund_id IS NOT NULL
+ OR (e.operation_id=p.payment_id AND e.status IN ('release_unknown','unknown_operation','payment_unconfirmed')))
+ `+boarding+` ORDER BY case_id LIMIT 51) c
+ LEFT JOIN issuance_attempts a ON a.job_id=c.id
+ LEFT JOIN refund_lines l ON l.payment_id=c.payment_id AND l.refund_id=c.refund_id
+ ORDER BY c.case_id,a.attempt,l.service_id`, args...)
 	if err != nil {
 		return page, err
 	}
@@ -70,8 +92,11 @@ func readCases(ctx context.Context, tx *sql.Tx, cursor, id string) (Cases, error
 		var item IssueCase
 		var n sql.NullInt64
 		var at sql.NullTime
-		var status sql.NullString
-		if err = rows.Scan(&item.ID, &item.Order, &item.Service, &item.Deadline, &item.Status, &n, &at, &status); err != nil {
+		var status, line sql.NullString
+		var refund refundView
+		var reason string
+		if err = rows.Scan(&item.ID, &item.Order, &item.Service, &item.Deadline, &item.Status, &n, &at, &status,
+			&refund.ID, &refund.PaymentID, &refund.Amount, &refund.Status, &line, &reason); err != nil {
 			return page, err
 		}
 		size := len(page.Items)
@@ -80,12 +105,20 @@ func readCases(ctx context.Context, tx *sql.Tx, cursor, id string) (Cases, error
 				page.Next = page.Items[49].ID
 				break
 			}
+			if refund.ID != "" {
+				item.Refund = &refund
+			} else if refund.PaymentID != "" {
+				item.Payment = &CasePayment{PaymentID: refund.PaymentID, Reason: reason}
+			}
 			item.Attempts = []Attempt{}
 			item.Replacements = []struct{}{}
 			page.Items = append(page.Items, item)
 		}
+		last := &page.Items[len(page.Items)-1]
+		if line.Valid {
+			last.Refund.ServiceIDs = append(last.Refund.ServiceIDs, line.String)
+		}
 		if n.Valid {
-			last := &page.Items[len(page.Items)-1]
 			last.Attempts = append(last.Attempts, Attempt{int(n.Int64), at.Time, status.String, "supplier_" + status.String})
 		}
 	}
@@ -106,7 +139,7 @@ func (c *caseCommand) replay(ctx context.Context, tx *sql.Tx, actor string) (boo
 	var id, action string
 	err := tx.QueryRowContext(ctx, "SELECT case_id,action,result,response FROM issuance_actions WHERE actor_id=? AND key_hash=?", actor, c.hash[:]).Scan(&id, &action, &c.result, &data)
 	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
+		return c.replayRefund(ctx, tx, actor)
 	}
 	if err != nil {
 		return false, err
@@ -154,8 +187,8 @@ func (q Issuance) HandleCase(ctx context.Context, token [32]byte, key, id, actio
 	c := caseCommand{id: id, action: action, hash: sha256.Sum256([]byte(key))}
 	permission := "edit"
 	switch action {
-	case "issue":
-		permission = "issue"
+	case "issue", "refund":
+		permission = action
 	case "clarify", "call", "close":
 	default:
 		return IssueCase{}, model.ErrInvalidInput
@@ -167,6 +200,9 @@ func (q Issuance) HandleCase(ctx context.Context, token [32]byte, key, id, actio
 		}
 		if replay, err := c.replay(ctx, tx, user.AccountID); err != nil || replay {
 			return err
+		}
+		if action == "refund" {
+			return c.recheckRefund(ctx, tx, user.AccountID)
 		}
 		err := j.scan(tx.QueryRowContext(ctx, jobFields+`WHERE case_id=? AND (lease_until IS NULL OR lease_until<=UTC_TIMESTAMP(6)) FOR UPDATE`, id))
 		if errors.Is(err, sql.ErrNoRows) {
@@ -185,7 +221,23 @@ func (q Issuance) HandleCase(ctx context.Context, token [32]byte, key, id, actio
 		}
 		if action == "close" {
 			if j.phase != "done" {
-				return model.ErrActionUnavailable
+				if j.phase != "stopped" {
+					return model.ErrActionUnavailable
+				}
+				var settled bool
+				err = tx.QueryRowContext(ctx, `SELECT EXISTS(
+     SELECT 1 FROM services s JOIN fare_lines f USING(order_id,service_id)
+     JOIN payments p USING(order_id,quote_version)
+     LEFT JOIN refund_lines l USING(payment_id,service_id)
+     LEFT JOIN payment_refunds r USING(payment_id,refund_id)
+     WHERE s.order_id=? AND s.service_id=? AND f.quote_version=? AND p.verified_at IS NOT NULL
+     AND (s.status='used' OR (s.status='cancelled' AND (f.total_kopecks=0 OR r.status='confirmed'))))`, j.order, j.service, j.version).Scan(&settled)
+				if err != nil {
+					return err
+				}
+				if !settled {
+					return model.ErrActionUnavailable
+				}
 			}
 			return c.save(ctx, tx, user.AccountID, "closed")
 		}
@@ -229,8 +281,7 @@ func (q Issuance) HandleCase(ctx context.Context, token [32]byte, key, id, actio
 	if !time.Now().Before(j.deadline) {
 		mode = "check"
 	}
-	var refund operation
-	number, result := q.contact(ctx, *j, mode, fmt.Sprintf("staff-%s-%x", j.id, c.hash[:10]))
+	ticket, result := q.contact(ctx, *j, mode, fmt.Sprintf("staff-%s-%x", j.id, c.hash[:10]))
 	// Отзыв прав и удаление сотрудника во время сверки вступают в силу
 	// до записи. Следующий сотрудник сверит тот же ключ у поставщика.
 	err = q.WithStaffAccess(ctx, token, permission, func(tx *sql.Tx, user *model.AccountSession) error {
@@ -244,18 +295,14 @@ func (q Issuance) HandleCase(ctx context.Context, token [32]byte, key, id, actio
 		if !ok {
 			return model.ErrActionUnavailable
 		}
-		if result == "changed" {
-			refund, err = j.cancelBeforeFirstIssue(ctx, tx)
-			if err != nil {
+		if result == "released" {
+			if err = j.cancelUnissued(ctx, tx); err != nil {
 				return err
 			}
-			if refund.payment != "" {
-				return c.save(ctx, tx, user.AccountID, "failed")
-			}
-			result = "unknown"
+			return c.save(ctx, tx, user.AccountID, "failed")
 		}
 		if result == "confirmed" {
-			err = j.confirm(ctx, tx, number)
+			err = j.confirm(ctx, tx, ticket)
 		} else {
 			_, err = tx.ExecContext(ctx, "UPDATE issuance_jobs SET lease_until=NULL WHERE id=?", j.id)
 		}
@@ -264,9 +311,6 @@ func (q Issuance) HandleCase(ctx context.Context, token [32]byte, key, id, actio
 		}
 		return c.save(ctx, tx, user.AccountID, result)
 	})
-	if err == nil && refund.payment != "" {
-		err = q.releaseCancelled(ctx, refund)
-	}
 	return c.outcome(err)
 }
 

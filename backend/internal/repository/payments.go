@@ -61,16 +61,29 @@ func (b Billing) Start(ctx context.Context, token [32]byte, key, id string, a ch
 	}
 	var result Payment
 	err = b.WithProfile(ctx, token, func(p Profile) error {
-		if _, e := p.loadOrder(id); e != nil {
+		o, e := p.loadOrder(id)
+		if e != nil {
 			return e
 		}
-		return scanPayment(p.tx.QueryRowContext(ctx, paymentFields+" WHERE payment_id=? AND order_id=?", paymentID, id), &result)
+		if e = scanPayment(p.tx.QueryRowContext(ctx, paymentFields+" WHERE payment_id=? AND order_id=?", paymentID, id), &result); e != nil {
+			return e
+		}
+		result.hideExpiredURL(o.Trip, p.games)
+		return nil
 	})
 	return result, err
 }
 
+func (p *Payment) hideExpiredURL(t model.Trip, games Sessions) {
+	if p.URL != "" {
+		now := time.Now()
+		if !now.Before(issueDeadline(t, now, games.now())) {
+			p.URL = ""
+		}
+	}
+}
+
 const paymentFields = `SELECT payment_id,quote_version,amount_kopecks,status,IF(status='pending'
- AND NOT EXISTS(SELECT 1 FROM segments s WHERE s.order_id=payments.order_id AND s.departure_utc<=UTC_TIMESTAMP(6))
  AND NOT EXISTS(SELECT 1 FROM quotes q WHERE q.order_id=payments.order_id AND q.quote_version>payments.quote_version)
  AND EXISTS(SELECT 1 FROM checkout_holds h JOIN checkout_versions v USING(order_id)
  WHERE v.order_id=payments.order_id AND v.quote_version=payments.quote_version
@@ -165,13 +178,7 @@ func (b Billing) savePayment(ctx context.Context, op operation, r payments.Resul
 		return e
 	}
 	if status == "failed" {
-		if _, err = tx.ExecContext(ctx, "UPDATE account_trips SET order_status='draft' WHERE order_id=?", op.OrderID); err != nil {
-			return err
-		}
-		if _, err = tx.ExecContext(ctx, "UPDATE services SET status='draft',reservation_expires_at=NULL WHERE order_id=?", op.OrderID); err != nil {
-			return err
-		}
-		if _, err = tx.ExecContext(ctx, "UPDATE checkout_holds SET state='releasing' WHERE order_id=? AND state='held'", op.OrderID); err != nil {
+		if err = dropHolds(ctx, tx, op.OrderID); err != nil {
 			return err
 		}
 	}
@@ -210,7 +217,7 @@ func (b Billing) decide(ctx context.Context, op operation) error {
 		if issue {
 			return nil
 		}
-		return refundChangedOrder(ctx, tx, op)
+		return refundUnissued(ctx, tx, op.payment)
 	})
 	if errors.Is(err, model.ErrQuoteChanged) {
 		// BeforeIssue уже попытался освободить резерв. Сбой или перезапуск
@@ -220,11 +227,12 @@ func (b Billing) decide(ctx context.Context, op operation) error {
 	return err
 }
 
-func refundChangedOrder(ctx context.Context, tx *sql.Tx, op operation) error {
+func refundUnissued(ctx context.Context, tx *sql.Tx, payment string) error {
+	op := operation{payment: payment, Operation: payments.Operation{Key: payment}}
 	if err := event(ctx, tx, op, "cancellation", "reservation_changed", "new_search"); err != nil {
 		return err
 	}
-	return QueueRefund(ctx, tx, op.payment, nil)
+	return QueueRefund(ctx, tx, payment, nil)
 }
 
 func (b Billing) releaseOrRefer(ctx context.Context, op operation) error {
@@ -289,7 +297,12 @@ func (b Billing) transfer(ctx context.Context, op operation, status string) erro
 		return err
 	}
 	defer tx.Rollback()
-	if err = event(ctx, tx, op, "support", status, "open_order"); err != nil {
+	// Сбой запроса и истечение окна повторов относятся к одному возврату.
+	reason := status
+	if op.PaymentID != "" && status == "unknown_operation" {
+		reason = "refund_unconfirmed"
+	}
+	if err = event(ctx, tx, op, "support", reason, "open_order"); err != nil {
 		return err
 	}
 	if status == "unknown_operation" {

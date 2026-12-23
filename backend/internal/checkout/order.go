@@ -70,7 +70,7 @@ func (s Snapshot) Difference(old Snapshot) []string {
 // измененной записью в личном списке. Действует и перед первой выпиской.
 func (s Snapshot) Verify(ctx context.Context, game service.Adventure, supplier Supplier, owner string, session model.Session) error {
 	t := s.Trip
-	if s.BookingID == "" || !time.Now().Before(t.IssueDeadline()) || session.State.Chosen == nil {
+	if s.BookingID == "" || !time.Now().Before(t.ExpiresAt) || session.State.Chosen == nil {
 		return model.ErrQuoteChanged
 	}
 	if supplier == nil {
@@ -109,7 +109,7 @@ func (s Snapshot) Verify(ctx context.Context, game service.Adventure, supplier S
 		return err
 	}
 	if !reflect.DeepEqual(t.Quote, next.Quote) || !slices.Equal(t.Nights, next.Nights) ||
-		t.Cancellation != next.Cancellation || t.Tariff != next.Tariff || t.Access != next.Access || !time.Now().Before(t.IssueDeadline()) {
+		t.Cancellation != next.Cancellation || t.Tariff != next.Tariff || t.Access != next.Access || !time.Now().Before(t.ExpiresAt) {
 		return model.ErrQuoteChanged
 	}
 	return nil

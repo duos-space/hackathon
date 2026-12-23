@@ -11,6 +11,11 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/duos-space/hackathon/backend/internal/checkout"
+	"github.com/duos-space/hackathon/backend/internal/config"
+	"github.com/duos-space/hackathon/backend/internal/inventory"
 
 	"github.com/duos-space/hackathon/backend/internal/model"
 	"github.com/duos-space/hackathon/backend/internal/repository"
@@ -24,7 +29,9 @@ func TestMySQLProfile(t *testing.T) {
 	db, _ := testDatabase(t)
 	ctx := t.Context()
 	versions := bundledCatalog(t)
-	h := routes(db, versions)
+	holds := &testHolds{}
+	var now time.Time
+	h, _ := billingRoutesAt(db, versions, inventory.Demo, config.DefaultLimits(), holds, nil, nil, func() time.Time { return now })
 	game := service.Adventure{Catalog: versions}
 	store := repository.Accounts{DB: db, Games: repository.Sessions{DB: db, ValidState: game.ValidState}}
 	exec := func(q string, args ...any) {
@@ -34,13 +41,14 @@ func TestMySQLProfile(t *testing.T) {
 		}
 	}
 	removeOrder := func(orderID string) {
+		exec("DELETE d FROM notification_deliveries d JOIN order_notifications n ON n.id=d.notification_id WHERE n.order_id=?", orderID)
 		exec("DELETE FROM account_trips WHERE order_id=?", orderID)
-		for _, table := range []string{"checkout_versions", "passengers", "fee_allocations", "discount_allocations", "fees", "discounts", "fare_lines", "room_nights", "hotel_stays", "ticket_segments", "tickets", "service_slots", "rail_segments", "flight_segments", "segments", "order_slots", "services", "quotes", "orders"} {
+		for _, table := range []string{"boarding_cases", "boarding_documents", "boarding_checks", "order_notifications", "payments", "issuance_jobs", "checkout_events", "checkout_holds", "checkout_versions", "passengers", "fee_allocations", "discount_allocations", "fees", "discounts", "fare_lines", "room_nights", "hotel_stays", "ticket_segments", "tickets", "service_slots", "rail_segments", "flight_segments", "segments", "order_slots", "services", "quotes", "orders"} {
 			exec("DELETE FROM "+table+" WHERE order_id=?", orderID)
 		}
 	}
-	orderID := rand.Text()
-	defer removeOrder(orderID)
+	var orderID string
+	defer func() { removeOrder(orderID) }()
 	type client struct {
 		account, guest *http.Cookie
 		id, gen        string
@@ -110,7 +118,7 @@ func TestMySQLProfile(t *testing.T) {
 		key := fmt.Sprint(i)
 		read(request(one, "POST", "/travellers", input(i%3+1), key, 200), &item)
 		if i < 3 {
-			group = append(group, model.PassengerSelection{PassengerID: key, TravellerID: item.ID, ProfileID: item.ProfileID})
+			group = append(group, model.PassengerSelection{PassengerID: fmt.Sprint("slot-", i+1), TravellerID: item.ID, ProfileID: item.ProfileID})
 		}
 	}
 	// Две доставки одного намерения не создают две строки.
@@ -207,9 +215,9 @@ func TestMySQLProfile(t *testing.T) {
 	request(other, "POST", path+"/resume", selection(two.id, 0), "resume", 403)
 	token := sha256.Sum256([]byte(one.account.Value))
 	profile := func(fn func(repository.Profile) error) error { return store.WithProfile(ctx, token, fn) }
-	if err := profile(func(p repository.Profile) error { return p.CreateDraft(trip.ID, orderID, 2) }); err != nil {
-		t.Fatal(err)
-	}
+	var draft struct{ OrderID string }
+	read(request(one, "POST", path+"/orders", fmt.Sprintf(`{"revision":2,"routeVersion":%q,"mode":"checkout"}`, trip.Version), "order", 200), &draft)
+	orderID = draft.OrderID
 	save := func(g []model.PassengerSelection) error {
 		return profile(func(p repository.Profile) error { return p.SnapshotPassengers(trip.ID, orderID, g) })
 	}
@@ -245,6 +253,77 @@ func TestMySQLProfile(t *testing.T) {
 	}
 	command(one, "start", 2, 409)
 	exec("UPDATE account_trips SET order_status='complete' WHERE id=?", trip.ID)
+	command(one, "start", 2, 409)
+	exec(`UPDATE services SET status=IF(service_id='hotel','booked','issued') WHERE order_id=?`, orderID)
+	exec(`INSERT INTO issuance_jobs(id,order_id,service_id,quote_version,phase,run_at,deadline,confirmed_at)
+ SELECT HEX(RANDOM_BYTES(16)),order_id,service_id,1,'done',UTC_TIMESTAMP(6),UTC_TIMESTAMP(6),UTC_TIMESTAMP(6)
+ FROM services WHERE order_id=?`, orderID)
+	// В профиле проверяем границу посадки по расписанию без события.
+	var rawSnapshot []byte
+	if err := db.QueryRow("SELECT snapshot FROM checkout_versions WHERE order_id=?", orderID).Scan(&rawSnapshot); err != nil {
+		t.Fatal(err)
+	}
+	var snapshot checkout.Snapshot
+	if err := json.Unmarshal(rawSnapshot, &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	travellers := map[string]string{}
+	var inputs []checkout.Consent
+	for i, member := range group {
+		authority := "representative"
+		if i == 0 {
+			authority = "self"
+		}
+		travellers[member.TravellerID] = member.ProfileID
+		inputs = append(inputs, checkout.Consent{TravellerID: member.TravellerID, DemoProfileID: member.ProfileID, Accepted: true, Authority: authority, PolicyVersion: 1})
+	}
+	snapshot.Passengers, snapshot.Consents, err = checkout.ValidateConsents(one.id, travellers, snapshot.Trip.Slots, inputs, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot.BookingID = orderID
+	if _, err := holds.Reserve(ctx, snapshot.BookingID, snapshot.Trip); err != nil {
+		t.Fatal(err)
+	}
+	snapshot.Trip.ExpiresAt = holds.ExpiresAt
+	exec("INSERT INTO checkout_holds(booking_id,order_id,state,deadline) VALUES (?,?,'held',?)", snapshot.BookingID, orderID, holds.ExpiresAt)
+	for i := range holds.Services {
+		if err := holds.issueOriginal(i, 1); err != nil {
+			t.Fatal(err)
+		}
+		line := holds.Services[i]
+		if line.ID == "hotel" {
+			exec("UPDATE hotel_stays SET booking_number=? WHERE order_id=?", line.Number, orderID)
+		} else {
+			exec("UPDATE tickets SET ticket_number=? WHERE order_id=? AND service_id=?", line.Number, orderID, "ticket-"+snapshot.Trip.Slots[i].ID)
+		}
+	}
+	data, err := json.Marshal(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec("UPDATE checkout_versions SET snapshot=? WHERE order_id=?", data, orderID)
+	exec("INSERT INTO boarding_checks(order_id,quote_version) VALUES(?,1)", orderID)
+	for _, leg := range snapshot.Trip.Segments {
+		if leg.Kind == "rail" {
+			now = leg.Departure.Add(-20 * time.Minute)
+			break
+		}
+	}
+	if len(holds.Booking.VerifiedServices(snapshot.Trip, snapshot.BookingID, now)) != len(holds.Services) {
+		t.Fatal("поставщик не подтверждает комплект для профиля")
+	}
+	command(one, "start", 2, 409)
+	exec(`INSERT INTO payments(payment_id,order_id,quote_version,amount_kopecks,provider_id,status,verified_at,next_check)
+ VALUES(?,?,1,?,?,'confirmed',UTC_TIMESTAMP(6),NULL)`, orderID, orderID, snapshot.Trip.Quote.TotalKopecks, "test-"+orderID)
+	now = now.Add(-time.Second)
+	command(one, "start", 2, 409)
+	now = now.Add(time.Second)
+	var ready cancellationOrder
+	read(request(one, "GET", "/orders/"+orderID, "", "", 200), &ready)
+	if !ready.Readiness.CanStart || ready.Readiness.Boarding != "schedule" {
+		t.Fatal("посадка по расписанию", ready.Readiness)
+	}
 	command(one, "start", 2, 200)
 	command(one, "advance", 3, 200)
 	command(one, "restart", 4, 200)
@@ -290,7 +369,7 @@ func TestMySQLProfile(t *testing.T) {
 	if fresh.Stage != "form" || fresh.Route != nil || abandoned.Header().Get("X-Adventure-Session-Created") != "true" {
 		t.Fatal("прежний браузер получил личную игру")
 	}
-	newHash := sha256.Sum256([]byte(abandoned.Result().Cookies()[0].Value))
+	newHash := sha256.Sum256([]byte(replacementCookie(t, abandoned).Value))
 	t.Cleanup(func() { exec("DELETE FROM adventures WHERE session_hash=?", newHash[:]) })
 	rev := int(again.Adventure.Revision)
 	for range 4 {
@@ -307,7 +386,7 @@ func TestMySQLProfile(t *testing.T) {
 		t.Fatal("добавлены награды за пропуски")
 	}
 	// На первом устройстве можно выбрать другой город и создать новый заказ.
-	next := client{id: one.id, account: one.account, guest: abandoned.Result().Cookies()[0], gen: abandoned.Header().Get("X-Adventure-Generation")}
+	next := client{id: one.id, account: one.account, guest: replacementCookie(t, abandoned), gen: abandoned.Header().Get("X-Adventure-Generation")}
 	read(request(next, "PUT", "/adventure/search", string(raw), "", 200), &offers)
 	if len(offers.Offers) < 2 {
 		t.Fatal("для проверки нужен еще один город")
@@ -315,11 +394,11 @@ func TestMySQLProfile(t *testing.T) {
 	request(next, "POST", "/adventure/reveal", fmt.Sprintf(`{"revision":1,"offerId":%q}`, offers.Offers[1].ID), "", 200)
 	var freshTrip service.TripView
 	read(request(next, "POST", "/trips", bind, "new-trip", 200), &freshTrip)
-	var draft struct{ OrderID, Status string }
+	var newDraft struct{ OrderID, Status string }
 	agree := fmt.Sprintf(`{"revision":2,"routeVersion":%q,"mode":"checkout"}`, freshTrip.Version)
-	read(request(next, "POST", "/trips/"+freshTrip.ID+"/orders", agree, "new-order", 200), &draft)
-	defer removeOrder(draft.OrderID)
-	if draft.OrderID == "" || draft.OrderID == orderID || draft.Status != "draft" || freshTrip.Adventure.Route.Destination == trip.Adventure.Route.Destination ||
+	read(request(next, "POST", "/trips/"+freshTrip.ID+"/orders", agree, "new-order", 200), &newDraft)
+	defer removeOrder(newDraft.OrderID)
+	if newDraft.OrderID == "" || newDraft.OrderID == orderID || newDraft.Status != "draft" || freshTrip.Adventure.Route.Destination == trip.Adventure.Route.Destination ||
 		sessionTrip(next) != freshTrip.ID || sessionTrip(resumed) != trip.ID {
 		t.Fatal("новое оформление затронуло перенесенную поездку")
 	}
@@ -348,7 +427,7 @@ func TestMySQLProfile(t *testing.T) {
 		t.Helper()
 		var snapshot service.TripView
 		read(w, &snapshot)
-		if !snapshot.GameOnly || snapshot.ID != owner.TripID || snapshot.Sequence != 1 || snapshot.Adventure.Position != 1 ||
+		if snapshot.ID != owner.TripID || !snapshot.GameOnly || snapshot.OrderID != "" || snapshot.Sequence != 1 || snapshot.Adventure.Position != 1 ||
 			len(snapshot.Map.Points) != 5 || snapshot.Map.Points[0].ID != "t1" ||
 			snapshot.Adventure.Route == nil || len(snapshot.Adventure.Route.Points) != 5 ||
 			snapshot.Adventure.Route.Points[0].Task == nil || snapshot.Adventure.Route.Points[1].Task != nil ||
@@ -357,6 +436,10 @@ func TestMySQLProfile(t *testing.T) {
 		}
 	}
 	checkLegacy(request(legacy, "GET", legacyPath, "", "", 200))
+	checkLegacy(request(legacy, "POST", legacyPath+"/resume", selection(legacy.id, 5), "legacy", 200))
+	// В версии профиля до оформления сохраненный ответ не содержал gameOnly.
+	legacyKey := sha256.Sum256([]byte("legacy"))
+	exec("UPDATE profile_operations SET response=JSON_REMOVE(response, '$.gameOnly') WHERE owner_id=? AND key_hash=?", legacy.id, legacyKey[:])
 	checkLegacy(request(legacy, "POST", legacyPath+"/resume", selection(legacy.id, 5), "legacy", 200))
 	var restored service.View
 	read(request(legacy, "GET", "/adventure", "", "", 200), &restored)

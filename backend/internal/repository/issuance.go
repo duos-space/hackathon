@@ -20,7 +20,6 @@ const (
 )
 
 type Issuer interface {
-	checkout.Supplier
 	IssueService(context.Context, model.Trip, string, string, string, string, string) (string, error)
 }
 
@@ -37,11 +36,25 @@ type issueJob struct {
 	snapshot                  *checkout.Snapshot
 }
 
+// Только время расписания может быть демонстрационным. Переносим остаток
+// до отправления на реальные часы очереди, не продлевая резерв поставщика.
+func issueDeadline(t model.Trip, now, schedule time.Time) time.Time {
+	if len(t.Segments) == 0 {
+		return now
+	}
+	deadline := t.ExpiresAt
+	for _, leg := range t.Segments {
+		if departure := now.Add(leg.Departure.Sub(schedule)); departure.Before(deadline) {
+			deadline = departure
+		}
+	}
+	return deadline
+}
+
 // Только в транзакции успешного решения BeforeIssue. Сумма и резервы
 // проверены для всех строк. При откате платежа нет видимых заданий.
-func enqueueIssuance(ctx context.Context, tx *sql.Tx, s checkout.Snapshot) error {
+func enqueueIssuance(ctx context.Context, tx *sql.Tx, s checkout.Snapshot, deadline time.Time) error {
 	t := s.Trip
-	deadline := t.IssueDeadline()
 	for _, line := range t.Quote.Lines {
 		_, err := tx.ExecContext(ctx, `INSERT INTO issuance_jobs
    (id,order_id,service_id,quote_version,run_at,deadline) VALUES (?,?,?,?,UTC_TIMESTAMP(6),?)`,
@@ -166,8 +179,8 @@ func (q Issuance) ProcessOne(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	mode := j.mode(time.Now().UTC())
-	number, result := q.contact(ctx, j, mode, fmt.Sprintf("remind-%s-%d", j.id, j.attempt))
-	return true, q.finish(ctx, j, number, result, mode == "check")
+	ticket, result := q.contact(ctx, j, mode, fmt.Sprintf("remind-%s-%d", j.id, j.attempt))
+	return true, q.finish(ctx, j, ticket, result, mode == "check")
 }
 
 // После обрыва первая попытка также требует сверки. В режиме check
@@ -185,28 +198,33 @@ func (j issueJob) mode(now time.Time) string {
 	return "retry"
 }
 
-func (q Issuance) contact(ctx context.Context, j issueJob, mode, reminder string) (string, string) {
+type issuedService struct {
+	number string
+	used   int
+}
+
+func (q Issuance) contact(ctx context.Context, j issueJob, mode, reminder string) (issuedService, string) {
 	if q.Supplier == nil {
-		return "", "unknown"
+		return issuedService{}, "unknown"
 	}
 	attempt, cancel := context.WithTimeout(ctx, attemptTimeout)
 	defer cancel()
 	number, err := q.Supplier.IssueService(attempt, j.snapshot.Trip, j.snapshot.BookingID, j.service, j.id, reminder, mode)
 	if err == nil && number != "" && len(number) <= 64 {
-		return number, "confirmed"
+		return issuedService{number: number}, "confirmed"
 	}
-	if errors.Is(err, model.ErrQuoteChanged) || !time.Now().Before(j.deadline) {
-		t := j.snapshot.Trip
-		b, lookupErr := q.Supplier.Lookup(attempt, t.RouteID, j.snapshot.BookingID)
-		if lookupErr == nil && b.ID == j.snapshot.BookingID && b.Unissued(t) {
-			return "", "changed"
-		}
-		return "", "unknown"
+	var partial *inventory.PartialUse
+	if errors.As(err, &partial) && j.service != "hotel" && partial.Used > 0 && partial.Used < len(j.snapshot.Trip.Segments) &&
+		partial.Number != "" && len(partial.Number) <= 64 {
+		return issuedService{number: partial.Number, used: partial.Used}, "confirmed"
+	}
+	if errors.Is(err, inventory.ErrUnissuedReleased) {
+		return issuedService{}, "released"
 	}
 	if errors.Is(err, inventory.ErrNotIssued) {
-		return "", "failed"
+		return issuedService{}, "failed"
 	}
-	return "", "unknown"
+	return issuedService{}, "unknown"
 }
 
 func (j issueJob) lockResult(ctx context.Context, tx *sql.Tx, phase string) (bool, error) {
@@ -231,7 +249,7 @@ func (j issueJob) lockResult(ctx context.Context, tx *sql.Tx, phase string) (boo
 	return true, nil
 }
 
-func (q Issuance) finish(ctx context.Context, j issueJob, number, result string, stop bool) error {
+func (q Issuance) finish(ctx context.Context, j issueJob, ticket issuedService, result string, stop bool) error {
 	tx, err := q.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -244,16 +262,11 @@ func (q Issuance) finish(ctx context.Context, j issueJob, number, result string,
 	if !ok {
 		return tx.Commit()
 	}
-	var refund operation
-	if result == "changed" {
-		refund, err = j.cancelBeforeFirstIssue(ctx, tx)
-		if err != nil {
+	if result == "released" {
+		if err = j.cancelUnissued(ctx, tx); err != nil {
 			return err
 		}
-		result = "failed"
-		if refund.payment == "" {
-			result = "unknown"
-		}
+		return tx.Commit()
 	}
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	if j.attempt == 0 || !stop || result == "confirmed" || j.phase == "running" {
@@ -262,14 +275,8 @@ func (q Issuance) finish(ctx context.Context, j issueJob, number, result string,
 			return err
 		}
 	}
-	if refund.payment != "" {
-		if err = tx.Commit(); err != nil {
-			return err
-		}
-		return q.releaseCancelled(ctx, refund)
-	}
 	if result == "confirmed" {
-		err = j.confirm(ctx, tx, number)
+		err = j.confirm(ctx, tx, ticket)
 	} else {
 		err = j.wait(ctx, tx, now, stop)
 	}
@@ -277,38 +284,6 @@ func (q Issuance) finish(ctx context.Context, j issueJob, number, result string,
 		return err
 	}
 	return tx.Commit()
-}
-
-// lockResult уже заблокировал заказ и проверил поколение. При частичной
-// выписке либо отсутствии исходного платежа полный возврат запрещен.
-func (j issueJob) cancelBeforeFirstIssue(ctx context.Context, tx *sql.Tx) (operation, error) {
-	var op operation
-	err := tx.QueryRowContext(ctx, `SELECT p.payment_id FROM payments p JOIN account_trips t USING(order_id)
-    WHERE p.order_id=? AND p.quote_version=? AND p.status='confirmed' AND p.verified_at IS NOT NULL
-    AND t.order_status='issuing' AND NOT EXISTS (SELECT 1 FROM services s WHERE s.order_id=p.order_id
-    AND s.status NOT IN ('issuing','waiting')) FOR UPDATE`, j.order, j.version).Scan(&op.payment)
-	if errors.Is(err, sql.ErrNoRows) {
-		return operation{}, nil
-	}
-	if err != nil {
-		return operation{}, err
-	}
-	op.Key, op.OrderID = op.payment, j.order
-	if err = setIssueDecision(ctx, tx, j.order, false); err != nil {
-		return operation{}, err
-	}
-	for _, line := range j.snapshot.Trip.Quote.Lines {
-		other := issueJob{order: j.order, service: line.ServiceID}
-		if err = other.notify(ctx, tx, "resolve", time.Now().UTC()); err != nil {
-			return operation{}, err
-		}
-	}
-	return op, refundChangedOrder(ctx, tx, op)
-}
-
-func (q Issuance) releaseCancelled(ctx context.Context, op operation) error {
-	b := Billing{Checkout: Checkout{Accounts: q.Accounts, Supplier: q.Supplier}}
-	return b.releaseOrRefer(ctx, op)
 }
 
 func (j issueJob) wait(ctx context.Context, tx *sql.Tx, now time.Time, stop bool) error {
@@ -340,19 +315,25 @@ func (j issueJob) wait(ctx context.Context, tx *sql.Tx, now time.Time, stop bool
 	return j.notify(ctx, tx, "support", now)
 }
 
-func (j issueJob) confirm(ctx context.Context, tx *sql.Tx, number string) error {
+func (j issueJob) confirm(ctx context.Context, tx *sql.Tx, ticket issuedService) error {
 	status := "issued"
 	query := "UPDATE tickets SET ticket_number=? WHERE order_id=? AND service_id=?"
 	if j.service == "hotel" {
 		status = "booked"
 		query = "UPDATE hotel_stays SET booking_number=? WHERE order_id=? AND service_id=?"
 	}
-	r, err := tx.ExecContext(ctx, query, number, j.order, j.service)
+	r, err := tx.ExecContext(ctx, query, ticket.number, j.order, j.service)
 	if err != nil {
 		return err
 	}
 	if n, err := r.RowsAffected(); err != nil || n != 1 {
 		return model.ErrInvalidState
+	}
+	if j.service != "hotel" {
+		if _, err = tx.ExecContext(ctx, `UPDATE ticket_segments SET status=IF(status='used' OR position<=?,'used','issued')
+ WHERE order_id=? AND service_id=?`, ticket.used, j.order, j.service); err != nil {
+			return err
+		}
 	}
 	if _, err = tx.ExecContext(ctx, "UPDATE services SET status=? WHERE order_id=? AND service_id=?", status, j.order, j.service); err != nil {
 		return err
@@ -368,10 +349,7 @@ func (j issueJob) confirm(ctx context.Context, tx *sql.Tx, number string) error 
 			return err
 		}
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE account_trips SET order_status=IF(EXISTS(
-  SELECT 1 FROM services WHERE order_id=? AND status NOT IN ('issued','booked','cancelled','used')
- ),'partial','complete') WHERE order_id=?`, j.order, j.order)
-	return err
+	return updateServiceSummary(ctx, tx, j.order)
 }
 
 func (j issueJob) notify(ctx context.Context, tx *sql.Tx, kind string, now time.Time) error {
