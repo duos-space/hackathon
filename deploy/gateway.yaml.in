@@ -1,0 +1,45 @@
+openapi: 3.0.0
+info:
+  title: Nomads
+  version: 0.3.0
+paths:
+  /:
+    get:
+      x-yc-apigateway-integration:
+        type: http
+        url: https://${ORIGIN_HOST}/
+        headers:
+          Authorization: '${GATEWAY_TOKEN}'
+        query:
+          '*': '*'
+      responses:
+        default:
+          description: Приложение
+  /{path+}:
+    x-yc-apigateway-any-method:
+      parameters:
+        - {name: path, in: path, required: true, schema: {type: string}}
+        - {name: Cookie, in: header, required: false, schema: {type: string}}
+        - {name: Content-Type, in: header, required: false, schema: {type: string}}
+        - {name: Origin, in: header, required: false, schema: {type: string}}
+        - {name: Sec-Fetch-Site, in: header, required: false, schema: {type: string}}
+        - {name: X-Adventure-Generation, in: header, required: false, schema: {type: string}}
+      x-yc-apigateway-integration:
+        type: http
+        url: https://${ORIGIN_HOST}/{path}
+        headers:
+          Authorization: '${GATEWAY_TOKEN}'
+          Cookie: '{Cookie}'
+          Content-Type: '{Content-Type}'
+          Origin: '{Origin}'
+          Sec-Fetch-Site: '{Sec-Fetch-Site}'
+          X-Adventure-Generation: '{X-Adventure-Generation}'
+        omitEmptyHeaders: true
+        query:
+          '*': '*'
+        timeouts:
+          connect: 3
+          read: 10
+      responses:
+        default:
+          description: Ответ приложения со статусом и заголовками сессии

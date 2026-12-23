@@ -41,6 +41,9 @@ func run() error {
 	if err != nil {
 		log.Printf("Каталог недоступен: %v", err)
 	}
+	if err := checkRelease(db, routesCatalog); err != nil {
+		return err
+	}
 	h := routes(db, routesCatalog)
 	dist, err := os.OpenRoot("../frontend/dist")
 	if err == nil {
@@ -57,6 +60,38 @@ func run() error {
 	}
 	log.Printf("HTTP-сервер слушает порт %s", cfg.Port)
 	return serve(ctx, listener, h)
+}
+
+// На стендах не открываем порт до проверки БД и версии каталога.
+// При локальной разработке миграции по-прежнему можно выполнить после старта.
+func checkRelease(db *sql.DB, versions *catalog.Catalog) error {
+	target, hasTarget := os.LookupEnv("RELEASE_TARGET")
+	catalogID, hasCatalog := os.LookupEnv("RELEASE_CATALOG")
+	if !hasTarget && !hasCatalog {
+		return nil
+	}
+	switch target {
+	case "northflank":
+		if os.Getenv("DB_TLS") != "true" {
+			return errors.New("на Northflank обязателен TLS для MySQL")
+		}
+	case "yandex":
+		if os.Getenv("DB_HOST") != "db" || os.Getenv("DB_PORT") != "3306" {
+			return errors.New("на ВМ требуется MySQL в сети Compose")
+		}
+	default:
+		return errors.New("неизвестный RELEASE_TARGET")
+	}
+	if versions == nil || !versions.Ready() || versions.CurrentVersion() != catalogID {
+		return errors.New("каталог не соответствует выпуску")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := checkDatabase(ctx, db); err != nil {
+		logDatabaseFailure(err)
+		return errors.New("БД не готова к запуску")
+	}
+	return nil
 }
 
 func loadCatalog() (*catalog.Catalog, error) {

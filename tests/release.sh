@@ -1,0 +1,172 @@
+#!/usr/bin/env bash
+# Только одноразовые контейнеры. Не читает настройки существующего стенда.
+set -euo pipefail
+umask 077
+cd "$(dirname "$0")/.."
+ROOT=$PWD
+tmp=$(mktemp -d)
+project="nomadstest$(openssl rand -hex 6)"
+export APP_IMAGE=nomads-26-app:local MIGRATION_IMAGE=nomads-26-migrate:local
+export DB_NETWORK="${project}_db" SECRETS_DIR="$tmp" ORIGIN_HOST=localhost
+export GATEWAY_TOKEN=$(openssl rand -hex 32)
+export RELEASE_CATALOG=$(cat backend/internal/catalog/data/current.txt)
+password=$(openssl rand -hex 24)
+unset COMPOSE_PROFILES
+# Доверяем локальному удостоверяющему центру только внутри тестовой сети.
+openssl req -x509 -nodes -newkey rsa:2048 -days 1 -subj /CN=TestCA \
+  -keyout "$tmp/ca.key" -out "$tmp/mysql-ca.crt" 2>/dev/null
+openssl req -nodes -newkey rsa:2048 -subj /CN=db -keyout "$tmp/db.key" -out "$tmp/db.csr" 2>/dev/null
+echo 'subjectAltName=DNS:db' > "$tmp/ext"
+openssl x509 -req -days 1 -in "$tmp/db.csr" -CA "$tmp/mysql-ca.crt" -CAkey "$tmp/ca.key" \
+  -CAcreateserial -extfile "$tmp/ext" -out "$tmp/db.crt"
+chmod 644 "$tmp/mysql-ca.crt" "$tmp/db.crt" "$tmp/db.key"
+# Применяем настройки приложения из фрагмента Northflank.
+jq -r '.runtimeEnvironment | to_entries[] | select(.key != "RELEASE_CATALOG") | "\(.key)=\(.value)"' \
+  deploy/northflank.json.in > "$tmp/reserve.env"
+printf 'DB_USER=reader26\nDB_PASSWORD=%s\nDB_HOST=db\nDB_PORT=3306\nDB_NAME=reserve\n' \
+  "$(openssl rand -hex 24)" >> "$tmp/reserve.env"
+compose() {
+  docker compose --env-file /dev/null -p "$project" -f deploy/compose.yaml -f "$tmp/test.yaml" "$@"
+}
+cat > "$tmp/test.yaml" <<'YAML'
+services:
+  db:
+    image: mysql:8.4
+    command: ["--ssl-ca=/mysql-ca.crt", "--ssl-cert=/db.crt", "--ssl-key=/db.key"]
+    volumes:
+      - ${SECRETS_DIR}/mysql-ca.crt:/mysql-ca.crt:ro
+      - ${SECRETS_DIR}/db.crt:/db.crt:ro
+      - ${SECRETS_DIR}/db.key:/db.key:ro
+    env_file: ${SECRETS_DIR}/db.env
+    networks: [database]
+    healthcheck:
+      test: ["CMD-SHELL", 'MYSQL_PWD="$$MYSQL_PASSWORD" mysql -h 127.0.0.1 -u tester game -e "SELECT 1"']
+      interval: 2s
+      timeout: 4s
+      retries: 60
+  reserve:
+    image: ${APP_IMAGE}
+    env_file: ${SECRETS_DIR}/reserve.env
+    environment:
+      SSL_CERT_FILE: /mysql-ca.crt
+      RELEASE_CATALOG: ${RELEASE_CATALOG}
+    volumes:
+      - ${SECRETS_DIR}/mysql-ca.crt:/mysql-ca.crt:ro
+    networks: [database]
+    ports: ["127.0.0.1::8080"]
+  caddy:
+    ports: !override
+      - "127.0.0.1::443"
+YAML
+cat > "$tmp/db.env" <<ENV
+MYSQL_ROOT_PASSWORD=$(openssl rand -hex 24)
+MYSQL_USER=tester
+MYSQL_PASSWORD=$password
+MYSQL_DATABASE=game
+ENV
+select_database() {
+  printf 'DB_USER=tester\nDB_PASSWORD=%s\nDB_NAME=%s\n' "$password" "$1" > "$tmp/app.env"
+  printf 'GOOSE_DBSTRING=tester:%s@tcp(db:3306)/%s?parseTime=true&multiStatements=true\n' "$password" "$1" > "$tmp/migrate.env"
+}
+select_database game
+docker network create "$DB_NETWORK" >/dev/null
+cleanup() {
+  compose down -v
+  docker network rm "$DB_NETWORK" >/dev/null
+  rm -rf "$tmp"
+}
+trap cleanup EXIT
+compose up -d --wait --wait-timeout 150 db
+query() {
+  compose exec -T db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot -BN'
+}
+expect_refusal() {
+  if compose run --no-deps --rm app >"$tmp/result" 2>&1; then
+    echo 'Запуск с несовместимой схемой разрешен' >&2
+    exit 1
+  fi
+  grep -q 'БД не готова к запуску' "$tmp/result"
+}
+expect_refusal
+source deploy/start.sh
+# При расхождении адресов не должно быть даже таблицы истории Goose.
+sed 's@/game?@/another?@' "$tmp/migrate.env" > "$tmp/wrong.env"
+mv "$tmp/wrong.env" "$tmp/migrate.env"
+if start_release >"$tmp/failure" 2>&1; then exit 1; fi
+grep -q 'Проверьте параметры подключения' "$tmp/failure"
+[[ -z $(query <<< 'SHOW TABLES FROM game') ]]
+select_database game
+# Конфликт DDL должен остановить выпуск до создания приложения.
+query <<< 'CREATE TABLE game.adventures (legacy_id INT)'
+set +e
+(set -e; start_release) >"$tmp/failure" 2>&1
+status=$?
+set -e
+[[ $status != 0 && -z $(compose ps -aq app) ]]
+grep -q '1050' "$tmp/failure"
+query <<< 'DROP TABLE game.adventures'
+start_release
+connect_proxy() {
+  local port
+  port=$(compose port caddy 443)
+  base="https://localhost:${port##*:}"
+  endpoint=$base/api/v1/adventure
+  for attempt in {1..10}; do
+    if compose cp caddy:/data/caddy/pki/authorities/local/root.crt "$tmp/ca.crt" 2>/dev/null &&
+       [[ $(request -o /dev/null -w '%{http_code}' "$base/health") == 403 ]]; then
+      return 0
+    fi
+    sleep 1
+  done
+  return 1
+}
+request() { curl -4 -sS --max-time 8 --cacert "$tmp/ca.crt" "$@"; }
+connect_proxy
+printf 'Authorization: %s\n' "$GATEWAY_TOKEN" > "$tmp/headers"
+api() {
+  request -f -H "@$tmp/headers" -H 'Origin: https://nomads.devs.li' -H 'X-Forwarded-Proto: http' \
+    -H 'Content-Type: application/json' -b "$tmp/cookies" -D "$tmp/response" "$@"
+}
+api "$base/health" | jq -e '.status == "ok"'
+api "$base/" | grep -q '/assets/'
+api -c "$tmp/cookies" "$endpoint" | jq -e '.stage == "form"'
+grep -iq '^Set-Cookie: adventure_session=.*HttpOnly.*Secure' "$tmp/response"
+grep -i '^X-Adventure-Generation:' "$tmp/response" > "$tmp/generation"
+api -H "@$tmp/generation" -X PUT -d @docs/api/fixtures/search.json "$endpoint/search" > "$tmp/offers"
+jq -e '.stage == "offers" and (.offers | length == 3)' "$tmp/offers"
+jq '{revision, offerId: .offers[0].offerId}' "$tmp/offers" > "$tmp/reveal"
+api -H "@$tmp/generation" -d "@$tmp/reveal" "$endpoint/reveal" | jq -S . > "$tmp/state"
+jq -e '.stage == "revealed" and .revision == 2' "$tmp/state"
+
+# У независимого стенда свой пароль, проверяемое имя TLS и пустая БД.
+reserve_password=$(sed -n 's/^DB_PASSWORD=//p' "$tmp/reserve.env")
+query <<SQL
+CREATE DATABASE reserve;
+CREATE USER 'reader26'@'%' IDENTIFIED BY '$reserve_password' REQUIRE SSL;
+GRANT SELECT, INSERT, UPDATE ON reserve.* TO 'reader26'@'%';
+GRANT ALL ON reserve.* TO 'tester'@'%';
+SQL
+select_database reserve
+compose run --rm --no-deps migrate up
+compose up -d reserve
+reserve_url=http://$(compose port reserve 8080)/api/v1/adventure
+curl -fsS --retry 5 --retry-connrefused --retry-delay 1 -H 'X-Forwarded-Proto: https' \
+  -D "$tmp/reserve-headers" "$reserve_url" | jq -e '.stage == "form" and .revision == 0'
+grep -i '^X-Adventure-Generation:' "$tmp/reserve-headers" > "$tmp/second"
+if cmp -s "$tmp/second" "$tmp/generation"; then exit 1; fi
+[[ $(query <<< 'SELECT COUNT(*) FROM reserve.adventures WHERE revision=0') == 1 ]]
+# Восстанавливаем бинарный ключ и снимок в отдельной БД, сверяем ответ целиком.
+compose stop app
+compose exec -T db sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" mysqldump -utester --single-transaction --no-tablespaces --set-gtid-purged=OFF --hex-blob game' > "$tmp/game.dump"
+query <<< "CREATE DATABASE restored; GRANT ALL ON restored.* TO 'tester'@'%';"
+compose exec -T db sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" mysql -utester restored' < "$tmp/game.dump"
+select_database restored
+start_release
+connect_proxy
+api "$endpoint" | jq -S . | cmp - "$tmp/state"
+grep -i '^X-Adventure-Generation:' "$tmp/response" | cmp - "$tmp/generation"
+if grep -iq '^X-Adventure-Session-Created:' "$tmp/response"; then exit 1; fi
+compose stop app
+query <<< 'ALTER TABLE restored.adventures DROP PRIMARY KEY'
+expect_refusal
+echo 'HTTPS, миграция, восстановление сессии и отказ при несовместимой схеме проверены'

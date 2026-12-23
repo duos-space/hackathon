@@ -1,0 +1,28 @@
+{
+  "deployment": {
+    "instances": 1,
+    "external": {"imagePath": "${APP_IMAGE}"}
+  },
+  "ports": [
+    {"name": "web", "internalPort": 8080, "public": true, "protocol": "HTTP"}
+  ],
+  "runtimeEnvironment": {
+    "PORT": "8080",
+    "DB_TLS": "true",
+    "RELEASE_TARGET": "northflank",
+    "RELEASE_CATALOG": "${RELEASE_CATALOG}"
+  },
+  "healthChecks": [
+    {
+      "protocol": "HTTP",
+      "type": "readinessProbe",
+      "path": "/health",
+      "port": 8080,
+      "initialDelaySeconds": 3,
+      "periodSeconds": 5,
+      "timeoutSeconds": 4,
+      "failureThreshold": 2,
+      "successThreshold": 1
+    }
+  ]
+}

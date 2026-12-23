@@ -44,6 +44,12 @@ jobs:
           docker compose up -d --wait --wait-timeout 180 db
           ready
 
+      - name: Rehearse release and restore in isolated MySQL
+        run: |
+          docker image tag "$(docker compose images -q app)" nomads-26-app:local
+          docker build -t nomads-26-migrate:local -f deploy/migrate.Dockerfile backend/migrations
+          bash tests/release.sh
+
   verify:
     runs-on: ubuntu-latest
     timeout-minutes: 12
