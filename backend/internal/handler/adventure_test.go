@@ -52,6 +52,14 @@ func send(t *testing.T, h http.Handler, r *http.Request, status int, code string
 	if w.Code != status || w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("Content-Type") != "application/json" {
 		t.Fatalf("неверный ответ, статус %d вместо %d", w.Code, status)
 	}
+	created := w.Header().Get("X-Adventure-Session-Created")
+	if r.Method == http.MethodGet && status == http.StatusOK && w.Header().Get("Set-Cookie") != "" {
+		if created != "true" {
+			t.Fatal("нет признака новой гостевой сессии")
+		}
+	} else if created != "" {
+		t.Fatal("лишний признак создания гостевой сессии")
+	}
 	if code != "" {
 		var e apiError
 		if json.Unmarshal(w.Body.Bytes(), &e) != nil || e.Code != code || e.Message == "" ||

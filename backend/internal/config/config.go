@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -16,6 +17,24 @@ import (
 type Config struct {
 	Port  string
 	MySQL *mysql.Config
+}
+
+var hostLabel = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$`)
+
+func validHost(host string) bool {
+	if net.ParseIP(host) != nil {
+		return true
+	}
+	name := strings.TrimSuffix(host, ".")
+	if len(name) > 253 || (strings.Count(name, ".") == 3 && strings.Trim(name, "0123456789.") == "") {
+		return false
+	}
+	for _, label := range strings.Split(name, ".") {
+		if !hostLabel.MatchString(label) {
+			return false
+		}
+	}
+	return true
 }
 
 func Load() (Config, error) {
@@ -32,7 +51,7 @@ func Load() (Config, error) {
 	}
 
 	host := os.Getenv("DB_HOST")
-	if net.ParseIP(host) == nil && strings.ContainsAny(host, " \t\r\n/:@?#[]") {
+	if !validHost(host) {
 		return Config{}, errors.New("DB_HOST должен содержать только имя хоста или IP-адрес")
 	}
 	db := mysql.NewConfig()

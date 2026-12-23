@@ -1,0 +1,42 @@
+{
+  "revision": 3,
+  "stage": "travelling",
+  "position": 0,
+  "offers": [],
+  "passport": [],
+  "route": {
+    "destination": "Ярославль",
+    "points": [
+      {
+        "pointId": "p1",
+        "name": "Утренний перрон",
+        "x": 0.08,
+        "y": 0.85
+      },
+      {
+        "pointId": "p2",
+        "name": "Зимний лес",
+        "x": 0.28,
+        "y": 0.55
+      },
+      {
+        "pointId": "p3",
+        "name": "Снежный мост",
+        "x": 0.52,
+        "y": 0.63
+      },
+      {
+        "pointId": "p4",
+        "name": "Вечерние огни",
+        "x": 0.7,
+        "y": 0.34
+      },
+      {
+        "pointId": "p5",
+        "name": "Ярославль",
+        "x": 0.92,
+        "y": 0.16
+      }
+    ]
+  }
+}
