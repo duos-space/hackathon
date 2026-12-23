@@ -73,8 +73,9 @@ func (w Worker) ProcessOne(ctx context.Context) (bool, error) {
 		if err != nil {
 			return false, err
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE notification_deliveries SET due_at=NULL,version=version+1,
- status=IF(status='created','failed',status) WHERE notification_id=? AND channel='sms'`, j.key)
+		// Задача менеджеру не отменяет уже начатую попытку отправки.
+		_, err = tx.ExecContext(ctx, `UPDATE notification_deliveries SET due_at=NULL,
+			status=IF(status='created','failed',status) WHERE notification_id=? AND channel='sms'`, j.key)
 		if err != nil {
 			return false, err
 		}
@@ -106,6 +107,23 @@ func (w Worker) ProcessOne(ctx context.Context) (bool, error) {
 }
 
 func (w Worker) dispatch(ctx context.Context, j job) error {
+	// Последняя проверка перед POST. Только один обработчик может начать
+	// отправку с этой версией. Сетевой вызов выполняется без блокировки БД.
+	start, err := w.DB.ExecContext(ctx, `UPDATE notification_deliveries d
+		JOIN order_notifications n ON n.id=d.notification_id
+		SET d.version=d.version+1, d.due_at=IF(d.channel='sms',n.deadline,NULL)
+		WHERE d.notification_id=? AND d.channel=? AND d.version=? AND d.status='unknown'
+			AND d.due_at>UTC_TIMESTAMP(6) AND n.active AND n.demo_phone=? AND n.event_type=?
+			AND ((d.channel='sms' AND n.manager_at IS NULL AND n.deadline=? AND n.deadline>UTC_TIMESTAMP(6))
+				OR (d.channel='call' AND n.manager_at IS NOT NULL))`,
+		j.key, j.channel, j.version, j.phone, j.code, j.deadline)
+	if err != nil {
+		return err
+	}
+	if count, err := start.RowsAffected(); err != nil || count == 0 {
+		return err
+	}
+	j.version++
 	result := Result{Status: "failed"}
 	t, ok := templates[j.code]
 	if ok && t.urgent && mobile.MatchString(j.phone) && w.Provider != nil &&
@@ -119,11 +137,14 @@ func (w Worker) dispatch(ctx context.Context, j job) error {
 	default:
 		result = Result{Status: "unknown"}
 	}
-	_, err := w.DB.ExecContext(ctx, `UPDATE notification_deliveries
- SET status=?, provider_id=NULLIF(?,''),version=version+1,
- due_at=IF(channel='sms' AND (?<>'delivered' OR UTC_TIMESTAMP(6)>=?),?,NULL)
- WHERE notification_id=? AND channel=? AND version=?`,
-		result.Status, result.ProviderID, result.Status, j.deadline, j.deadline, j.key, j.channel, j.version)
+	// До срока только подтвержденная доставка снимает проверку. После
+	// эскалации оставляем due_at пустым и сохраняем поздний ответ и SID.
+	_, err = w.DB.ExecContext(ctx, `UPDATE notification_deliveries d
+		JOIN order_notifications n ON n.id=d.notification_id
+		SET d.status=?, d.provider_id=NULLIF(?,''), d.version=d.version+1,
+			d.due_at=IF(?='delivered' AND UTC_TIMESTAMP(6)<n.deadline,NULL,d.due_at)
+		WHERE d.notification_id=? AND d.channel=? AND d.version=? AND n.active AND d.status='unknown'`,
+		result.Status, result.ProviderID, result.Status, j.key, j.channel, j.version)
 	return err
 }
 
