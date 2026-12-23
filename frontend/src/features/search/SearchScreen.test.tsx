@@ -221,7 +221,7 @@ it('после смены каталога в новой сессии не ос�
   const excluded = () => screen.getByText('Исключить города', { selector: 'summary' })
   expect(excluded()).toHaveTextContent('1')
   await user.click(searchButton())
-  expect(await screen.findByRole('alert')).toHaveTextContent('Сессия завершилась')
+  expect(await screen.findByRole('alert')).toHaveTextContent('Не удалось подтвердить сессию. Обновите данные.')
   await user.click(screen.getByRole('button', { name: 'Обновить данные' }))
   await waitFor(() => expect(searchButton()).toBeEnabled())
   expect(excluded()).not.toHaveTextContent('1')

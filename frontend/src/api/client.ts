@@ -76,7 +76,7 @@ export function createAdventureClient() {
       if (active !== controller) return
       if (response.status === 401) {
         publish({ adventure: undefined, warning: command
-          ? 'Сессия завершилась. Обновите данные, чтобы начать заново.'
+          ? 'Не удалось подтвердить сессию. Обновите данные.'
           : 'Не удалось восстановить сессию. Проверьте cookie сайта.' })
         return
       }
