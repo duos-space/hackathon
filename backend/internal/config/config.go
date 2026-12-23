@@ -55,6 +55,8 @@ func Load() (Config, error) {
 		return Config{}, errors.New("DB_HOST должен содержать только имя хоста или IP-адрес")
 	}
 	db := mysql.NewConfig()
+	// Драйвер пишет сетевые адреса в stderr. Сервер сам регистрирует безопасную причину сбоя.
+	db.Logger = &mysql.NopLogger{}
 	db.User = os.Getenv("DB_USER")
 	if strings.EqualFold(strings.TrimSpace(db.User), "root") {
 		return Config{}, errors.New("в DB_USER укажите пользователя приложения вместо root")

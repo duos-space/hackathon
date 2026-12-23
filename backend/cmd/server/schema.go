@@ -9,12 +9,16 @@ import (
 	"github.com/go-sql-driver/mysql"
 )
 
-var errSchema = errors.New("схема adventures несовместима с миграцией")
+var (
+	errSchema   = errors.New("схема adventures несовместима с миграцией")
+	errReadOnly = errors.New("MySQL работает только на чтение")
+)
 
 // Проверяем фактические ограничения, не полагаясь на версию в журнале Goose.
 // В MySQL 8.4 CHECK_CLAUSE содержит нормализованное выражение с кавычками.
 const schemaQuery = `
 SELECT
+    @@GLOBAL.read_only OR @@GLOBAL.innodb_read_only OR @@SESSION.transaction_read_only,
     EXISTS (SELECT 1 FROM information_schema.tables
         WHERE table_schema = DATABASE() AND table_name = 'adventures' AND engine = 'InnoDB')
     AND (SELECT COUNT(*) = 1 AND MIN(column_name) = 'session_hash' AND COUNT(sub_part) = 0
@@ -22,6 +26,7 @@ SELECT
         WHERE table_schema = DATABASE() AND table_name = 'adventures' AND index_name = 'PRIMARY')
     AND (SELECT COUNT(*) = 7 FROM information_schema.columns
         WHERE table_schema = DATABASE() AND table_name = 'adventures' AND is_nullable = 'NO'
+            AND generation_expression = ''
         AND (
             (column_name = 'session_hash' AND column_type = 'binary(32)') OR
             (column_name = 'revision' AND column_type = 'bigint unsigned' AND column_default = '0') OR
@@ -59,14 +64,17 @@ func checkDatabase(ctx context.Context, db *sql.DB) error {
 		return err
 	}
 
-	var compatible bool
+	var readOnly, compatible bool
 	err = db.QueryRowContext(ctx, schemaQuery,
 		"(`schema_version` > 0)",
 		"(json_type(`state`) = \\'OBJECT\\')",
 		"(json_type(`state`) = 'OBJECT')",
-	).Scan(&compatible)
+	).Scan(&readOnly, &compatible)
 	if err != nil {
 		return err
+	}
+	if readOnly {
+		return errReadOnly
 	}
 	if !compatible {
 		return errSchema
@@ -78,6 +86,8 @@ func checkDatabase(ctx context.Context, db *sql.DB) error {
 func logDatabaseFailure(err error) {
 	var serverErr *mysql.MySQLError
 	switch {
+	case errors.Is(err, errReadOnly):
+		log.Print("Готовность: MySQL работает только на чтение")
 	case errors.Is(err, errSchema):
 		log.Print("Готовность: несовместимая схема adventures")
 	case errors.Is(err, context.DeadlineExceeded):
