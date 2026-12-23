@@ -2,6 +2,7 @@ import type { ReactNode } from 'react'
 import { CircleHelp, TrainFront, X } from 'lucide-react'
 import { Dialog } from 'radix-ui'
 import { Button } from '@/components/ui/button'
+import { WinterBackground } from './WinterBackground'
 
 function AboutGame() {
   return (
@@ -9,7 +10,7 @@ function AboutGame() {
       <Dialog.Trigger asChild>
         <Button variant="outline" size="sm" className="shrink-0 gap-2 bg-[#142451] px-3 sm:px-5">
           <CircleHelp size={19} aria-hidden="true" />
-          <span className="max-[22rem]:sr-only">Об игре</span>
+          <span className="max-[25rem]:sr-only">Об игре</span>
         </Button>
       </Dialog.Trigger>
       <Dialog.Portal>
@@ -48,7 +49,10 @@ export function AppShell({ children }: { children: ReactNode }) {
           </span>
           Туту Приключение
         </div>
-        <AboutGame />
+        <div className="flex shrink-0 items-center gap-2">
+          <AboutGame />
+          <WinterBackground />
+        </div>
       </header>
       <main className="flex flex-1 flex-col">{children}</main>
     </div>

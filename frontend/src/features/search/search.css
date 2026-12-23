@@ -3,13 +3,14 @@
   padding: 0 5vw 3rem;
 }
 
-.trip-screen::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  background: linear-gradient(90deg, #091a4900 32%, #091a49 62%),
-    url("../../styles/winter-railway.webp") right min(38vw, 59vw - 34vh) bottom / auto 100% no-repeat;
+#root:has(.trip-screen) .winter-background {
+  mask-image: none;
+}
+
+#root:has(.trip-screen) .winter-background img {
+  height: 100%;
+  object-fit: cover;
+  object-position: 65% center;
 }
 
 .trip-layout {
@@ -47,7 +48,7 @@
 }
 
 .trip-intro button {
-  background: #0b20526b;
+  background: #142451bf;
 }
 
 .trip-intro button:hover {
@@ -266,13 +267,19 @@
   margin-block: 0 1rem;
 }
 
-.trip-screen:not(:has(.trip-layout))::before {
-  background: url("../../styles/winter-railway.webp") 65% center / cover;
-}
-
 @media (width >= 64rem) {
-  .trip-screen::before {
+  #root:has(.trip-screen) .winter-background {
     position: fixed;
+  }
+
+  #root:has(.trip-layout) .winter-background {
+    mask-image: linear-gradient(90deg, black 32%, transparent 62%);
+  }
+
+  #root:has(.trip-layout) .winter-background img {
+    width: auto;
+    max-width: none;
+    right: min(38vw, 59vw - 34vh);
   }
 }
 
@@ -299,9 +306,9 @@
     padding-inline: 1rem;
   }
 
-  .trip-screen::before {
-    background: linear-gradient(#07194160 0%, #07194140 57%, #091a49 100%),
-      url("../../styles/winter-railway.webp") 65% top / auto 29rem no-repeat;
+  #root:has(.trip-layout) .winter-background {
+    height: 29rem;
+    mask-image: linear-gradient(#0009 0%, #000b 57%, transparent 100%);
   }
 
   .trip-layout {
