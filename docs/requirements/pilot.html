@@ -114,9 +114,22 @@ function preset(index) {
   return Object.fromEntries(Object.entries(fields).map(([key, row]) => [key, row[index + 1]]))
 }
 function divide(a,b) { return b > 0 ? a/b : null }
-function breakeven(gap, margin) {
-  if (gap <= 0) return 0
-  return margin > 0 ? Math.ceil(gap/margin) : null
+// Запас на накопленную погрешность умножений воронки и расчета сумм.
+// Сравниваем исходные величины до вычитания, без округления до копеек.
+function difference(a,b) {
+  const tolerance = 16 * Number.EPSILON * Math.max(Math.abs(a), Math.abs(b))
+  return Math.abs(a-b) <= tolerance ? 0 : a-b
+}
+function payback(gap, starts, sales, costs) {
+  const margin = divide(difference(sales,costs), starts)
+  if (gap <= 0) return {margin, threshold: 0}
+  if (margin === null || margin <= 0) return {margin, threshold: null}
+
+  // Проверяем, покрывает ли целое число стартов затраты, включая
+  // погрешность исходных сумм при очень малом положительном вкладе.
+  const lower = Math.floor(gap/margin)
+  const covered = lower > 0 && difference(sales, costs + gap*starts/lower) >= 0
+  return {margin, threshold: covered ? lower : lower+1}
 }
 function calculate(p) {
   for (const [key,[label]] of Object.entries(fields)) {
@@ -149,12 +162,13 @@ function calculate(p) {
   const existing = reach*share('control')
   const displaced = existing*p.check*share('rate')
   const delta = profit-displaced
-  const margin = divide(sales-variable,starts)
-  const extra = divide(sales-variable-displaced,starts)
+  const gap = difference(fixed,p.fee)
+  const {margin, threshold: required} = payback(gap, starts, sales, variable)
+  const {margin: extra, threshold: additional} = payback(gap, starts, sales, variable+displaced)
   return {rides,audience,pool,reach,clicks,forms,matches,misses:forms-matches,opens,orders,
     booked,starts,cards,rewarded,empty,finals,sales,revenue,acquisition,fixed,variable,profit,
     existing,displaced,delta,margin,extra,cac:divide(acquisition,starts),
-    required:breakeven(fixed-p.fee,margin),additional:breakeven(fixed-p.fee,extra),
+    required,additional,
     neededFee:Math.max(0,p.fee-delta)}
 }
 function sensitivity(p) {

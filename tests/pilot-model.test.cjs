@@ -70,3 +70,40 @@ test('Чувствительность и проверка границ ввод
     assert.throws(() => calculate({...base, ...invalid}), {name: 'RangeError'})
   }
 })
+
+test('Равные ненулевые комиссия и расходы не покрывают остаток в 90 000 ₽', () => {
+  const p = {...preset(2), support: 718.05}
+  const r = calculate(p)
+  assert.ok(r.sales > 0 && r.variable > 0)
+  assert.equal(r.required, null)
+  assert.equal(r.margin, 0)
+  const noControl = calculate({...p, control: 0})
+  assert.equal(noControl.extra, 0)
+  assert.equal(noControl.additional, null)
+})
+
+test('Точная граница в 2 000 стартов и недостача одной копейки', () => {
+  const p = {...preset(0), fee: 30000, control: 0}
+  for (const [fee, expected] of [[30000, 2000], [29999.99, 2001], [30000.01, 2000]]) {
+    const r = calculate({...p, fee})
+    assert.equal(r.required, expected)
+    assert.equal(r.additional, expected)
+  }
+})
+
+test('Комиссия контроля может обнулить только дополнительный вклад', () => {
+  const p = {...preset(2), click: 100, submit: 100, match: 100, reveal: 100, order: 100, control: 5}
+  const r = calculate({...p, support: 677.45})
+  assert.ok(r.required > 0)
+  assert.equal(r.extra, 0)
+  assert.equal(r.additional, null)
+  assert.equal(calculate({...p, support: 639.20}).additional, 2000)
+})
+
+test('Положительный вклад в копейку на заказ сохраняется при близких суммах', () => {
+  const p = {...preset(2), support: 718.04, control: 0}
+  const r = calculate(p)
+  assert.equal(r.required, 7650000)
+  assert.equal(r.additional, 7650000)
+  assert.equal(calculate({...p, support: 718.06}).required, null)
+})
