@@ -109,6 +109,20 @@ class DemoCatalogTest(unittest.TestCase):
                     self.assertIsNone(svg.find(".//{*}image"))
         self.assertEqual(len(paths), 15)
 
+    def test_postcard_files_match_all_versions(self):
+        referenced = {
+            point["postcard"]["imagePath"]
+            for version in DATA.glob("*.json")
+            for route in read_json(version)["routes"]
+            for point in route["points"]
+        }
+        published = {
+            "/" + path.relative_to(PUBLIC).as_posix()
+            for path in (PUBLIC / "postcards").rglob("*")
+            if path.is_file()
+        }
+        self.assertSetEqual(published, referenced)
+
 
 if __name__ == "__main__":
     unittest.main()
