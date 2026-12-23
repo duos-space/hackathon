@@ -143,6 +143,28 @@ func TestDataIsolation(t *testing.T) {
 	}
 }
 
+func TestOfferTextRejectsCityNamesAndCodes(t *testing.T) {
+	base, _ := fixture(t)
+	for _, city := range base.Dictionaries.Cities {
+		for _, token := range []string{city.ID, city.Label} {
+			for _, field := range []string{"atmosphere", "hints"} {
+				t.Run(field+"/"+token, func(t *testing.T) {
+					d, public := fixture(t)
+					text := "Зима-" + strings.ToUpper(token) + "-снег"
+					if field == "atmosphere" {
+						d.Offers[0].Atmosphere = text
+					} else {
+						d.Offers[0].Hints = []string{"Парк", text}
+					}
+					if c, err := Load(files(t, d), public); err == nil || c.Ready() {
+						t.Fatal("принят конверт с кодом или названием города")
+					}
+				})
+			}
+		}
+	}
+}
+
 func TestInvalidCatalog(t *testing.T) {
 	for name, change := range map[string]func(*dataset){
 		"duplicate city":        func(d *dataset) { d.Dictionaries.Cities[1].ID = "vladimir" },

@@ -72,6 +72,7 @@ func (a Adventure) get(w http.ResponseWriter, r *http.Request) {
 	token := base64.RawURLEncoding.EncodeToString(random[:])
 	session, err := a.Store.Create(r.Context(), sha256.Sum256([]byte(token)))
 	if err == nil {
+		w.Header().Set("X-Adventure-Session-Created", "true")
 		http.SetCookie(w, &http.Cookie{
 			Name: sessionCookie, Value: token, Path: "/api/v1",
 			HttpOnly: true, Secure: secure(r), SameSite: http.SameSiteLaxMode,

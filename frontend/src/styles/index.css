@@ -1,0 +1,120 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Golos Text Variable", system-ui, sans-serif;
+  --color-foreground: #10214b;
+  --color-primary: #ffd36b;
+  --color-primary-foreground: #15234a;
+}
+
+@layer base {
+  body {
+    background: #091a49;
+    color: #fff;
+  }
+}
+
+:focus-visible {
+  outline: 3px solid white;
+  outline-offset: 3px;
+  box-shadow: 0 0 0 8px #182b64;
+}
+
+.connection {
+  padding-top: clamp(0rem, 10svh - 4rem, 1.25rem);
+  padding-bottom: 41svh;
+  font-size: clamp(1rem, 1.45vw, 1.375rem);
+  line-height: 1.45;
+}
+
+.connection::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: url("./winter-railway.webp") center bottom / 100% 100% no-repeat;
+}
+
+#root {
+  position: relative;
+  isolation: isolate;
+}
+
+.connection h1 {
+  font-size: clamp(2.375rem, 5vw, 5rem);
+  line-height: 1.05;
+  overflow-wrap: anywhere;
+}
+
+.signal::before,
+.signal::after {
+  content: "";
+  width: 4rem;
+  height: 1px;
+  background: linear-gradient(to right, transparent, currentColor);
+}
+
+.signal::after {
+  transform: rotate(180deg);
+}
+
+@media (aspect-ratio < 3/2) {
+  .connection::before {
+    background-size: auto 100%;
+    background-position-x: 64%;
+  }
+}
+
+@media (aspect-ratio < 1) {
+  .connection {
+    padding-bottom: 36svh;
+  }
+
+  .connection::before {
+    background-size: auto 79%;
+    background-position-x: 66%;
+    mask-image: linear-gradient(transparent 21%, black 40%);
+  }
+}
+
+@media (width < 28rem) {
+  .connection h1 {
+    font-size: clamp(2rem, 10vw, 2.5rem);
+  }
+}
+
+@media (height < 40rem) {
+  .signal svg {
+    width: 1.75rem;
+    height: 1.75rem;
+  }
+
+  .connection button {
+    min-height: 2.75rem;
+    padding-block: 0.625rem;
+  }
+}
+
+@media (orientation: landscape) and (height < 32rem) {
+  .signal {
+    display: none;
+  }
+
+  .connection h1 {
+    font-size: 2rem;
+  }
+
+  .connection {
+    padding-bottom: 37svh;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}

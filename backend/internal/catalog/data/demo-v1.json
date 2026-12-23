@@ -1,0 +1,655 @@
+{
+  "dictionaries": {
+    "catalogVersion": "demo-v1",
+    "cities": [
+      {
+        "id": "vladimir",
+        "label": "Владимир"
+      },
+      {
+        "id": "kaluga",
+        "label": "Калуга"
+      },
+      {
+        "id": "moscow",
+        "label": "Москва"
+      },
+      {
+        "id": "tula",
+        "label": "Тула"
+      },
+      {
+        "id": "yaroslavl",
+        "label": "Ярославль"
+      }
+    ],
+    "originCityIds": [
+      "moscow"
+    ],
+    "transports": [
+      {
+        "id": "train",
+        "label": "Поезд"
+      }
+    ],
+    "moods": [
+      {
+        "id": "discovery",
+        "label": "Открытия"
+      },
+      {
+        "id": "calm",
+        "label": "Спокойствие"
+      },
+      {
+        "id": "festive",
+        "label": "Праздник"
+      }
+    ]
+  },
+  "demo": {
+    "originCityId": "moscow",
+    "dateFrom": "2026-12-24",
+    "dateTo": "2026-12-26",
+    "durationDays": 3,
+    "budgetRub": 12000,
+    "adults": 2,
+    "children": 1,
+    "maxTravelMinutes": 240,
+    "transport": "train",
+    "excludedCityIds": [
+      "kaluga"
+    ],
+    "visitedCityIds": [],
+    "mood": "discovery"
+  },
+  "offers": [
+    {
+      "id": "option-1",
+      "routeId": "route-1",
+      "originCityId": "moscow",
+      "transport": "train",
+      "dateFrom": "2026-12-24",
+      "dateTo": "2026-12-26",
+      "durationDays": 3,
+      "travelMinutes": 155,
+      "maxAdults": 2,
+      "maxChildren": 1,
+      "adultPriceRub": 3000,
+      "childPriceRub": 3000,
+      "mood": "discovery",
+      "atmosphere": "Тихие улицы",
+      "hints": [
+        "Узор на окне",
+        "Прогулка у воды"
+      ]
+    },
+    {
+      "id": "option-2",
+      "routeId": "route-2",
+      "originCityId": "moscow",
+      "transport": "train",
+      "dateFrom": "2026-12-24",
+      "dateTo": "2026-12-26",
+      "durationDays": 3,
+      "travelMinutes": 120,
+      "maxAdults": 2,
+      "maxChildren": 1,
+      "adultPriceRub": 2000,
+      "childPriceRub": 2000,
+      "mood": "calm",
+      "atmosphere": "Зимняя ярмарка",
+      "hints": [
+        "Горячий чай",
+        "Огни на площади"
+      ]
+    },
+    {
+      "id": "option-3",
+      "routeId": "route-3",
+      "originCityId": "moscow",
+      "transport": "train",
+      "dateFrom": "2026-12-24",
+      "dateTo": "2026-12-26",
+      "durationDays": 3,
+      "travelMinutes": 240,
+      "maxAdults": 2,
+      "maxChildren": 1,
+      "adultPriceRub": 4000,
+      "childPriceRub": 4000,
+      "mood": "festive",
+      "atmosphere": "Снежная сказка",
+      "hints": [
+        "Старый парк",
+        "Резные ворота"
+      ]
+    }
+  ],
+  "routes": [
+    {
+      "id": "route-1",
+      "destinationCityId": "yaroslavl",
+      "points": [
+        {
+          "pointId": "p01",
+          "name": "Абрамцево",
+          "x": 0.11,
+          "y": 0.87,
+          "story": "В усадьбе Абрамцево работали художники разных школ. Здесь Валентин Серов писал «Девочку с персиками», а Михаил Врубель занимался керамикой.",
+          "source": "https://www.tretyakovgallery.ru/events/o/lektsiya-abramtsevo-02-2024/",
+          "task": {
+            "type": "single",
+            "question": "Кто написал «Девочку с персиками»?",
+            "options": [
+              {
+                "id": "a",
+                "text": "Михаил Врубель"
+              },
+              {
+                "id": "b",
+                "text": "Валентин Серов"
+              },
+              {
+                "id": "c",
+                "text": "Илья Репин"
+              }
+            ],
+            "answer": [
+              "b"
+            ]
+          },
+          "postcard": {
+            "title": "Персики из Абрамцева",
+            "imagePath": "/postcards/01.svg"
+          }
+        },
+        {
+          "pointId": "p02",
+          "name": "Сергиев Посад",
+          "x": 0.26,
+          "y": 0.7,
+          "story": "На стенах Троицкого собора в лавре тянутся полосы узорного белого камня. В резьбе повторяются цветы и кресты.",
+          "source": "https://www.stsl.ru/about_lavra/all/troitskiy-sobor/",
+          "task": {
+            "type": "multiple",
+            "question": "Какие два мотива повторяются в резьбе?",
+            "options": [
+              {
+                "id": "a",
+                "text": "Кресты"
+              },
+              {
+                "id": "b",
+                "text": "Корабли"
+              },
+              {
+                "id": "c",
+                "text": "Цветы"
+              }
+            ],
+            "answer": [
+              "a",
+              "c"
+            ]
+          },
+          "postcard": {
+            "title": "Белокаменное кружево",
+            "imagePath": "/postcards/02.svg"
+          }
+        },
+        {
+          "pointId": "p03",
+          "name": "Александров",
+          "x": 0.47,
+          "y": 0.54,
+          "story": "В начале XVI века в Александровской слободе была резиденция Василия III. Позже здесь поселился Иван Грозный. В середине XVII века на месте резиденции основали Успенский монастырь.",
+          "source": "https://ar.culture.ru/ru/subject/nadvratnaya-cerkov-aleksandrovskogo-monastyrya",
+          "task": {
+            "type": "order",
+            "question": "Расставьте события от раннего к позднему.",
+            "options": [
+              {
+                "id": "a",
+                "text": "Основание монастыря"
+              },
+              {
+                "id": "b",
+                "text": "Резиденция Василия III"
+              },
+              {
+                "id": "c",
+                "text": "Переезд Ивана Грозного"
+              }
+            ],
+            "answer": [
+              "b",
+              "c",
+              "a"
+            ]
+          },
+          "postcard": {
+            "title": "Слобода сквозь века",
+            "imagePath": "/postcards/03.svg"
+          }
+        },
+        {
+          "pointId": "p04",
+          "name": "Ростов Великий",
+          "x": 0.75,
+          "y": 0.35,
+          "story": "В центре Ростовского кремля расположен Архиерейский двор. С севера к нему примыкает Соборная площадь, с юга растет Митрополичий сад.",
+          "source": "https://www.rostmuseum.ru/posetitelyam/dostoprimechatelnosti/ansambl-rostovskogo-kremlya/",
+          "task": {
+            "type": "order",
+            "question": "Пройдите кремль с севера на юг. В каком порядке встретятся эти места?",
+            "options": [
+              {
+                "id": "a",
+                "text": "Архиерейский двор"
+              },
+              {
+                "id": "b",
+                "text": "Митрополичий сад"
+              },
+              {
+                "id": "c",
+                "text": "Соборная площадь"
+              }
+            ],
+            "answer": [
+              "c",
+              "a",
+              "b"
+            ]
+          },
+          "postcard": {
+            "title": "Сады Ростовского кремля",
+            "imagePath": "/postcards/04.svg"
+          }
+        },
+        {
+          "pointId": "p05",
+          "name": "Ярославль",
+          "x": 0.89,
+          "y": 0.11,
+          "story": "Ярославская Стрелка лежит там, где Которосль впадает в Волгу. Крутые берега служили защитой городу, а жители укрепили его деревянной крепостью.",
+          "source": "https://visityaroslavia.ru/places/1132",
+          "task": {
+            "type": "single",
+            "question": "Какую реку встречает Волга у Стрелки?",
+            "options": [
+              {
+                "id": "a",
+                "text": "Которосль"
+              },
+              {
+                "id": "b",
+                "text": "Москву"
+              },
+              {
+                "id": "c",
+                "text": "Клязьму"
+              }
+            ],
+            "answer": [
+              "a"
+            ]
+          },
+          "postcard": {
+            "title": "Встреча двух рек",
+            "imagePath": "/postcards/05.svg"
+          }
+        }
+      ]
+    },
+    {
+      "id": "route-2",
+      "destinationCityId": "tula",
+      "points": [
+        {
+          "pointId": "p06",
+          "name": "Царицыно",
+          "x": 0.7,
+          "y": 0.09,
+          "story": "В 1785 году Екатерина II осмотрела резиденцию в Царицыне и осталась недовольна. Работу Василия Баженова продолжил Матвей Казаков. Над прудом поднялся красно-белый дворец с башнями.",
+          "source": "https://tsaritsyno-museum.ru/park/locations/bolshoj-dvorets/",
+          "task": {
+            "type": "single",
+            "question": "Кто возводил Большой дворец после Баженова?",
+            "options": [
+              {
+                "id": "a",
+                "text": "Василий Стасов"
+              },
+              {
+                "id": "b",
+                "text": "Карл Бланк"
+              },
+              {
+                "id": "c",
+                "text": "Матвей Казаков"
+              }
+            ],
+            "answer": [
+              "c"
+            ]
+          },
+          "postcard": {
+            "title": "Башни над прудом",
+            "imagePath": "/postcards/06.svg"
+          }
+        },
+        {
+          "pointId": "p07",
+          "name": "Дубровицы под Подольском",
+          "x": 0.53,
+          "y": 0.29,
+          "story": "У Знаменской церкви в Дубровицах необычный силуэт. Храм венчает корона, а фасады украшают каменные фигуры апостолов.",
+          "source": "https://welcome.mosreg.ru/stories/mesta-dla-fotosessij",
+          "task": {
+            "type": "multiple",
+            "question": "Какие детали помогут узнать храм?",
+            "options": [
+              {
+                "id": "a",
+                "text": "Каменные фигуры апостолов"
+              },
+              {
+                "id": "b",
+                "text": "Корона"
+              },
+              {
+                "id": "c",
+                "text": "Шпиль с корабликом"
+              }
+            ],
+            "answer": [
+              "a",
+              "b"
+            ]
+          },
+          "postcard": {
+            "title": "Корона Дубровиц",
+            "imagePath": "/postcards/07.svg"
+          }
+        },
+        {
+          "pointId": "p08",
+          "name": "Мелихово под Чеховом",
+          "x": 0.39,
+          "y": 0.47,
+          "story": "В подмосковной усадьбе Мелихово Антон Чехов ухаживал за садом и работал над пьесами. Здесь он написал «Чайку» и «Дядю Ваню».",
+          "source": "https://welcome.mosreg.ru/stories/usad-ba-melihovo-literatura-priroda-teatr-i-festival-taks",
+          "task": {
+            "type": "multiple",
+            "question": "Какие две пьесы упомянуты в истории усадьбы?",
+            "options": [
+              {
+                "id": "a",
+                "text": "«Чайка»"
+              },
+              {
+                "id": "b",
+                "text": "«Гроза»"
+              },
+              {
+                "id": "c",
+                "text": "«Дядя Ваня»"
+              }
+            ],
+            "answer": [
+              "a",
+              "c"
+            ]
+          },
+          "postcard": {
+            "title": "Чайка над Мелиховом",
+            "imagePath": "/postcards/08.svg"
+          }
+        },
+        {
+          "pointId": "p09",
+          "name": "Заповедник под Серпуховом",
+          "x": 0.27,
+          "y": 0.66,
+          "story": "В Приокско-Террасном заповеднике в 1948 году создали зубровый питомник. В ноябре туда привезли первого зубра из Польши. В мае 1950 года родились первые телята, Москвитянин и Муравка.",
+          "source": "https://pt-zapovednik.ru/pitomnik/",
+          "task": {
+            "type": "order",
+            "question": "Восстановите историю питомника от первого события к последнему.",
+            "options": [
+              {
+                "id": "a",
+                "text": "Привезли первого зубра"
+              },
+              {
+                "id": "b",
+                "text": "Родились телята"
+              },
+              {
+                "id": "c",
+                "text": "Создали питомник"
+              }
+            ],
+            "answer": [
+              "c",
+              "a",
+              "b"
+            ]
+          },
+          "postcard": {
+            "title": "Зубры у Оки",
+            "imagePath": "/postcards/09.svg"
+          }
+        },
+        {
+          "pointId": "p10",
+          "name": "Тула",
+          "x": 0.37,
+          "y": 0.91,
+          "story": "Первую в Туле фабрику самоваров открыли братья Иван и Назар Лисицыны. Историю этой семьи мастеров хранит музей «Тульские самовары».",
+          "source": "https://museum-tula.ru/muzei/muzej-samovar/news/12044/",
+          "task": {
+            "type": "single",
+            "question": "Что выпускали на фабрике братьев Лисицыных?",
+            "options": [
+              {
+                "id": "a",
+                "text": "Гармони"
+              },
+              {
+                "id": "b",
+                "text": "Самовары"
+              },
+              {
+                "id": "c",
+                "text": "Пряники"
+              }
+            ],
+            "answer": [
+              "b"
+            ]
+          },
+          "postcard": {
+            "title": "Тульское чаепитие",
+            "imagePath": "/postcards/10.svg"
+          }
+        }
+      ]
+    },
+    {
+      "id": "route-3",
+      "destinationCityId": "vladimir",
+      "points": [
+        {
+          "pointId": "p11",
+          "name": "Кусково",
+          "x": 0.08,
+          "y": 0.57,
+          "story": "Дворец в Кускове строили с 1769 по 1775 год под руководством Карла Бланка. Граф Петр Шереметев задумал его для торжественных летних приемов.",
+          "source": "https://kuskovo.ru/eto_interesno/arhitekturno-parkovyj_ansambl_kuskovo/dvorec/",
+          "task": {
+            "type": "single",
+            "question": "В какое время года во дворце собирались принимать гостей?",
+            "options": [
+              {
+                "id": "a",
+                "text": "Зимой"
+              },
+              {
+                "id": "b",
+                "text": "Осенью"
+              },
+              {
+                "id": "c",
+                "text": "Летом"
+              }
+            ],
+            "answer": [
+              "c"
+            ]
+          },
+          "postcard": {
+            "title": "Лето в Кускове",
+            "imagePath": "/postcards/11.svg"
+          }
+        },
+        {
+          "pointId": "p12",
+          "name": "Павловский Посад",
+          "x": 0.29,
+          "y": 0.35,
+          "story": "Павловопосадская платочная мануфактура ведет свою историю с 1795 года. Местным узорным платкам и шалям посвящены целые книги.",
+          "source": "https://platki.ru/about/history",
+          "task": {
+            "type": "single",
+            "question": "В каком веке началась история мануфактуры?",
+            "options": [
+              {
+                "id": "a",
+                "text": "В XVIII веке"
+              },
+              {
+                "id": "b",
+                "text": "В XIX веке"
+              },
+              {
+                "id": "c",
+                "text": "В XX веке"
+              }
+            ],
+            "answer": [
+              "a"
+            ]
+          },
+          "postcard": {
+            "title": "Павловопосадский узор",
+            "imagePath": "/postcards/12.svg"
+          }
+        },
+        {
+          "pointId": "p13",
+          "name": "Орехово-Зуево",
+          "x": 0.52,
+          "y": 0.53,
+          "story": "В городском музее можно узнать о текстильных фабриках Морозовых и об истории футбола. В экспозиции есть и городская, и крестьянская одежда.",
+          "source": "https://welcome.mosreg.ru/museums/orehovo-zuevskij-istoriko-kraevedceskij-muzej",
+          "task": {
+            "type": "multiple",
+            "question": "Какие две темы объединяет экспозиция из рассказа?",
+            "options": [
+              {
+                "id": "a",
+                "text": "О судостроении"
+              },
+              {
+                "id": "b",
+                "text": "О текстильных фабриках"
+              },
+              {
+                "id": "c",
+                "text": "О футболе"
+              }
+            ],
+            "answer": [
+              "b",
+              "c"
+            ]
+          },
+          "postcard": {
+            "title": "Нити Орехово-Зуева",
+            "imagePath": "/postcards/13.svg"
+          }
+        },
+        {
+          "pointId": "p14",
+          "name": "Петушки",
+          "x": 0.68,
+          "y": 0.41,
+          "story": "В 1997 году по инициативе художника Николая Корнилова в Петушках появился музей Петуха. Птицу здесь можно встретить в живописи, графике и изделиях народных мастеров.",
+          "source": "https://www.culture.ru/institutes/2534/muzei-petukha",
+          "task": {
+            "type": "single",
+            "question": "Какой птице посвящен музей?",
+            "options": [
+              {
+                "id": "a",
+                "text": "Журавлю"
+              },
+              {
+                "id": "b",
+                "text": "Петуху"
+              },
+              {
+                "id": "c",
+                "text": "Соколу"
+              }
+            ],
+            "answer": [
+              "b"
+            ]
+          },
+          "postcard": {
+            "title": "Хозяин Петушков",
+            "imagePath": "/postcards/14.svg"
+          }
+        },
+        {
+          "pointId": "p15",
+          "name": "Владимир",
+          "x": 0.92,
+          "y": 0.24,
+          "story": "Андрей Боголюбский перенес столицу княжества из Ростова во Владимир. Затем началось строительство укреплений. В 1164 году завершили Золотые ворота на главном въезде.",
+          "source": "https://www.culture.ru/institutes/13818/zolotye-vorota",
+          "task": {
+            "type": "order",
+            "question": "Расположите события в порядке истории Владимира.",
+            "options": [
+              {
+                "id": "a",
+                "text": "Начали строить укрепления"
+              },
+              {
+                "id": "b",
+                "text": "Завершили Золотые ворота"
+              },
+              {
+                "id": "c",
+                "text": "Перенесли столицу"
+              }
+            ],
+            "answer": [
+              "c",
+              "a",
+              "b"
+            ]
+          },
+          "postcard": {
+            "title": "Золотые ворота",
+            "imagePath": "/postcards/15.svg"
+          }
+        }
+      ]
+    }
+  ]
+}

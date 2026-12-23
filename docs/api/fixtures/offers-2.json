@@ -1,0 +1,92 @@
+{
+  "revision": 1,
+  "stage": "offers",
+  "position": 0,
+  "offers": [
+    {
+      "offerId": "f8Qp9Vx2",
+      "atmosphere": "Тихие улицы",
+      "travelMinutes": 155,
+      "priceRub": 9000,
+      "hints": [
+        "Узор на окне",
+        "Прогулка у воды"
+      ]
+    },
+    {
+      "offerId": "b2Wn4Rm7",
+      "atmosphere": "Зимняя ярмарка",
+      "travelMinutes": 120,
+      "priceRub": 6000,
+      "hints": [
+        "Горячий чай",
+        "Огни на площади"
+      ]
+    }
+  ],
+  "passport": [],
+  "dictionaries": {
+    "catalogVersion": "demo-v1",
+    "cities": [
+      {
+        "id": "vladimir",
+        "label": "Владимир"
+      },
+      {
+        "id": "kaluga",
+        "label": "Калуга"
+      },
+      {
+        "id": "moscow",
+        "label": "Москва"
+      },
+      {
+        "id": "tula",
+        "label": "Тула"
+      },
+      {
+        "id": "yaroslavl",
+        "label": "Ярославль"
+      }
+    ],
+    "originCityIds": [
+      "moscow"
+    ],
+    "transports": [
+      {
+        "id": "train",
+        "label": "Поезд"
+      }
+    ],
+    "moods": [
+      {
+        "id": "discovery",
+        "label": "Открытия"
+      },
+      {
+        "id": "calm",
+        "label": "Спокойствие"
+      },
+      {
+        "id": "festive",
+        "label": "Праздник"
+      }
+    ]
+  },
+  "search": {
+    "originCityId": "moscow",
+    "dateFrom": "2026-12-24",
+    "dateTo": "2026-12-26",
+    "durationDays": 3,
+    "budgetRub": 9000,
+    "adults": 2,
+    "children": 1,
+    "maxTravelMinutes": 240,
+    "transport": "train",
+    "excludedCityIds": [
+      "kaluga"
+    ],
+    "visitedCityIds": [],
+    "mood": "discovery"
+  }
+}

@@ -85,13 +85,11 @@ func routes(db *sql.DB, versions routeCatalog) http.Handler {
 	}
 	mux := http.NewServeMux()
 	checkSchema := func(ctx context.Context) error {
-		// Проверяем доступ к столбцам миграции даже на пустой БД, без чтения сессий.
-		rows, err := db.QueryContext(ctx, `SELECT session_hash, revision, schema_version,
-			catalog_version, state, created_at, updated_at FROM adventures LIMIT 0`)
+		err := checkDatabase(ctx, db)
 		if err != nil {
-			return err
+			logDatabaseFailure(err)
 		}
-		return rows.Close()
+		return err
 	}
 	mux.Handle("GET /health", handler.Health(checkSchema, versions.Ready))
 	adventure := handler.Adventure{

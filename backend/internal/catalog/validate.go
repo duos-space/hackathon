@@ -87,6 +87,15 @@ func (v *Version) validate(public fs.FS) error {
 		v.routes[route.ID] = route
 	}
 
+	cityTokens := make([]string, 0, 2*len(d.Cities))
+	for _, city := range d.Cities {
+		cityTokens = append(cityTokens, strings.ToLower(city.ID), strings.ToLower(strings.TrimSpace(city.Label)))
+	}
+	mentionsCity := func(text string) bool {
+		text = strings.ToLower(text)
+		return slices.ContainsFunc(cityTokens, func(token string) bool { return strings.Contains(text, token) })
+	}
+
 	offers, destinations := ids{}, ids{}
 	for i, o := range v.data.Offers {
 		route, ok := v.routes[o.RouteID]
@@ -98,6 +107,9 @@ func (v *Version) validate(public fs.FS) error {
 			o.MaxAdults < 1 || o.MaxChildren < 0 || o.AdultPriceRub < 1 || o.ChildPriceRub < 0 ||
 			strings.TrimSpace(o.Atmosphere) == "" || len(o.Hints) == 0 || slices.ContainsFunc(o.Hints, blank) {
 			return fmt.Errorf("предложение %d: неверные условия поездки или подсказки", i+1)
+		}
+		if mentionsCity(o.Atmosphere) || slices.ContainsFunc(o.Hints, mentionsCity) {
+			return fmt.Errorf("предложение %d: код или название города в атмосфере или подсказке", i+1)
 		}
 		if matches(demo, o, route.DestinationCityID) {
 			destinations[route.DestinationCityID] = true
