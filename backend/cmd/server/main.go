@@ -46,7 +46,7 @@ func run() error {
 		}
 		return nil
 	}
-	phoneProvider, err := notification.TestTwilio(os.Getenv("TWILIO_TEST_ACCOUNT_SID"), os.Getenv("TWILIO_TEST_AUTH_TOKEN"))
+	telephony, err := notification.TestTwilio(os.Getenv("TWILIO_TEST_ACCOUNT_SID"), os.Getenv("TWILIO_TEST_AUTH_TOKEN"))
 	if err != nil {
 		log.Print("Тестовая телефония отключена: проверьте настройки")
 	}
@@ -99,7 +99,7 @@ func run() error {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		notification.Worker{DB: db, Provider: phoneProvider}.Run(ctx)
+		notification.Worker{DB: db, Provider: telephony}.Run(ctx)
 	}()
 	err = serve(ctx, listener, h)
 	stop()

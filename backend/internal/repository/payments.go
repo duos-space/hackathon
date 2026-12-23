@@ -10,6 +10,7 @@ import (
 
 	"github.com/duos-space/hackathon/backend/internal/checkout"
 	"github.com/duos-space/hackathon/backend/internal/model"
+	"github.com/duos-space/hackathon/backend/internal/notification"
 	"github.com/duos-space/hackathon/backend/internal/payments"
 )
 
@@ -238,7 +239,26 @@ func (b Billing) checkRelease(ctx context.Context, op operation) error {
 func event(ctx context.Context, tx *sql.Tx, op operation, kind, status, action string) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO payment_events(event_id,payment_id,operation_id,kind,status,action)
  VALUES(?,?,?,?,?,?) ON DUPLICATE KEY UPDATE event_id=event_id`, newID(), op.payment, op.Key, kind, status, action)
-	if err != nil || kind != "support" {
+	if err != nil {
+		return err
+	}
+	var message notification.Event
+	err = tx.QueryRowContext(ctx, `SELECT t.order_id,t.account_id,e.event_id,e.occurred_at
+ FROM payment_events e JOIN payments p USING(payment_id) JOIN account_trips t USING(order_id)
+ WHERE e.operation_id=? AND e.kind=? AND e.status=?`, op.Key, kind, status).Scan(&message.OrderID, &message.RecipientID, &message.EventID, &message.OccurredAt)
+	if err != nil {
+		return err
+	}
+	message.Type = status
+	switch {
+	case kind == "payment" && status == "confirmed":
+		message.Type = "paid"
+	case kind == "payment" && status == "failed":
+		message.Type = "payment_failed"
+	case kind == "refund" && status == "confirmed":
+		message.Type = "refunded"
+	}
+	if err = notification.Record(ctx, tx, message); err != nil || kind != "support" {
 		return err
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO manager_case_assignments(case_id)

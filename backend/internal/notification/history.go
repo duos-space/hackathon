@@ -27,20 +27,28 @@ type template struct {
 
 // Never forward free-form text or details from a supplier to a passenger.
 var templates = map[string]template{
-	"paid":             {"payment", "Оплачено", "Проверить заказ", false},
-	"payment_failed":   {"payment", "Оплата отклонена", "Проверить заказ", false},
-	"issued":           {"issue", "Услуга оформлена", "Проверить услуги", false},
-	"waiting":          {"waiting", "Услуга в ожидании", "Следить за статусом", false},
-	"support":          {"support", "Передано менеджеру", "Открыть обращение", false},
-	"document":         {"document", "Документы готовы", "Открыть документы", false},
-	"boarding":         {"boarding", "Посадка открыта", "Открыть билет", false},
-	"cancelled":        {"cancellation", "Услуга отменена", "Проверить заказ", false},
-	"refunded":         {"refund", "Возврат подтвержден", "Проверить заказ", false},
-	"delay":            {"delay", "Риск опоздания", "Проверить время отправления в заказе", true},
-	"rescheduled":      {"change", "Рейс перенесен", "Проверить изменения в заказе", true},
-	"flight_cancelled": {"cancellation", "Рейс отменен", "Связаться с поддержкой", true},
-	"ticket_problem":   {"document", "Требуется проверка билета", "Связаться с поддержкой", true},
-	"reply_required":   {"support", "Менеджер ждет ответа", "Ответить менеджеру в заказе", true},
+	"reservation_changed": {"cancellation", "Оформление отменено. Срок брони истек или условия изменились", "Подобрать поездку заново", false},
+	"refund_pending":      {"refund", "Возврат в обработке", "Проверить заказ", false},
+	"release_unknown":     {"support", "Поддержка проверяет снятие брони", "Проверить заказ", false},
+	"refund_unconfirmed":  {"support", "Поддержка проверяет возврат", "Проверить заказ", false},
+	"payment_unconfirmed": {"support", "Поддержка проверяет оплату", "Проверить заказ", false},
+	"unknown_operation":   {"support", "Поддержка проверяет операцию", "Проверить заказ", false},
+	"paid":                {"payment", "Оплачено", "Проверить заказ", false},
+	"payment_failed":      {"payment", "Оплата отклонена", "Проверить заказ", false},
+	"issued":              {"issue", "Услуга оформлена", "Проверить услуги", false},
+	"waiting":             {"waiting", "Услуга в ожидании", "Следить за статусом", false},
+	"support":             {"support", "Передано менеджеру", "Открыть обращение", false},
+	"document":            {"document", "Документы готовы", "Открыть документы", false},
+	"boarding":            {"boarding", "Посадка открыта", "Открыть билет", false},
+	"cancelling":          {"cancellation", "Отмена в обработке", "Проверить заказ", false},
+	"used":                {"cancellation", "Услуга уже использована, отмена недоступна", "Проверить заказ", false},
+	"cancelled":           {"cancellation", "Услуга отменена", "Проверить заказ", false},
+	"refunded":            {"refund", "Возврат подтвержден", "Проверить заказ", false},
+	"delay":               {"delay", "Риск опоздания", "Проверить время отправления в заказе", true},
+	"rescheduled":         {"change", "Рейс перенесен", "Проверить изменения в заказе", true},
+	"flight_cancelled":    {"cancellation", "Рейс отменен", "Связаться с поддержкой", true},
+	"ticket_problem":      {"document", "Требуется проверка билета", "Связаться с поддержкой", true},
+	"reply_required":      {"support", "Менеджер ждет ответа", "Ответить менеджеру в заказе", true},
 }
 
 type Notification struct {
@@ -129,7 +137,9 @@ func Record(ctx context.Context, tx *sql.Tx, e Event) error {
 }
 
 // History reads the projection for an already authorized order and recipient.
-func History(ctx context.Context, db *sql.DB, order, recipient string) ([]Notification, error) {
+func History(ctx context.Context, db interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, order, recipient string) ([]Notification, error) {
 	rows, err := db.QueryContext(ctx, `SELECT n.event_id,n.event_type,n.occurred_at,COALESCE(n.service_id,''),
  n.deadline,d.channel,d.status FROM order_notifications n
  LEFT JOIN notification_deliveries d ON n.id=d.notification_id

@@ -217,7 +217,13 @@ func checkCheckout(t *testing.T, outcome string) {
 		t.Fatal("неполный маршрут")
 	}
 	name, password := rand.Text(), rand.Text()
-	request("POST", "/accounts", fmt.Sprintf(`{"login":%q,"password":%q,"guestRevision":2}`, name, password), "", 200, &account)
+	if strings.HasPrefix(outcome, "payment-") {
+		var sessionCookie *http.Cookie
+		account, sessionCookie = paymentOwner(t, db, hash, repository.Sessions{DB: db, ValidState: (service.Adventure{Catalog: versions, Inventory: holds.source}).ValidState})
+		cookies = append(cookies, sessionCookie)
+	} else {
+		request("POST", "/accounts", fmt.Sprintf(`{"login":%q,"password":%q,"guestRevision":2}`, name, password), "", 200, &account)
+	}
 	var trip service.TripView
 	path := "/trips/" + account.TripID
 	request("GET", path, "", "", 200, &trip)

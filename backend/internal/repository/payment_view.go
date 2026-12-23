@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"github.com/duos-space/hackathon/backend/internal/notification"
 	"slices"
 	"time"
 
@@ -91,7 +92,7 @@ func (p Profile) paymentView(o order, history []checkout.Event) (any, error) {
 		return nil, err
 	}
 	view["refunds"], view["paidKopecks"], view["refundedKopecks"], view["balanceKopecks"] = refunds, paid, refunded, paid-refunded
-	events, err := p.tx.QueryContext(p.ctx, `SELECT event_id,kind,e.status,action,occurred_at,COALESCE(j.service_id,'') FROM payment_events e
+	events, err := p.tx.QueryContext(p.ctx, `SELECT kind,e.status,occurred_at,COALESCE(j.service_id,'') FROM payment_events e
  JOIN payments p USING(payment_id)
  LEFT JOIN issuance_jobs j ON e.kind='cancellation' AND j.id=e.operation_id AND j.order_id=p.order_id
  WHERE p.order_id=? ORDER BY occurred_at,event_id`, o.OrderID)
@@ -99,20 +100,13 @@ func (p Profile) paymentView(o order, history []checkout.Event) (any, error) {
 		return nil, err
 	}
 	defer events.Close()
-	notes := view["notifications"].([]map[string]any)
+
 	for events.Next() {
-		var id, kind, status, action, service string
+		var kind, status, service string
 		var at time.Time
-		if err = events.Scan(&id, &kind, &status, &action, &at, &service); err != nil {
+		if err = events.Scan(&kind, &status, &at, &service); err != nil {
 			return nil, err
 		}
-		label := paymentLabel(kind, status)
-		if action == "new_search" {
-			action = "Подобрать поездку заново"
-		} else {
-			action = "Проверить заказ"
-		}
-		notes = append(notes, map[string]any{"eventId": id, "kind": kind, "status": label, "action": action, "occurredAt": at, "urgent": false, "deliveries": []any{}})
 		if service == "" {
 			status = kind + "_" + status
 		}
@@ -129,35 +123,13 @@ func (p Profile) paymentView(o order, history []checkout.Event) (any, error) {
 		}
 	}
 	slices.SortStableFunc(history, func(a, b checkout.Event) int { return a.Time.Compare(b.Time) })
-	slices.SortStableFunc(notes, func(a, b map[string]any) int { return a["occurredAt"].(time.Time).Compare(b["occurredAt"].(time.Time)) })
-	view["notifications"], view["history"] = notes, history
-	return view, events.Err()
-}
-
-func paymentLabel(kind, status string) string {
-	switch status {
-	case "confirmed":
-		if kind == "refund" {
-			return "Возврат подтвержден"
-		}
-		return "Оплачено"
-	case "failed":
-		return "Оплата отклонена"
-	case "cancelling":
-		return "Отмена в обработке"
-	case "cancelled":
-		return "Услуга отменена"
-	case "used":
-		return "Услуга уже использована, отмена недоступна"
-	case "reservation_changed":
-		return "Оформление отменено. Срок брони истек или условия изменились"
-	case "refund_pending":
-		return "Возврат в обработке"
-	case "release_unknown":
-		return "Поддержка проверяет снятие брони"
-	case "refund_unconfirmed":
-		return "Поддержка проверяет возврат"
-	default:
-		return "Поддержка проверяет операцию"
+	if err = events.Err(); err != nil {
+		return nil, err
 	}
+	notes, err := notification.History(p.ctx, p.tx, o.OrderID, p.owner)
+	if err != nil {
+		return nil, err
+	}
+	view["notifications"], view["history"] = notes, history
+	return view, nil
 }
