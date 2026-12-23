@@ -138,6 +138,18 @@ func TestMySQLPrepaid(t *testing.T) {
 			}
 		}
 		orderID := want[trip.Session.State.RouteID]
+		// Синтетический заказ без задания поставщика нельзя отменять.
+		if _, err := p.CancelServices(newID(), Cancellation{OrderID: orderID, Version: 2, ServiceIDs: []string{"hotel"}}); !errors.Is(err, model.ErrActionUnavailable) {
+			t.Fatalf("отмена без задания: %v", err)
+		}
+		// У нулевой строки статус платежа остается confirmed даже после отмены.
+		for _, status := range []string{"cancelling", "cancelled", "used"} {
+			exec("UPDATE services SET status=? WHERE order_id=? AND service_id='ticket-slot-1'", status, orderID)
+			if _, err := p.Agree(key, in); !errors.Is(err, ErrDemoMissing) {
+				t.Fatalf("повтор вернул заказ с услугой %s: %v", status, err)
+			}
+		}
+		exec("UPDATE services SET status='issuing' WHERE order_id=?", orderID)
 		exec("UPDATE payments SET status='refund_pending' WHERE order_id=?", orderID)
 		if _, err := p.Agree(key, in); !errors.Is(err, ErrDemoMissing) {
 			t.Fatalf("повтор вернул заказ после начала возврата: %v", err)

@@ -597,6 +597,7 @@ paths:
   /api/v1/orders/{orderId}/cancellations:
     post:
       operationId: cancelServices
+      description: Владелец передает версию оплаченного заказа и уникальные услуги. Ответ отражает текущий статус. Повтор не дублирует отмену. Возврат суммы строки начинается после подтверждения поставщика.
       summary: Отменить указанные услуги до использования и начать возврат
       parameters:
         - { name: orderId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
@@ -1167,7 +1168,7 @@ components:
       required: [quoteVersion, serviceIds]
       properties:
         quoteVersion: { $ref: '#/components/schemas/Version' }
-        serviceIds: { type: array, minItems: 1, uniqueItems: true, items: { $ref: '#/components/schemas/Id' } }
+        serviceIds: { type: array, minItems: 1, uniqueItems: true, items: { type: string, minLength: 1, maxLength: 64, pattern: '^\S(.*\S)?$' } }
     Edit:
       type: object
       additionalProperties: false

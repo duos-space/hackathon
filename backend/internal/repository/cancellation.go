@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/duos-space/hackathon/backend/internal/model"
 	"github.com/duos-space/hackathon/backend/internal/payments"
@@ -108,19 +109,28 @@ func (p Profile) stopIssue(o order, payment, id string) error {
 
 	// Меняем поколение даже при активной аренде. Поздний ответ не может
 	// воскресить билет, а состояние у поставщика проверит обработчик отмены.
-	var job string
-	if err = p.tx.QueryRowContext(p.ctx, `SELECT id FROM issuance_jobs
- WHERE order_id=? AND service_id=? AND quote_version=? FOR UPDATE`, o.OrderID, id, o.Trip.Quote.Version).Scan(&job); err != nil {
+	var hasCase bool
+	job := issueJob{order: o.OrderID, service: id}
+	if err = p.tx.QueryRowContext(p.ctx, `SELECT id,case_id IS NOT NULL FROM issuance_jobs
+ WHERE order_id=? AND service_id=? AND quote_version=? FOR UPDATE`, o.OrderID, id, o.Trip.Quote.Version).Scan(&job.id, &hasCase); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return model.ErrActionUnavailable
+		}
 		return err
 	}
 	if _, err = p.tx.ExecContext(p.ctx, `UPDATE issuance_jobs SET phase='stopped',generation=generation+1,
- lease_until=NULL,run_at=UTC_TIMESTAMP(6) WHERE id=?`, job); err != nil {
+ lease_until=NULL,run_at=UTC_TIMESTAMP(6) WHERE id=?`, job.id); err != nil {
 		return err
 	}
 	if _, err = p.tx.ExecContext(p.ctx, "UPDATE services SET status='cancelling' WHERE order_id=? AND service_id=?", o.OrderID, id); err != nil {
 		return err
 	}
-	return cancellationEvent(p.ctx, p.tx, payment, job, "cancelling")
+	if hasCase {
+		if err = job.notify(p.ctx, p.tx, "resolve", time.Now().UTC()); err != nil {
+			return err
+		}
+	}
+	return cancellationEvent(p.ctx, p.tx, payment, job.id, "cancelling")
 }
 
 func cancellationEvent(ctx context.Context, tx *sql.Tx, payment, job, status string) error {

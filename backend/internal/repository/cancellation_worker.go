@@ -45,7 +45,7 @@ func (q Cancellations) ProcessOne(ctx context.Context) (bool, error) {
 	}
 	defer tx.Rollback()
 	var j issueJob
-	err = j.scan(tx.QueryRowContext(ctx, jobFields+`WHERE phase='stopped' AND run_at<=UTC_TIMESTAMP(6)
+	err = j.scan(tx.QueryRowContext(ctx, jobFields+`FORCE INDEX (ready) WHERE phase='stopped' AND run_at<=UTC_TIMESTAMP(6)
  AND EXISTS (SELECT 1 FROM services s WHERE s.order_id=issuance_jobs.order_id
  AND s.service_id=issuance_jobs.service_id AND s.status='cancelling')
  ORDER BY run_at,id LIMIT 1 FOR UPDATE SKIP LOCKED`))

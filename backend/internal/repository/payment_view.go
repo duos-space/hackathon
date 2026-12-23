@@ -112,17 +112,6 @@ func (p Profile) paymentView(o order, history []checkout.Event) (any, error) {
 		}
 		history = append(history, checkout.Event{Status: status, Time: at, ServiceID: service})
 	}
-	// Последней могла завершиться отмена ожидающей услуги.
-	for i, e := range history {
-		if e.Status == "complete" {
-			for _, done := range history {
-				if done.Status == "cancelled" && done.Time.After(history[i].Time) {
-					history[i].Time = done.Time
-				}
-			}
-		}
-	}
-	slices.SortStableFunc(history, func(a, b checkout.Event) int { return a.Time.Compare(b.Time) })
 	if err = events.Err(); err != nil {
 		return nil, err
 	}
@@ -133,7 +122,19 @@ func (p Profile) paymentView(o order, history []checkout.Event) (any, error) {
 			return nil, err
 		}
 	}
-	slices.SortStableFunc(history, func(a, b checkout.Event) int { return a.Time.Compare(b.Time) })
+	slices.SortStableFunc(history, func(a, b checkout.Event) int {
+		if n := a.Time.Compare(b.Time); n != 0 {
+			return n
+		}
+		// При совпадении меток итог заказа идет после завершения услуги.
+		if a.Status == "complete" && b.Status != "complete" {
+			return 1
+		}
+		if b.Status == "complete" && a.Status != "complete" {
+			return -1
+		}
+		return 0
+	})
 	view["notifications"], view["history"] = notes, history
 	return view, nil
 }

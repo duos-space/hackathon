@@ -30,7 +30,7 @@ func TestMySQLCancellation(t *testing.T) {
 	if os.Getenv("TEST_MYSQL_SCHEMA") != "ready" {
 		t.Skip("нужна изолированная MySQL")
 	}
-	for _, scenario := range []string{"payment-cancel", "payment-cancel-all", "payment-cancel-zero-first", "payment-cancel-zero-last"} {
+	for _, scenario := range []string{"payment-cancel", "payment-cancel-all", "payment-cancel-late", "payment-cancel-manual", "payment-cancel-zero-first", "payment-cancel-zero-last"} {
 		t.Run(scenario, func(t *testing.T) { checkCheckout(t, scenario) })
 	}
 }
@@ -38,12 +38,16 @@ func TestMySQLCancellation(t *testing.T) {
 type cancellationProbe struct {
 	*testHolds
 	fail      bool
+	used      string
 	cancelled map[string]int
 }
 
 func (p *cancellationProbe) CancelService(_ context.Context, trip model.Trip, booking, id string) error {
 	if booking != p.ID || trip.RouteID != p.RouteID {
 		return model.ErrInvalidState
+	}
+	if p.used == id {
+		return model.ErrActionUnavailable
 	}
 	if p.fail {
 		return inventory.ErrUnavailable
@@ -100,10 +104,75 @@ func checkCancellation(t *testing.T, b repository.Billing, provider *testProvide
 		t.Fatal("частично записан неверный запрос")
 	}
 	q := repository.Issuance{Accounts: b.Accounts, Supplier: h}
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := b.DB.ExecContext(ctx, query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec("UPDATE issuance_jobs SET deadline=UTC_TIMESTAMP(6)+INTERVAL 5 MINUTE WHERE order_id=?", id)
+	if outcome == "payment-cancel-late" {
+		// Поставщик уже выписал билет, ответ еще в пути.
+		exec("UPDATE issuance_jobs SET run_at=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND WHERE order_id=? AND service_id=?", id, game)
+		h.crash = func() { cancel("late", 200, game) }
+	}
 	for range 4 {
 		if ok, err := q.ProcessOne(ctx); err != nil || !ok {
 			t.Fatal("выписка", ok, err)
 		}
+	}
+	if outcome == "payment-cancel-late" {
+		if h.issued[game] == "" {
+			t.Fatal("не смоделирована поздняя выписка")
+		}
+		for _, s := range read().Services {
+			if s.ServiceID == game && (s.Status != "cancelling" || s.Details.TicketNumber != "") {
+				t.Fatal("поздний успех восстановил билет")
+			}
+		}
+		run()
+		current := cancel("late", 200, game)
+		if probe.cancelled[game] != 1 || len(current.Refunds) != 1 || current.Refunds[0].ServiceIDs[0] != game {
+			t.Fatal("нет однократной компенсации")
+		}
+		// Поставщик сообщил об использовании другой услуги раньше сервера.
+		probe.used = "hotel"
+		cancel("used", 200, "hotel")
+		run()
+		cancel("again", 409, "hotel")
+		if len(read().Refunds) != 1 {
+			t.Fatal("возврат использованной услуги")
+		}
+		return
+	}
+	if outcome == "payment-cancel-manual" {
+		for range 5 {
+			exec("UPDATE issuance_jobs SET run_at=UTC_TIMESTAMP(6) WHERE order_id=? AND service_id='hotel'", id)
+			if ok, err := q.ProcessOne(ctx); !ok || err != nil {
+				t.Fatal("повтор выписки", err)
+			}
+		}
+		var caseID, actor string
+		if err := b.DB.QueryRow("SELECT j.case_id,t.account_id FROM issuance_jobs j JOIN account_trips t USING(order_id) WHERE j.order_id=? AND j.service_id='hotel'", id).Scan(&caseID, &actor); err != nil {
+			t.Fatal(err)
+		}
+		command := func(action, key string, code int) {
+			t.Helper()
+			exec("UPDATE accounts SET role='manager',permissions=JSON_ARRAY('view','edit') WHERE id=?", actor)
+			request("POST", "/staff/cases/"+caseID+"/actions", fmt.Sprintf(`{"action":%q}`, action), key, code, nil)
+			exec("UPDATE accounts SET role='user',permissions=JSON_ARRAY() WHERE id=?", actor)
+		}
+		command("call", "contact", 200)
+		cancel("manual", 200, "hotel")
+		var active int
+		if err := b.DB.QueryRow("SELECT COUNT(*) FROM notification_deliveries d JOIN order_notifications n ON n.id=d.notification_id WHERE n.order_id=? AND n.active AND d.channel='call'", id).Scan(&active); err != nil || active != 0 {
+			t.Fatal("остался активный звонок", active, err)
+		}
+		run()
+		command("close", "before-refund", 409)
+		advance()
+		command("close", "after-refund", 200)
+		return
 	}
 	var revision struct{ Revision uint64 }
 	request("GET", "/adventure", "", "", 200, &revision)

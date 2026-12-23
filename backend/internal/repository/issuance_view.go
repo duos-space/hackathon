@@ -14,7 +14,7 @@ type issuedLine struct {
 	id, status, phase, caseID, number string
 	retries                           int
 	scheduled, created                time.Time
-	waiting, confirmed                sql.NullTime
+	waiting, confirmed, cancelled     sql.NullTime
 }
 
 func (p Profile) issuanceView(o order, history []checkout.Event) (map[string]any, error) {
@@ -24,10 +24,11 @@ func (p Profile) issuanceView(o order, history []checkout.Event) (map[string]any
 	}
 	rows, err := p.tx.QueryContext(p.ctx, `SELECT j.service_id,s.status,j.phase,COALESCE(j.case_id,''),COALESCE(t.ticket_number,h.booking_number,''),
  COALESCE((SELECT MAX(attempt) FROM issuance_attempts WHERE job_id=j.id),0), j.run_at,j.created_at,
- a.occurred_at,j.confirmed_at
+ a.occurred_at,j.confirmed_at,e.occurred_at
  FROM issuance_jobs j JOIN services s USING(order_id,service_id)
  LEFT JOIN tickets t USING(order_id,service_id)
  LEFT JOIN hotel_stays h USING(order_id,service_id)
+ LEFT JOIN payment_events e ON e.operation_id=j.id AND e.kind='cancellation' AND e.status='cancelled'
  LEFT JOIN issuance_attempts a ON a.job_id=j.id AND a.attempt=0 AND a.result<>'confirmed'
  WHERE j.order_id=? AND j.quote_version=? ORDER BY j.created_at,j.service_id`, o.OrderID, o.Trip.Quote.Version)
 	if err != nil {
@@ -39,7 +40,7 @@ func (p Profile) issuanceView(o order, history []checkout.Event) (map[string]any
 	var first, last time.Time
 	for rows.Next() {
 		var l issuedLine
-		if err = rows.Scan(&l.id, &l.status, &l.phase, &l.caseID, &l.number, &l.retries, &l.scheduled, &l.created, &l.waiting, &l.confirmed); err != nil {
+		if err = rows.Scan(&l.id, &l.status, &l.phase, &l.caseID, &l.number, &l.retries, &l.scheduled, &l.created, &l.waiting, &l.confirmed, &l.cancelled); err != nil {
 			return nil, err
 		}
 		if len(byID) == 0 {
@@ -48,6 +49,9 @@ func (p Profile) issuanceView(o order, history []checkout.Event) (map[string]any
 		byID[l.id] = l
 		if l.waiting.Valid {
 			history = append(history, checkout.Event{Status: "waiting", ServiceID: l.id, Time: l.waiting.Time})
+		}
+		if l.cancelled.Valid && l.cancelled.Time.After(last) {
+			last = l.cancelled.Time
 		}
 		if l.confirmed.Valid {
 			issued := "issued"
@@ -73,6 +77,7 @@ func (p Profile) issuanceView(o order, history []checkout.Event) (map[string]any
 		history = append(history, checkout.Event{Status: "partial", Time: first})
 	}
 	if o.OrderStatus == "complete" {
+		view["readiness"].(map[string]any)["reasons"] = []string{"boarding_closed"}
 		history = append(history, checkout.Event{Status: "complete", Time: last})
 	}
 	view["acceptedVersion"] = o.Trip.Quote.Version
