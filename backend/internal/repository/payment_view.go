@@ -51,17 +51,6 @@ func (p Profile) paymentView(o order, history []checkout.Event) (any, error) {
 		return nil, err
 	}
 	history = view["history"].([]checkout.Event)
-	if o.OrderStatus == "cancelled" {
-		var releasing bool
-		if err = p.tx.QueryRowContext(p.ctx, "SELECT EXISTS(SELECT 1 FROM checkout_holds WHERE order_id=? AND state='releasing')", o.OrderID).Scan(&releasing); err != nil {
-			return nil, err
-		}
-		if releasing {
-			for _, s := range view["services"].([]map[string]any) {
-				s["reservation"] = map[string]any{"status": "releasing"}
-			}
-		}
-	}
 	// Старый отказ остается в истории. Обновленная бронь ожидает
 	// согласования уже другой версии, у которой еще нет платежа.
 	if payment.Status != "failed" || payment.Version == o.Trip.Quote.Version {

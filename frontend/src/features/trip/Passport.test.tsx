@@ -1,5 +1,5 @@
 import { StrictMode } from 'react'
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 import { App } from '@/App'
@@ -165,7 +165,7 @@ it('оставляет пятую историю доступной, отпра�
   expect(button('Последняя история')).toBeDisabled()
   expect(button(/На карте, Ярославль/)).toBeDisabled()
   expect(button(/Ярославль.*Текущая остановка/)).toBeDisabled()
-  expect(request).toHaveBeenCalledTimes(2)
+  await waitFor(() => expect(request).toHaveBeenCalledTimes(2))
   expect(request).toHaveBeenLastCalledWith(endpoint + '/finish',
     expect.objectContaining({ method: 'POST', body: JSON.stringify({ revision: arrived.revision }) }))
   expect(screen.queryByText('Поездка завершена')).toBeNull()

@@ -9,12 +9,14 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/duos-space/hackathon/backend/internal/catalog"
 	"github.com/duos-space/hackathon/backend/internal/checkout"
 	"github.com/duos-space/hackathon/backend/internal/config"
+	"github.com/duos-space/hackathon/backend/internal/gateway"
 	"github.com/duos-space/hackathon/backend/internal/handler"
 	"github.com/duos-space/hackathon/backend/internal/inventory"
 	"github.com/duos-space/hackathon/backend/internal/notification"
@@ -99,28 +101,30 @@ func run() error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if provider != nil {
-		go billing.Run(ctx, wake)
+	key := os.Getenv("TRIP_GATEWAY_KEY")
+	if key != "" && len(key) < 32 {
+		return errors.New("TRIP_GATEWAY_KEY должен содержать не менее 32 байт")
 	}
-	if os.Getenv("SUPPLIER_URL") != "" {
-		cleanup := repository.Checkout{Accounts: repository.Accounts{DB: db}, Supplier: supplier}
-		go (repository.Cancellations{DB: db, Supplier: supplier}).Run(ctx)
-		go cleanup.RunCleanup(ctx)
-		go (repository.Issuance{Accounts: cleanup.Accounts, Supplier: supplier}).Run(ctx)
-	}
+	h = withTripEvents(ctx, h, db, routesCatalog, key)
 	listener, err := net.Listen("tcp", ":"+cfg.Port)
 	if err != nil {
 		return err
 	}
 	log.Printf("HTTP-сервер слушает порт %s", cfg.Port)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		notification.Worker{DB: db, Provider: telephony}.Run(ctx)
-	}()
+	var workers sync.WaitGroup
+	workers.Go(func() { notification.Worker{DB: db, Provider: telephony}.Run(ctx) })
+	if provider != nil {
+		workers.Go(func() { billing.Run(ctx, wake) })
+	}
+	if os.Getenv("SUPPLIER_URL") != "" {
+		cleanup := repository.Checkout{Accounts: repository.Accounts{DB: db}, Supplier: supplier}
+		workers.Go(func() { cleanup.RunCleanup(ctx) })
+		workers.Go(func() { (repository.Cancellations{DB: db, Supplier: supplier}).Run(ctx) })
+		workers.Go(func() { (repository.Issuance{Accounts: cleanup.Accounts, Supplier: supplier}).Run(ctx) })
+	}
 	err = serve(ctx, listener, h)
 	stop()
-	<-done
+	workers.Wait()
 	return err
 }
 
@@ -182,6 +186,24 @@ func billingRoutesAt(db *sql.DB, versions *catalog.Catalog, source inventory.Sou
 	adventure := handler.Adventure{Store: sessions, Game: game}
 	mux.Handle("/api/v1/", adventure.Handler())
 	return mux, repository.Billing{Checkout: repository.Checkout{Accounts: accounts.Store, Game: game, Supplier: supplier}, Provider: provider}
+}
+
+func withTripEvents(ctx context.Context, app http.Handler, db *sql.DB, versions *catalog.Catalog, key string) http.Handler {
+	if versions == nil {
+		versions = &catalog.Catalog{}
+	}
+	mux := http.NewServeMux()
+	mux.Handle("/", app)
+	positions := handler.Positions{Store: repository.Positions{DB: db}, Game: service.Adventure{Catalog: versions}}
+	mux.HandleFunc("GET /api/v1/trips/{tripId}/position", positions.Snapshot)
+	if key == "" {
+		mux.HandleFunc("GET /api/v1/trip-events", positions.Socket)
+	} else {
+		stream := handler.TripGateway{Positions: positions, Connections: repository.Connections{DB: db}, Client: gateway.New(), Secret: key}
+		mux.Handle("POST /api/internal/trip-events", stream)
+		go stream.Run(ctx)
+	}
+	return mux
 }
 
 func serve(ctx context.Context, listener net.Listener, h http.Handler) error {

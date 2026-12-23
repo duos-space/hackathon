@@ -178,13 +178,7 @@ func (b Billing) savePayment(ctx context.Context, op operation, r payments.Resul
 		return e
 	}
 	if status == "failed" {
-		if _, err = tx.ExecContext(ctx, "UPDATE account_trips SET order_status='draft' WHERE order_id=?", op.OrderID); err != nil {
-			return err
-		}
-		if _, err = tx.ExecContext(ctx, "UPDATE services SET status='draft',reservation_expires_at=NULL WHERE order_id=?", op.OrderID); err != nil {
-			return err
-		}
-		if _, err = tx.ExecContext(ctx, "UPDATE checkout_holds SET state='releasing' WHERE order_id=? AND state='held'", op.OrderID); err != nil {
+		if err = dropHolds(ctx, tx, op.OrderID); err != nil {
 			return err
 		}
 	}

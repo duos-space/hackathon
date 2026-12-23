@@ -139,10 +139,13 @@ func cancellationEvent(ctx context.Context, tx *sql.Tx, payment, job, status str
 
 // Ожидающие соседи должны остаться доступны работнику выписки.
 func updateServiceSummary(ctx context.Context, tx *sql.Tx, id string) error {
-	_, err := tx.ExecContext(ctx, `UPDATE account_trips SET order_status=(
- SELECT CASE WHEN MIN(status='cancelled') THEN 'cancelled'
+	var status string
+	err := tx.QueryRowContext(ctx, `SELECT CASE WHEN MIN(status='cancelled') THEN 'cancelled'
  WHEN MIN(status IN ('cancelled','cancelling')) THEN 'cancelling'
  WHEN MIN(status IN ('issued','booked','used','cancelled')) THEN 'complete'
- ELSE 'partial' END FROM services WHERE order_id=?) WHERE order_id=?`, id, id)
-	return err
+ ELSE 'partial' END FROM services WHERE order_id=? FOR UPDATE`, id).Scan(&status)
+	if err != nil {
+		return err
+	}
+	return setOrderStatus(ctx, tx, id, status)
 }

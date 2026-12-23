@@ -21,38 +21,31 @@ type Quote struct {
 
 type object = map[string]any
 
+type ServiceState struct {
+	Reservation string
+	Deadline    time.Time
+	Services    map[string]string
+	Segments    map[string]map[string]string
+}
+
 // View отдает только публичные поля заказа. Ключ поставщика и реквизиты
 // профилей не входят в проекцию.
-func (s Snapshot) View(tripID, status string, history []Event) map[string]any {
+func (s Snapshot) View(tripID, status string, history []Event, state ServiceState) map[string]any {
 	t := s.Trip
 	quote := Quote{Quote: t.Quote, Changes: s.Changes}
 	if quote.Changes == nil {
 		quote.Changes = []string{}
 	}
-	reservation := object{"status": "pending"}
-	if status == "reserved" || status == "paying" || status == "issuing" {
-		if time.Now().Before(t.ExpiresAt) {
-			quote.ValidUntil = &t.ExpiresAt
-			reservation = object{"status": "held", "expiresAt": t.ExpiresAt}
-		} else {
-			reservation = object{"status": "expired"}
-			if status == "reserved" {
-				status = "draft"
+	reservation := object{"status": state.Reservation}
+	if state.Reservation == "held" {
+		if time.Now().Before(state.Deadline) {
+			reservation["expiresAt"] = state.Deadline
+			if status == "reserved" || status == "paying" {
+				quote.ValidUntil = &state.Deadline
 			}
+		} else {
+			reservation["status"] = "expired"
 		}
-	}
-	state := "draft"
-	if quote.ValidUntil != nil {
-		state = "reserved"
-	}
-	if status == "cancelled" {
-		state = "cancelled"
-		reservation = object{"status": "released"}
-	}
-	serviceState := state
-	if status == "issuing" {
-		serviceState = "issuing"
-		state = "reserved"
 	}
 	services := []object{}
 	gameLeg := ""
@@ -65,7 +58,7 @@ func (s Snapshot) View(tripID, status string, history []Event) map[string]any {
 			}
 		}
 		item := object{"serviceId": line.ServiceID, "cancellationTerms": t.Cancellation, "tariff": t.Tariff,
-			"status": serviceState, "reservation": reservation, "verification": "pending", "retries": 0, "access": access}
+			"status": state.Services[line.ServiceID], "reservation": reservation, "verification": "pending", "retries": 0, "access": access}
 		if t.Tariff == "" {
 			item["tariff"] = "Демо"
 		}
@@ -93,7 +86,7 @@ func (s Snapshot) View(tripID, status string, history []Event) map[string]any {
 				}
 				legs = append(legs, object{"segmentId": l.ID, "number": l.Number, "transport": kind,
 					"from": l.From, "to": l.To, "departure": l.Departure, "arrival": l.Arrival, "fromZone": l.Departure.Format("-07:00"),
-					"toZone": l.Arrival.Format("-07:00"), "seat": l.Seats[slot], "status": state})
+					"toZone": l.Arrival.Format("-07:00"), "seat": l.Seats[slot], "status": state.Segments[line.ServiceID][l.ID]})
 			}
 			item["details"] = object{"passengerId": slot, "carrier": "Демо-перевозчик", "segments": legs}
 			if access == "early" {

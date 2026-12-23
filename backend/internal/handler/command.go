@@ -74,7 +74,12 @@ func readCommand(w http.ResponseWriter, r *http.Request, fields parameters, opti
 		return invalid
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxCommandBytes)
-	d := json.NewDecoder(r.Body)
+	return readFields(r.Body, fields, optional...)
+}
+
+func readFields(body io.Reader, fields parameters, optional ...string) service.ValidationError {
+	invalid := service.ValidationError{"body": "Передайте один JSON-объект с полями команды."}
+	d := json.NewDecoder(body)
 	open, err := d.Token()
 	if err != nil || open != json.Delim('{') {
 		return invalid

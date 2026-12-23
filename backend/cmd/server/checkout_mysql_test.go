@@ -11,7 +11,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -50,6 +52,7 @@ type testHolds struct {
 	beforeReserve func()
 	beforeLookup  func()
 	held          bool
+	delayRelease  bool
 	calls         int
 }
 
@@ -132,7 +135,7 @@ func (h *testHolds) Release(_ context.Context, route, id string, slots []model.S
 	if len(slots) != 3 || slots[0].Child || slots[1].Child || !slots[2].Child {
 		return model.ErrInvalidState
 	}
-	if h.scenario == "lost" {
+	if h.scenario == "lost" || h.delayRelease {
 		return inventory.ErrUnavailable
 	}
 	if h.ID == id && route == h.RouteID {
@@ -228,7 +231,7 @@ func checkCheckout(t *testing.T, outcome string) {
 		cleanup("DELETE a FROM issuance_attempts a JOIN issuance_jobs j ON j.id=a.job_id WHERE j.order_id=?", order.OrderID)
 		cleanup("DELETE FROM issuance_jobs WHERE order_id=?", order.OrderID)
 		cleanup("DELETE FROM account_trips WHERE account_id=?", account.AccountID)
-		for _, table := range []string{"checkout_holds", "checkout_versions", "passengers", "fee_allocations", "discount_allocations", "fees", "discounts", "fare_lines", "room_nights", "hotel_stays", "ticket_segments", "tickets", "service_slots", "rail_segments", "flight_segments", "segments", "order_slots", "services", "quotes", "orders"} {
+		for _, table := range []string{"checkout_events", "checkout_holds", "checkout_versions", "passengers", "fee_allocations", "discount_allocations", "fees", "discounts", "fare_lines", "room_nights", "hotel_stays", "ticket_segments", "tickets", "service_slots", "rail_segments", "flight_segments", "segments", "order_slots", "services", "quotes", "orders"} {
 			cleanup("DELETE FROM "+table+" WHERE order_id=?", order.OrderID)
 		}
 		cleanup("DELETE FROM profile_operations WHERE owner_id=?", account.AccountID)
@@ -306,6 +309,55 @@ func checkCheckout(t *testing.T, outcome string) {
 	}
 	game := service.Adventure{Catalog: versions, Inventory: holds.source}
 	c := repository.Checkout{Accounts: repository.Accounts{DB: db, Games: repository.Sessions{DB: db, ValidState: game.ValidState, BoardingTime: clock}}, Game: game, Supplier: holds}
+	if outcome == "issue" {
+		checkLateReservation(t, c, token, repository.Refresh{OrderID: id, Version: 1, Consents: inputs})
+	}
+	checkState := func(status, service, hold string, wantHistory string) {
+		t.Helper()
+		var detail struct {
+			Status   string
+			History  []checkout.Event
+			Services []struct {
+				ServiceID, Status string
+				Reservation       struct {
+					Status    string
+					ExpiresAt *time.Time
+				}
+				Details struct{ Segments []struct{ Status string } }
+			}
+		}
+		request("GET", path, "", "", 200, &detail)
+		var events []string
+		for _, e := range detail.History {
+			events = append(events, e.Status)
+			if e.Time.IsZero() {
+				t.Fatal("нет времени события")
+			}
+		}
+		if detail.Status != status || strings.Join(events, ",") != wantHistory {
+			t.Errorf("статус %s, история %v, ожидалось %s", detail.Status, events, wantHistory)
+		}
+		if len(detail.Services) != 4 {
+			t.Fatal("неполный заказ")
+		}
+		segment := service
+		if service == "issuing" {
+			segment = "reserved"
+		}
+		for _, item := range detail.Services {
+			if item.Status != service || item.Reservation.Status != hold || (item.Reservation.ExpiresAt != nil) != (hold == "held") {
+				t.Errorf("%s: услуга %s, резерв %s, ожидались %s и %s", item.ServiceID, item.Status, item.Reservation.Status, service, hold)
+			}
+			if item.ServiceID != "hotel" && len(item.Details.Segments) != 2 {
+				t.Fatal("неполный билет")
+			}
+			for _, leg := range item.Details.Segments {
+				if leg.Status != segment {
+					t.Errorf("сегмент %s вместо %s", leg.Status, segment)
+				}
+			}
+		}
+	}
 	for _, tc := range []struct {
 		name string
 		code int
@@ -422,6 +474,8 @@ func checkCheckout(t *testing.T, outcome string) {
 	if holds.held {
 		t.Fatal("отзыв согласия оставил резерв")
 	}
+	const withdrawn = "draft,reserved,draft,reserved,draft"
+	checkState("draft", "draft", "released", withdrawn)
 	request("POST", path+"/payments", fmt.Sprintf(`{"quoteVersion":3,"totalKopecks":%d,"currency":"RUB"}`, plan.Total), "rejected", 409, nil)
 	inputs[2].Accepted = true
 	refresh(3, "confirmed", 200)
@@ -436,6 +490,8 @@ func checkCheckout(t *testing.T, outcome string) {
 	if payments != 1 {
 		t.Fatal("повторная оплата")
 	}
+	const paying = withdrawn + ",reserved,paying"
+	checkState("paying", "reserved", "held", paying)
 	decisions := 0
 	record := func(tx *sql.Tx, s checkout.Snapshot, issue bool) error {
 		if issue != (outcome == "issue") || s.BookingID != holds.ID {
@@ -453,6 +509,14 @@ func checkCheckout(t *testing.T, outcome string) {
 		t.Fatal("неизвестный статус", err)
 	}
 	holds.scenario = ""
+	if outcome == "issue" {
+		failed := errors.New("не удалось записать решение")
+		err = c.BeforeIssue(ctx, id, approved, func(*sql.Tx, checkout.Snapshot, bool) error { return failed })
+		if !errors.Is(err, failed) {
+			t.Fatal("сбой записи решения", err)
+		}
+		checkState("paying", "reserved", "held", paying)
+	}
 	if outcome != "issue" {
 		switch outcome {
 		case "guest":
@@ -461,9 +525,17 @@ func checkCheckout(t *testing.T, outcome string) {
 			holds.ExpiresAt = time.Now()
 		default:
 			holds.Services[1].Status = "cancelled"
+			holds.delayRelease = true
 		}
-		if err = c.BeforeIssue(ctx, id, approved, record); !errors.Is(err, model.ErrQuoteChanged) || decisions != 1 || holds.held {
+		if err = c.BeforeIssue(ctx, id, approved, record); !errors.Is(err, model.ErrQuoteChanged) || decisions != 1 || holds.held != holds.delayRelease {
 			t.Fatal("не снят остаток", err)
+		}
+		if holds.delayRelease {
+			checkState("cancelled", "cancelled", "releasing", paying+",cancelled")
+			holds.delayRelease = false
+			if err = c.Reconcile(ctx); err != nil || holds.held {
+				t.Fatal("повтор снятия", err)
+			}
 		}
 	} else if err = c.BeforeIssue(ctx, id, approved, record); err != nil || decisions != 1 {
 		t.Fatal("решение о выписке", err)
@@ -471,14 +543,105 @@ func checkCheckout(t *testing.T, outcome string) {
 	if err = c.BeforeIssue(ctx, id, approved, record); !errors.Is(err, model.ErrQuoteChanged) || decisions != 1 {
 		t.Fatal("повтор выписки", err)
 	}
-	request("GET", path, "", "", 200, &order)
 	if outcome == "issue" {
+		checkState("issuing", "issuing", "held", paying+",issuing")
 		checkJobCount(t, db, id, 4)
 		checkIssuance(t, db, holds, id, account.AccountID, request)
 	} else {
 		checkJobCount(t, db, id, 0)
+		checkState("cancelled", "cancelled", "released", paying+",cancelled")
 	}
-	if outcome != "issue" && order.Status != "cancelled" {
-		t.Fatal("заказ остался в оплате")
+}
+
+func checkLateReservation(t *testing.T, c repository.Checkout, token [32]byte, in repository.Refresh) {
+	t.Helper()
+	var mu sync.Mutex
+	var booking inventory.Booking
+	visible := false
+	reads := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var cmd struct{ Action, BookingID, ServiceID string }
+		if r.Method == "POST" && json.NewDecoder(r.Body).Decode(&cmd) != nil {
+			t.Error("неверная команда")
+			return
+		}
+		key := path.Base(r.URL.Path)
+		mu.Lock()
+		if cmd.Action == "reserve" {
+			booking = inventory.Booking{Demo: true, ID: key, RouteID: strings.Split(r.URL.Path, "/")[3]}
+			for _, id := range []string{"ticket-a1", "ticket-a2", "ticket-a3", "hotel"} {
+				booking.Services = append(booking.Services, inventory.ReservedService{ID: id, Status: "reserved"})
+			}
+			mu.Unlock()
+			// Поставщик обрабатывает запрос дольше тайм-аута клиента.
+			select {
+			case <-r.Context().Done():
+			case <-time.After(4 * time.Second):
+			}
+			return
+		}
+		defer mu.Unlock()
+		if r.Method == "GET" {
+			if key != booking.ID {
+				t.Error("изменился ключ сверки")
+			}
+			reads++
+			if !visible {
+				w.WriteHeader(404)
+				fmt.Fprint(w, `{"code":"not_found"}`)
+				return
+			}
+		} else {
+			if cmd.Action != "cancel" || cmd.BookingID != booking.ID {
+				t.Error("неверная отмена")
+			}
+			for i, s := range booking.Services {
+				if s.ID == cmd.ServiceID {
+					booking.Services[i].Status = "cancelled"
+				}
+			}
+		}
+		json.NewEncoder(w).Encode(booking)
+	}))
+	defer server.Close()
+	client, err := inventory.NewReservations(server.URL, strings.Repeat("x", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Supplier = client
+	ctx := t.Context()
+	if _, err = c.Refresh(ctx, token, "late", in); !errors.Is(err, inventory.ErrUnavailable) {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	visible = true
+	id, early := booking.ID, reads
+	mu.Unlock()
+	if id == "" || early == 0 {
+		t.Fatal("нет первой сверки")
+	}
+	var waiting bool
+	if err = c.DB.QueryRowContext(ctx, "SELECT state<>'released' FROM checkout_holds WHERE booking_id=?", id).Scan(&waiting); err != nil || !waiting {
+		t.Fatal("ранний 404 завершил снятие", err)
+	}
+	if _, err = c.DB.ExecContext(ctx, "UPDATE checkout_holds SET deadline=UTC_TIMESTAMP(6) WHERE booking_id=?", id); err != nil {
+		t.Fatal(err)
+	}
+	if err = c.Reconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var state string
+	if err = c.DB.QueryRowContext(ctx, "SELECT state FROM checkout_holds WHERE booking_id=?", id).Scan(&state); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if state != "released" || reads <= early {
+		t.Fatalf("после раннего 404 состояние %s, чтений %d", state, reads)
+	}
+	for _, s := range booking.Services {
+		if s.Status != "cancelled" {
+			t.Error("остался резерв", s.ID)
+		}
 	}
 }

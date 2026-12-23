@@ -43,7 +43,7 @@ func TestMySQLProfile(t *testing.T) {
 	var orderID string
 	defer func() {
 		exec("DELETE FROM account_trips WHERE order_id=?", orderID)
-		for _, table := range []string{"payments", "issuance_jobs", "checkout_versions", "passengers", "fee_allocations", "discount_allocations", "fees", "discounts", "fare_lines", "room_nights", "hotel_stays", "ticket_segments", "tickets", "service_slots", "rail_segments", "flight_segments", "segments", "order_slots", "services", "quotes", "orders"} {
+		for _, table := range []string{"payments", "issuance_jobs", "checkout_events", "checkout_holds", "checkout_versions", "passengers", "fee_allocations", "discount_allocations", "fees", "discounts", "fare_lines", "room_nights", "hotel_stays", "ticket_segments", "tickets", "service_slots", "rail_segments", "flight_segments", "segments", "order_slots", "services", "quotes", "orders"} {
 			exec("DELETE FROM "+table+" WHERE order_id=?", orderID)
 		}
 	}()
@@ -267,11 +267,12 @@ func TestMySQLProfile(t *testing.T) {
 	if err := json.Unmarshal(rawSnapshot, &snapshot); err != nil {
 		t.Fatal(err)
 	}
-	snapshot.BookingID = "profile-" + orderID
+	snapshot.BookingID = orderID
 	if _, err := holds.Reserve(ctx, snapshot.BookingID, snapshot.Trip); err != nil {
 		t.Fatal(err)
 	}
 	snapshot.Trip.ExpiresAt = holds.ExpiresAt
+	exec("INSERT INTO checkout_holds(booking_id,order_id,state,deadline) VALUES (?,?,'held',?)", snapshot.BookingID, orderID, holds.ExpiresAt)
 	for i := range holds.Services {
 		line := &holds.Services[i]
 		if line.ID == "hotel" {
@@ -379,7 +380,7 @@ func TestMySQLProfile(t *testing.T) {
 		t.Helper()
 		var snapshot service.TripView
 		read(w, &snapshot)
-		if snapshot.ID != owner.TripID || snapshot.Sequence != 1 || snapshot.Adventure.Position != 1 ||
+		if snapshot.ID != owner.TripID || !snapshot.GameOnly || snapshot.OrderID != "" || snapshot.Sequence != 1 || snapshot.Adventure.Position != 1 ||
 			len(snapshot.Map.Points) != 5 || snapshot.Map.Points[0].ID != "t1" ||
 			snapshot.Adventure.Route == nil || len(snapshot.Adventure.Route.Points) != 5 ||
 			snapshot.Adventure.Route.Points[0].Task == nil || snapshot.Adventure.Route.Points[1].Task != nil ||
@@ -388,6 +389,10 @@ func TestMySQLProfile(t *testing.T) {
 		}
 	}
 	checkLegacy(request(legacy, "GET", legacyPath, "", "", 200))
+	checkLegacy(request(legacy, "POST", legacyPath+"/resume", selection(legacy.id, 5), "legacy", 200))
+	// В версии профиля до оформления сохраненный ответ не содержал gameOnly.
+	legacyKey := sha256.Sum256([]byte("legacy"))
+	exec("UPDATE profile_operations SET response=JSON_REMOVE(response, '$.gameOnly') WHERE owner_id=? AND key_hash=?", legacy.id, legacyKey[:])
 	checkLegacy(request(legacy, "POST", legacyPath+"/resume", selection(legacy.id, 5), "legacy", 200))
 	var restored service.View
 	read(request(legacy, "GET", "/adventure", "", "", 200), &restored)

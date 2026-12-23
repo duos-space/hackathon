@@ -23,6 +23,10 @@ SELECT
         WHERE schema_name = DATABASE() AND options LIKE '%READ ONLY=1%'),
     EXISTS (SELECT 1 FROM information_schema.tables
         WHERE table_schema = DATABASE() AND table_name = 'adventures' AND engine = 'InnoDB')
+    AND EXISTS (SELECT 1 FROM information_schema.tables
+        WHERE table_schema = DATABASE() AND table_name = 'trip_connections' AND engine = 'InnoDB')
+    AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE()
+        AND table_name='trip_connections' AND column_name='closing' AND is_nullable='NO' AND column_default='0')
     AND (SELECT COUNT(*) = 8 FROM information_schema.tables
         WHERE table_schema = DATABASE() AND engine = 'InnoDB' AND table_name IN (
             'accounts', 'account_sessions', 'account_trips', 'manager_operations', 'manager_audit', 'manager_case_assignments',
@@ -37,11 +41,11 @@ SELECT
     AND (SELECT COUNT(*) = 3 FROM information_schema.tables
         WHERE table_schema = DATABASE() AND engine = 'InnoDB'
         AND table_name IN ('issuance_jobs','issuance_attempts','issuance_actions'))
-    AND (SELECT COUNT(*) = 26 FROM information_schema.tables
+    AND (SELECT COUNT(*) = 27 FROM information_schema.tables
         WHERE table_schema = DATABASE() AND engine = 'InnoDB' AND table_name IN (
             'order_notifications', 'notification_deliveries',
             'payments', 'payment_refunds', 'refund_lines', 'payment_events',
-            'checkout_versions', 'checkout_holds', 'orders', 'quotes', 'passengers', 'services', 'order_slots', 'service_slots', 'tickets',
+            'checkout_events', 'checkout_versions', 'checkout_holds', 'orders', 'quotes', 'passengers', 'services', 'order_slots', 'service_slots', 'tickets',
             'segments', 'flight_segments', 'rail_segments', 'ticket_segments', 'hotel_stays',
             'room_nights', 'fare_lines', 'fees', 'discounts', 'fee_allocations', 'discount_allocations'))
     AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE()

@@ -211,11 +211,13 @@ func (j issueJob) cancelUnissued(ctx context.Context, tx *sql.Tx) error {
 	for _, query := range []string{
 		"UPDATE ticket_segments SET status='cancelled' WHERE order_id=?",
 		"UPDATE services SET status='cancelled' WHERE order_id=?",
-		"UPDATE account_trips SET order_status='cancelled' WHERE order_id=?",
 	} {
 		if _, err = tx.ExecContext(ctx, query, j.order); err != nil {
 			return err
 		}
+	}
+	if err = setOrderStatus(ctx, tx, j.order, "cancelled"); err != nil {
+		return err
 	}
 	return refundUnissued(ctx, tx, id)
 }

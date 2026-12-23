@@ -31,7 +31,7 @@ trap cleanup EXIT
   echo "GRANT UPDATE (booking_number) ON hotel_stays TO '$account'@'%';"
   echo "GRANT UPDATE (status) ON ticket_segments TO '$account'@'%';"
   echo "GRANT SELECT, INSERT, DELETE ON passengers TO '$account'@'%';"
-  for table in order_slots service_slots checkout_versions tickets ticket_segments segments \
+  for table in order_slots service_slots checkout_versions checkout_events tickets ticket_segments segments \
     flight_segments rail_segments hotel_stays room_nights quotes fare_lines fees discounts \
     fee_allocations discount_allocations; do
     echo "GRANT SELECT, INSERT ON $table TO '$account'@'%';"
