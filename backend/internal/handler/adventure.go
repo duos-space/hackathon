@@ -12,19 +12,28 @@ import (
 	"time"
 
 	"github.com/duos-space/hackathon/backend/internal/model"
+	"github.com/duos-space/hackathon/backend/internal/service"
 )
 
 const sessionCookie = "adventure_session"
+const generationHeader = "X-Adventure-Generation"
+
+// Публичная метка стабильна для всех вкладок и экземпляров сервера.
+// Метка не раскрывает клиентскому коду значение HttpOnly cookie и ключ строки MySQL.
+func generation(key [32]byte) string {
+	digest := sha256.Sum256(key[:])
+	return base64.RawURLEncoding.EncodeToString(digest[:])
+}
 
 type SessionStore interface {
 	Create(context.Context, [32]byte) (model.Session, error)
-	Read(context.Context, [32]byte) (model.Session, error)
-	Change(context.Context, [32]byte, uint64, model.Command) (model.Session, error)
+	Read(context.Context, [32]byte, [32]byte) (model.Session, error)
+	Change(context.Context, [32]byte, [32]byte, uint64, model.Command) (model.Session, error)
 }
 
 type Adventure struct {
-	Store        SessionStore
-	Dictionaries func(string) (model.Dictionaries, error)
+	Store SessionStore
+	Game  service.Adventure
 }
 
 func (a Adventure) Handler() http.Handler {
@@ -35,7 +44,12 @@ func (a Adventure) Handler() http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 	})
-	mux.HandleFunc("POST /api/v1/adventure/restart", a.command(model.Restart))
+	mux.HandleFunc("POST /api/v1/adventure/restart", a.command(revisionOnly(model.Restart)))
+	mux.HandleFunc("PUT /api/v1/adventure/search", a.command(a.search))
+	mux.HandleFunc("POST /api/v1/adventure/reveal", a.command(a.reveal))
+	mux.HandleFunc("POST /api/v1/adventure/start", a.command(revisionOnly(service.Start)))
+	mux.HandleFunc("POST /api/v1/adventure/advance", a.command(revisionOnly(service.Advance)))
+	mux.HandleFunc("POST /api/v1/adventure/finish", a.command(revisionOnly(service.Finish)))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
@@ -50,7 +64,11 @@ func secure(r *http.Request) bool {
 }
 
 func sessionKey(r *http.Request) ([32]byte, bool) {
-	cookies := r.CookiesNamed(sessionCookie)
+	return cookieKey(r, sessionCookie)
+}
+
+func cookieKey(r *http.Request, name string) ([32]byte, bool) {
+	cookies := r.CookiesNamed(name)
 	if len(cookies) != 1 {
 		return [32]byte{}, false
 	}
@@ -68,8 +86,8 @@ func sessionKey(r *http.Request) ([32]byte, bool) {
 // остальные перекрывающие пути без выбора токена по порядку.
 func clearDuplicateCookies(w http.ResponseWriter, r *http.Request) {
 	paths := []string{"/", "/api", "/api/", "/api/v1/", "/api/v1/adventure"}
-	if r.Method == http.MethodPost {
-		paths = append(paths, "/api/v1/adventure/", "/api/v1/adventure/restart")
+	if r.Method == http.MethodPut || r.Method == http.MethodPost {
+		paths = append(paths, "/api/v1/adventure/", r.URL.EscapedPath())
 	}
 	for _, path := range paths {
 		http.SetCookie(w, &http.Cookie{
@@ -86,8 +104,11 @@ func (a Adventure) get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if key, ok := sessionKey(r); ok {
-		session, err := a.Store.Read(r.Context(), key)
+		session, err := a.Store.Read(r.Context(), key, accountToken(r))
 		if !errors.Is(err, model.ErrSessionRequired) {
+			if err == nil {
+				w.Header().Set(generationHeader, generation(key))
+			}
 			a.respond(w, session, err)
 			return
 		}
@@ -95,8 +116,10 @@ func (a Adventure) get(w http.ResponseWriter, r *http.Request) {
 	var random [32]byte
 	rand.Read(random[:])
 	token := base64.RawURLEncoding.EncodeToString(random[:])
-	session, err := a.Store.Create(r.Context(), sha256.Sum256([]byte(token)))
+	key := sha256.Sum256([]byte(token))
+	session, err := a.Store.Create(r.Context(), key)
 	if err == nil {
+		w.Header().Set(generationHeader, generation(key))
 		w.Header().Set("X-Adventure-Session-Created", "true")
 		http.SetCookie(w, &http.Cookie{
 			Name: sessionCookie, Value: token, Path: "/api/v1",
@@ -119,9 +142,10 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 }
 
 func (a Adventure) respond(w http.ResponseWriter, session model.Session, err error) {
-	var dictionaries model.Dictionaries
+	var view service.View
+	var fields service.ValidationError
 	if err == nil {
-		dictionaries, err = a.Dictionaries(session.CatalogVersion)
+		view, err = a.Game.View(session)
 	}
 	switch {
 	case errors.Is(err, model.ErrSessionRequired):
@@ -130,13 +154,11 @@ func (a Adventure) respond(w http.ResponseWriter, session model.Session, err err
 		writeJSON(w, 409, apiError{Code: "revision_conflict", Message: "Состояние изменилось. Обновите страницу."})
 	case errors.Is(err, model.ErrActionUnavailable):
 		writeJSON(w, 409, apiError{Code: "action_unavailable", Message: "Действие недоступно. Обновите страницу."})
+	case errors.As(err, &fields):
+		writeJSON(w, 422, apiError{Code: "validation_error", Message: "Проверьте запрос.", Fields: fields})
 	case err != nil:
 		writeJSON(w, 503, apiError{Code: "unavailable", Message: "Сервис временно недоступен"})
 	default:
-		// Не сериализуем внутренний снимок и ключ сессии в публичный ответ.
-		writeJSON(w, 200, map[string]any{
-			"stage": session.State.Stage, "position": session.State.Position, "revision": session.Revision,
-			"offers": []any{}, "passport": []any{}, "dictionaries": dictionaries,
-		})
+		writeJSON(w, 200, view)
 	}
 }

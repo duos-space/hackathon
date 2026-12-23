@@ -1,8 +1,8 @@
 openapi: 3.0.3
 info:
   title: Туту Приключение
-  version: 0.2.0
-  description: Реализованы проверка готовности, чтение сессии на этапе form и перезапуск. Остальные операции описаны как проект контракта MVP.
+  version: 0.4.0
+  description: Реализованы проверка готовности, чтение сессии, подбор конвертов, раскрытие маршрута, старт, продвижение, завершение и перезапуск. Для приема ответов описан проект контракта MVP.
 servers:
   - url: /
 paths:
@@ -39,6 +39,10 @@ paths:
         '200':
           description: Актуальное состояние. Новая сессия получает cookie.
           headers:
+            X-Adventure-Generation:
+              description: Поколение сессии. Сохранить вместе с полученным снимком до следующего GET.
+              required: true
+              schema: { $ref: '#/components/schemas/Generation' }
             X-Adventure-Session-Created:
               description: Только при создании новой гостевой сессии, включая замену потерянной сессии без промежуточного 401.
               schema: { type: string, enum: ['true'] }
@@ -75,8 +79,11 @@ paths:
   /api/v1/adventure/search:
     put:
       operationId: searchDestinations
+      description: До 16 КиБ JSON. Нужен Origin текущего сайта или при его отсутствии Sec-Fetch-Site со значением same-origin. Если Sec-Fetch-Site передан, разрешено только same-origin. Нарушение этих условий дает 422 с ошибкой в fields.body.
       summary: Подобрать до трех направлений на этапе form или offers
       security: [{ session: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/Generation' }
       requestBody:
         required: true
         content:
@@ -97,8 +104,11 @@ paths:
   /api/v1/adventure/reveal:
     post:
       operationId: revealDestination
+      description: До 16 КиБ JSON. Нужен Origin текущего сайта или при его отсутствии Sec-Fetch-Site со значением same-origin. Если Sec-Fetch-Site передан, разрешено только same-origin. Нарушение этих условий дает 422 с ошибкой в fields.body.
       summary: Раскрыть один из текущих конвертов на этапе offers
       security: [{ session: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/Generation' }
       requestBody:
         required: true
         content:
@@ -129,6 +139,8 @@ paths:
       operationId: startTrip
       summary: Перейти из revealed в travelling с нулем открытых точек
       security: [{ session: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/Generation' }
       requestBody: { $ref: '#/components/requestBodies/Command' }
       responses:
         '200':
@@ -147,6 +159,8 @@ paths:
       operationId: advanceTrip
       summary: Открыть очередную точку на этапе travelling при position меньше пяти
       security: [{ session: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/Generation' }
       requestBody: { $ref: '#/components/requestBodies/Command' }
       responses:
         '200': { $ref: '#/components/responses/InTransit' }
@@ -159,6 +173,8 @@ paths:
       operationId: submitAnswer
       summary: Проверить попытку для открытой точки на этапе travelling
       security: [{ session: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/Generation' }
       requestBody:
         required: true
         content:
@@ -187,6 +203,8 @@ paths:
       operationId: finishTrip
       summary: Завершить поездку после открытия пятой точки с любым числом наград
       security: [{ session: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/Generation' }
       requestBody: { $ref: '#/components/requestBodies/Command' }
       responses:
         '200':
@@ -201,9 +219,11 @@ paths:
   /api/v1/adventure/restart:
     post:
       operationId: restartAdventure
-      description: До 16 КиБ JSON. Нужен Origin текущего сайта или при его отсутствии Sec-Fetch-Site со значением same-origin. Чужой источник отклоняется с 422.
+      description: До 16 КиБ JSON. Нужен Origin текущего сайта или при его отсутствии Sec-Fetch-Site со значением same-origin. Если Sec-Fetch-Site передан, разрешено только same-origin. Нарушение этих условий дает 422 с ошибкой в fields.body.
       summary: Вернуться к пустой анкете с увеличением revision
       security: [{ session: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/Generation' }
       requestBody: { $ref: '#/components/requestBodies/Command' }
       responses:
         '200':
@@ -216,6 +236,13 @@ paths:
         '422': { $ref: '#/components/responses/Invalid' }
         '503': { $ref: '#/components/responses/Unavailable' }
 components:
+  parameters:
+    Generation:
+      name: X-Adventure-Generation
+      in: header
+      required: true
+      description: Передать один раз из последнего успешного GET этой вкладки. При несовпадении или отсутствии сервер возвращает 409 revision_conflict.
+      schema: { $ref: '#/components/schemas/Generation' }
   securitySchemes:
     session:
       type: apiKey
@@ -247,7 +274,7 @@ components:
       description: Сессия отсутствует или получено несколько cookie adventure_session. Прочитать состояние через GET. Не повторять команду автоматически.
       headers:
         Set-Cookie:
-          description: При дубликатах и подтвержденном источнике перезапуск удаляет cookie перекрывающих путей, сохраняя /api/v1.
+          description: При дубликатах и подтвержденном источнике PUT и POST удаляют cookie на перекрывающих путях, включая /api/v1/adventure/ и путь текущей команды. Основная cookie на /api/v1 сохраняется. При неподтвержденном источнике очистки нет.
           schema: { type: string }
       content:
         application/json:
@@ -260,7 +287,7 @@ components:
           examples:
             '401': { externalValue: ./fixtures/401.json }
     Conflict:
-      description: Изменилась версия или действие недоступно. Обновить состояние через GET.
+      description: Изменилось поколение сессии или ревизия, метка отсутствует или повторяется, либо действие недоступно. Обновить состояние через GET.
       content:
         application/json:
           schema:
@@ -302,6 +329,9 @@ components:
           examples:
             '503': { externalValue: ./fixtures/503.json }
   schemas:
+    Generation:
+      type: string
+      pattern: '^[A-Za-z0-9_-]{43}$'
     Id: { type: string, minLength: 1 }
     Revision: { type: integer, minimum: 0 }
     Count: { type: integer, minimum: 0, maximum: 5 }
@@ -366,13 +396,13 @@ components:
       properties:
         revision: { $ref: '#/components/schemas/Revision' }
         originCityId: { $ref: '#/components/schemas/Id' }
-        dateFrom: { type: string, format: date }
-        dateTo: { type: string, format: date }
-        durationDays: { type: integer, minimum: 1 }
-        budgetRub: { type: integer, minimum: 1, description: Рубли на всю группу }
-        adults: { type: integer, minimum: 1 }
-        children: { type: integer, minimum: 0 }
-        maxTravelMinutes: { type: integer, minimum: 1, description: Минуты в одну сторону }
+        dateFrom: { type: string, format: date, pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}$', not: { pattern: '^0000-' } }
+        dateTo: { type: string, format: date, pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}$', not: { pattern: '^0000-' } }
+        durationDays: { type: integer, maximum: 9007199254740991, minimum: 1 }
+        budgetRub: { type: integer, maximum: 9007199254740991, minimum: 1, description: Рубли на всю группу }
+        adults: { type: integer, maximum: 9007199254740991, minimum: 1 }
+        children: { type: integer, maximum: 9007199254740991, minimum: 0 }
+        maxTravelMinutes: { type: integer, maximum: 9007199254740991, minimum: 1, description: Минуты в одну сторону }
         transport: { $ref: '#/components/schemas/Id' }
         excludedCityIds: { $ref: '#/components/schemas/Ids' }
         visitedCityIds: { $ref: '#/components/schemas/Ids' }
@@ -481,7 +511,11 @@ components:
           offerId: { $ref: '#/components/schemas/Id' }
           atmosphere: { type: string }
           travelMinutes: { type: integer, minimum: 1 }
-          priceRub: { type: integer, minimum: 1 }
+          priceRub:
+            description: Цена поездки на всю группу в рублях. От 70368744177664.00 до 90071992547409.91 включительно передается десятичной строкой для сохранения копеек.
+            oneOf:
+              - { type: number, minimum: 0.01, maximum: 70368744177664, exclusiveMaximum: true, multipleOf: 0.01 }
+              - { type: string, pattern: '^[1-9][0-9]{13}\.[0-9]{2}$' }
           hints:
             type: array
             minItems: 1

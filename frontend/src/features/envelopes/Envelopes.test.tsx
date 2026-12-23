@@ -3,7 +3,8 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import userEvent from '@testing-library/user-event'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { App } from '@/App'
-import { readResponse } from '@/test/adventure'
+import { generation, readResponse } from '@/test/adventure'
+import itinerary from '../../../../docs/api/fixtures/mvp/itinerary.json'
 import none from '../../../../docs/api/fixtures/offers-0.json'
 import one from '../../../../docs/api/fixtures/offers-1.json'
 import two from '../../../../docs/api/fixtures/offers-2.json'
@@ -17,7 +18,13 @@ beforeEach(() => {
 })
 
 function open(state: object = three) {
-  const request = vi.fn<typeof fetch>().mockResolvedValueOnce(readResponse(state))
+  const request = vi.fn<typeof fetch>(async url => {
+    if (String(url).startsWith('/api/v1/adventure/itinerary?revision=')) {
+      return Response.json(itinerary)
+    }
+    if (url === '/api/v1/session') return new Response(null, { status: 401 })
+    throw new Error('Неожиданный запрос ' + url)
+  }).mockResolvedValueOnce(readResponse(state))
   vi.stubGlobal('fetch', request)
   render(<StrictMode><App /></StrictMode>)
   return request
@@ -71,6 +78,11 @@ it('после изменения условий показывает новую
     route: { destination: 'Тула', points: revealed.route.points.map((point, i) =>
       ({ ...point, name: ['Подольск', 'Чехов', 'Серпухов', 'Тарусская', 'Тула'][i] })) },
   }))
+  request.mockResolvedValueOnce(Response.json({
+    ...itinerary, legs: itinerary.legs.map(leg => ({
+      ...leg, from: leg.from === 'Москва' ? 'Москва' : 'Тула', to: leg.to === 'Москва' ? 'Москва' : 'Тула',
+    })),
+  }))
   await user.click(await screen.findByRole('button', { name: 'Изменить условия' }))
   const budget = screen.getByLabelText('Бюджет на всех, ₽')
   await user.clear(budget)
@@ -80,9 +92,10 @@ it('после изменения условий показывает новую
   expect(screen.queryByText('Тихие улицы')).toBeNull()
   await user.click(await first())
   expect(await screen.findByRole('heading', { level: 1, name: 'Тула' })).toHaveFocus()
+  expect(await screen.findByText(/Войдите в аккаунт/)).toBeVisible()
   expect(screen.getByText('Подольск')).toBeVisible()
   expect(screen.queryByText('Ярославль')).toBeNull()
-  expect(methods(request)).toEqual(['GET', 'PUT', 'POST'])
+  expect(methods(request)).toEqual(['GET', 'PUT', 'POST', 'GET', 'GET'])
   expect(JSON.parse(String(request.mock.calls[2]?.[1]?.body))).toEqual({ revision: 2, offerId: 'new-15' })
 })
 
@@ -177,7 +190,13 @@ it('блокирует все действия при двойном нажат�
   ])
   expect(screen.getByText(/0 из 5/)).toBeVisible()
   expect(screen.queryByRole('button', { name: /Открыть конверт|Начать поездку|Изменить условия/ })).toBeNull()
-  expect(methods(request)).toEqual(['GET', 'POST'])
+  expect(await screen.findByText(/Войдите в аккаунт/)).toBeVisible()
+  expect(methods(request)).toEqual(['GET', 'POST', 'GET', 'GET'])
+  expect(request.mock.calls.slice(2).map(([url]) => url)).toEqual([
+    '/api/v1/adventure/itinerary?revision=2', '/api/v1/session',
+  ])
+  expect(new Headers(request.mock.calls[1]?.[1]?.headers).get('X-Adventure-Generation')).toBe(generation)
+  expect(new Headers(request.mock.calls[2]?.[1]?.headers).get('X-Adventure-Generation')).toBe(generation)
 })
 
 it('открывает клавиатурой второй конверт даже при совпадении атмосфер', async () => {
@@ -198,7 +217,18 @@ it('по GET сразу восстанавливает маршрут без п�
   const request = open(revealed)
   expect(await destination()).toHaveFocus()
   expect(screen.getByRole('region', { name: 'Маршрут' })).not.toHaveAttribute('data-envelope')
-  expect(methods(request)).toEqual(['GET'])
+  expect(await screen.findByText(/Войдите в аккаунт/)).toBeVisible()
+  expect(methods(request)).toEqual(['GET', 'GET', 'GET'])
+})
+
+it('сохраняет город и точки при недоступности оформления', async () => {
+  const request = open().mockResolvedValueOnce(Response.json(revealed))
+    .mockResolvedValueOnce(new Response(null, { status: 503 }))
+  await userEvent.click(await first())
+  expect(await screen.findByRole('alert')).toHaveTextContent(/Обновите заказ/)
+  expect(await destination()).toHaveFocus()
+  expect(screen.getAllByRole('listitem')).toHaveLength(5)
+  expect(methods(request)).toEqual(['GET', 'POST', 'GET'])
 })
 
 it.each([409, 503, 200, 0])('после сбоя %i перечитывает выбор без автоматического повтора и анимации', async status => {
@@ -216,7 +246,8 @@ it.each([409, 503, 200, 0])('после сбоя %i перечитывает в�
   await user.click(await refresh())
   expect(await destination()).toHaveFocus()
   expect(screen.getByRole('region', { name: 'Маршрут' })).not.toHaveAttribute('data-envelope')
-  expect(methods(request)).toEqual(['GET', 'POST', 'GET', 'GET'])
+  expect(await screen.findByText(/Войдите в аккаунт/)).toBeVisible()
+  expect(methods(request)).toEqual(['GET', 'POST', 'GET', 'GET', 'GET', 'GET'])
 })
 
 it('при 422 оставляет выбор доступным с той же ревизией и не выдает город в тексте ошибки', async () => {
@@ -257,5 +288,14 @@ it('не заменяет маршрут из другой вкладки зап
     late.resolve(Response.json({ ...revealed, route: { ...revealed.route, destination: 'Владимир' } }))
   })
   expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Ярославль')
-  expect(methods(request)).toEqual(['GET', 'POST', 'GET'])
+  expect(await screen.findByText(/Войдите в аккаунт/)).toBeVisible()
+  expect(methods(request)).toEqual(['GET', 'POST', 'GET', 'GET', 'GET'])
+})
+
+it.each([
+  [2.55, '2,55'],
+  ['90071992547409.91', '90071992547409,91'],
+] as const)('показывает копейки без потери точности у цены %s', async (priceRub, expected) => {
+  open({ ...one, offers: [{ ...one.offers[0], priceRub }] })
+  expect((await screen.findByRole('article')).textContent?.replace(/\s/g, '')).toContain(expected + '₽')
 })

@@ -20,27 +20,6 @@ import (
 	"github.com/go-sql-driver/mysql"
 )
 
-func testDatabase(t *testing.T) (*sql.DB, *atomic.Bool) {
-	t.Helper()
-	cfg, err := config.Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var offline atomic.Bool
-	cfg.MySQL.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
-		if offline.Load() {
-			return nil, errors.New("нет соединения")
-		}
-		return (&net.Dialer{}).DialContext(ctx, network, addr)
-	}
-	db, err := openDB(cfg.MySQL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { db.Close() })
-	return db, &offline
-}
-
 // Только для изолированной MySQL. Тест не изменяет схему и данные.
 func TestMySQLHealth(t *testing.T) {
 	phase := os.Getenv("TEST_MYSQL_SCHEMA")
@@ -60,7 +39,7 @@ func TestMySQLHealth(t *testing.T) {
 		t.Fatal("проверьте часовой пояс и пользователя MySQL")
 	}
 
-	versions := &testCatalog{current: "demo-v1"}
+	versions := testVersions(t, "demo-v1")
 	h := routes(db, nil)
 	check := func(want int) {
 		t.Helper()
@@ -174,9 +153,9 @@ func TestMySQLHealth(t *testing.T) {
 			}
 		}
 	})
-	versions.current = ""
+	h = routes(db, nil)
 	check(503)
-	versions.current = "demo-v1"
+	h = routes(db, versions)
 	check(200)
 	db.SetMaxIdleConns(0)
 	offline.Store(true)
@@ -234,9 +213,30 @@ func TestMySQLTCPReset(t *testing.T) {
 	}
 	defer db.Close()
 	w := httptest.NewRecorder()
-	routes(db, &testCatalog{current: "demo-v1"}).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/health", nil))
+	routes(db, testVersions(t, "demo-v1")).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/health", nil))
 	ln.Close()
 	if err := <-done; err != nil || w.Code != 503 || strings.Contains(w.Body.String(), "127.0.0.1") {
 		t.Fatal("ожидался обрыв TCP и ответ 503 без адреса")
 	}
+}
+
+func testDatabase(t *testing.T) (*sql.DB, *atomic.Bool) {
+	t.Helper()
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var offline atomic.Bool
+	cfg.MySQL.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if offline.Load() {
+			return nil, errors.New("нет соединения")
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, addr)
+	}
+	db, err := openDB(cfg.MySQL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	return db, &offline
 }

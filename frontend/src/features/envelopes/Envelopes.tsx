@@ -14,6 +14,13 @@ export type EnvelopeSelection = {
 
 type Props = EnvelopeSelection & { offers: Offer[]; onEdit: () => void }
 
+function groupPrice(value: Offer['priceRub']) {
+  if (typeof value === 'string') {
+    return BigInt(value.slice(0, -3)).toLocaleString('ru-RU') + ',' + value.slice(-2)
+  }
+  return value.toLocaleString('ru-RU', { minimumFractionDigits: Number.isInteger(value) ? 0 : 2 })
+}
+
 function duration(minutes: number) {
   const hours = Math.floor(minutes / 60)
   const rest = minutes % 60
@@ -69,7 +76,7 @@ export function Envelopes({ offers, blocked, opening, onReveal, onEdit }: Props)
                 </div>
                 <div>
                   <dt><UsersRound aria-hidden="true" />За всех</dt>
-                  <dd>{offer.priceRub.toLocaleString('ru-RU')} ₽</dd>
+                  <dd>{groupPrice(offer.priceRub)} ₽</dd>
                 </div>
               </dl>
               <Button disabled={blocked} onClick={() => void select(offer)}

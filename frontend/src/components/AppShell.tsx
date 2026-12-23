@@ -3,12 +3,15 @@ import { CircleHelp, TrainFront, X } from 'lucide-react'
 import { Dialog } from 'radix-ui'
 import { Button } from '@/components/ui/button'
 
-function AboutGame({ main }: { main: RefObject<HTMLElement | null> }) {
+function AboutGame({ main, onOpenChange }: {
+  main: RefObject<HTMLElement | null>
+  onOpenChange?: (open: boolean) => void
+}) {
   const initialHeading = useRef<HTMLHeadingElement | null>(null)
   const pageHeading = () => main.current?.querySelector<HTMLHeadingElement>('h1[tabindex="-1"]') ?? null
 
   return (
-    <Dialog.Root>
+    <Dialog.Root onOpenChange={onOpenChange}>
       <Dialog.Trigger asChild>
         <Button variant="outline" size="sm" className="shrink-0 gap-2 bg-[#142451] px-3 sm:px-5">
           <CircleHelp size={19} aria-hidden="true" />
@@ -52,7 +55,9 @@ function AboutGame({ main }: { main: RefObject<HTMLElement | null> }) {
   )
 }
 
-export function AppShell({ children }: { children: ReactNode }) {
+type Props = { children: ReactNode; onAboutChange?: (open: boolean) => void }
+
+export function AppShell({ children, onAboutChange }: Props) {
   const main = useRef<HTMLElement>(null)
   return (
     <div className="flex min-h-svh flex-col">
@@ -63,7 +68,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           </span>
           Туту Приключение
         </div>
-        <AboutGame main={main} />
+        <AboutGame main={main} onOpenChange={onAboutChange} />
       </header>
       <main ref={main} className="flex flex-1 flex-col">{children}</main>
     </div>

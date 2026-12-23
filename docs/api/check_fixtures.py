@@ -7,6 +7,7 @@
 from collections import Counter
 from copy import deepcopy
 from datetime import date, datetime
+from decimal import Decimal
 import json
 from pathlib import Path
 import re
@@ -16,6 +17,7 @@ from jsonschema import Draft4Validator, FormatChecker, ValidationError
 from referencing import Registry
 from referencing.jsonschema import DRAFT4
 import yaml
+from jsonschema.validators import extend
 
 
 ROOT = Path(__file__).resolve().parent
@@ -26,16 +28,35 @@ PUT = SPEC["paths"][API + "/search"]["put"]
 REVEAL = SPEC["paths"][API + "/reveal"]["post"]
 START = SPEC["paths"][API + "/start"]["post"]["responses"]["200"]
 COORDINATE_PAIR = re.compile(
-    r"(?:^|[^\d.])\d{1,3}[.,]\d+(?:\s*°)?(?:\s*[NS])?(?:\s*[,;]\s*|\s+)(?:y\s*=\s*)?[+−-]?\d{1,3}[.,]\d+", re.IGNORECASE
+    r"(?:^|[^\d.])(\d{1,3}[.,]\d+)(?:\s*°)?(?:\s*[NS])?(?:\s*[,;]\s*|\s+)(?:y\s*=\s*)?[+−-]?\d{1,3}[.,]\d+",
+    re.IGNORECASE,
 )
 LABELED_COORDINATE = re.compile(
-    r"(?:широта|долгота)\s*[:=]?\s*[+−-]?\d{1,3}[.,]\d+|"
-    r"\d{1,3}[.,]\d+\s*°?\s*(?:[сю]\.?\s*ш|[вз]\.?\s*д)\.", re.IGNORECASE
+    r"(?:широта|долгота|координаты)\s*[:=]?\s*[+−-]?\d{1,3}[.,]\d+|"
+    r"\d{1,3}[.,]\d+\s*°?\s*(?:[сю]\.?\s*ш|[вз]\.?\s*д)(?![^\W\d_])", re.IGNORECASE
 )
-SHORT_DATE = r"(?:0?[1-9]|[12]\d|3[01])\.(?:0[1-9]|1[0-2])"
-DATE_LIST = re.compile(
-    rf"(?:^|[^\d.])(?:{SHORT_DATE},\s+)+{SHORT_DATE}\s+и\s+{SHORT_DATE}(?:\D|$)", re.IGNORECASE
-)
+SHORT_DATE = r"(?a:\d{1,2}\.\d{2}\b)"
+DATE_LABEL = re.compile(r"(?<![^\W\d_])(?:(?:даты|дни)(?:\s+[^\W\d_]+)?|ярмарка)\s*:?\s*$", re.IGNORECASE)
+DATE_LIST = re.compile(rf"{SHORT_DATE}(?:,\s*{SHORT_DATE})+(?:\s+и\s+{SHORT_DATE})?", re.IGNORECASE)
+
+
+def has_coordinates(text):
+    if LABELED_COORDINATE.search(text):
+        return True
+    while pair := COORDINATE_PAIR.search(text):
+        # Числа могут быть датами, только если список начинается с первого числа пары.
+        first = pair.start(1)
+        dates = DATE_LIST.match(text, first)
+        if not dates or ("и" not in dates[0].lower() and not DATE_LABEL.search(text[:first])):
+            return True
+        for item in re.findall(SHORT_DATE, dates[0]):
+            day, month = map(int, item.split("."))
+            try:
+                date(2000, month, day)  # Без года допускаем 29 февраля.
+            except ValueError:
+                return True
+        text = text[dates.end():]
+    return False
 
 
 def media(body):
@@ -49,10 +70,20 @@ def fixture(body, name):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def exact_multiple(validator, divisor, value, schema):
+    # Деление float на 0.01 может давать дробный остаток у целого числа копеек.
+    if validator.is_type(value, "number"):
+        yield from Draft4Validator.VALIDATORS["multipleOf"](
+            validator, Decimal(str(divisor)), Decimal(str(value)), schema)
+
+
+ContractValidator = extend(Draft4Validator, {"multipleOf": exact_multiple})
+
+
 def validate(body, value):
     # Используемые ограничения OpenAPI 3.0 совместимы с JSON Schema Draft 4.
     schema = {"components": SPEC["components"], **media(body)["schema"]}
-    Draft4Validator(schema, format_checker=FormatChecker()).validate(value)
+    ContractValidator(schema, format_checker=FormatChecker()).validate(value)
 
 
 def state(name):
@@ -65,10 +96,13 @@ def check_state(value):
         cities = value["dictionaries"]["cities"]
         forbidden = {city[key].casefold() for city in cities for key in ("id", "label")}
         for offer in value["offers"]:
+            price = offer["priceRub"]
+            if isinstance(price, str) and not "70368744177664.00" <= price <= "90071992547409.91":
+                raise ValueError("Строковая цена вне диапазона точных сумм")
             for text in (offer["offerId"], offer["atmosphere"], *offer["hints"]):
                 if any(token in text.casefold() for token in forbidden):
                     raise ValueError("Код или название города в конверте")
-                if LABELED_COORDINATE.search(text) or COORDINATE_PAIR.search(DATE_LIST.sub(" ", text)):
+                if has_coordinates(text):
                     raise ValueError("Координаты в конверте")
     if "route" not in value:
         return
@@ -96,6 +130,21 @@ def check_state(value):
 
 
 class Contract(unittest.TestCase):
+    def test_generation(self):
+        header = GET["responses"]["200"]["headers"]["X-Adventure-Generation"]
+        parameter = SPEC["components"]["parameters"]["Generation"]
+        self.assertTrue(header["required"])
+        self.assertEqual(parameter["name"], "X-Adventure-Generation")
+        self.assertEqual(parameter["in"], "header")
+        self.assertTrue(parameter["required"])
+        self.assertEqual(parameter["schema"], header["schema"])
+        for path, operations in SPEC["paths"].items():
+            for method in ("put", "post"):
+                if method in operations:
+                    with self.subTest(path=path):
+                        self.assertIn({"$ref": "#/components/parameters/Generation"}, operations[method]["parameters"])
+                        self.assertIn("409", operations[method]["responses"])
+
     def test_states(self):
         for name, command in [
             ("form", "restart"), ("revealed", "reveal"),
@@ -147,6 +196,13 @@ class Contract(unittest.TestCase):
         cities, moods, transports = ids("cities"), ids("moods"), ids("transports")
         self.assertLessEqual(set(dictionaries["originCityIds"]), cities)
         demo = fixture(PUT["requestBody"], "search")
+        for field in ("dateFrom", "dateTo"):
+            with self.assertRaises(ValidationError):
+                validate(PUT["requestBody"], {**demo, field: "0000-12-24"})
+        for field in ("durationDays", "budgetRub", "adults", "children", "maxTravelMinutes"):
+            validate(PUT["requestBody"], {**demo, field: 2**53 - 1})
+            with self.assertRaises(ValidationError):
+                validate(PUT["requestBody"], {**demo, field: 2**53})
         self.assertEqual(demo, dict(state("offers-3")["search"], revision=form["revision"]))
         self.assertEqual(state("offers-3")["revision"], demo["revision"] + 1)
         for count in range(4):
@@ -165,8 +221,19 @@ class Contract(unittest.TestCase):
             self.assertEqual(len(offers), count)
             self.assertEqual(len({o["offerId"] for o in offers}), count)
             for offer in offers:
-                self.assertLessEqual(offer["priceRub"], search["budgetRub"])
+                self.assertLessEqual(Decimal(str(offer["priceRub"])), search["budgetRub"])
                 self.assertLessEqual(offer["travelMinutes"], search["maxTravelMinutes"])
+
+    def test_exact_prices(self):
+        page = state("offers-1")
+        page["search"]["budgetRub"] = 90071992547410
+        for price in [0.01, 2.55, 35184372088832.02, "70368744177664.00", "90071992547409.90", "90071992547409.91"]:
+            page["offers"][0]["priceRub"] = price
+            check_state(page)
+        for price in [-1, 0, 0.001, 1.005, 2**46, "5999", "70368744177663.99", "90071992547409.92"]:
+            page["offers"][0]["priceRub"] = price
+            with self.subTest(price=price), self.assertRaises((ValueError, ValidationError)):
+                check_state(page)
 
     def test_restore_empty_offers(self):
         restored = state("offers-0")
@@ -211,8 +278,15 @@ class Contract(unittest.TestCase):
 
     def test_offer_dates(self):
         value = state("offers-3")
-        value["offers"][0]["hints"] = ["Дни ярмарки 24.12, 25.12 и 26.12"]
-        check_state(value)
+        for text in (
+            "Дни ярмарки 24.12, 25.12 и 26.12",
+            "Дни ярмарки 24.12, 25.12. Даты показа 1.01, 2.01",
+            "Ярмарка 24.12, 25.12.",
+            "Даты: 29.02, 1.03",
+        ):
+            with self.subTest(text=text):
+                value["offers"][0]["hints"] = [text]
+                check_state(value)
 
     def test_reject_leaks(self):
         for field in ("offerId", "atmosphere", "hints"):
@@ -234,6 +308,12 @@ class Contract(unittest.TestCase):
             ("atmosphere", "57.6261° с. ш., 39.8845° в. д."),
             ("hints", "Дни ярмарки 24.12, 25.12 и 26.12. Место 57.6261, 39.8845"),
             ("atmosphere", "Координаты 24.12, 25.12"),
+            ("offerId", "57.6261 СШ 39.8845 ВД"),
+            ("hints", "24.12, 25.12"),
+            ("hints", "Даты 31.02, 25.12"),
+            ("hints", "Даты 24.12, 25.1234"),
+            ("hints", "Координаты 24.12, 25.12 и 26.12"),
+            ("hints", "Место 57.6261, 24.12, 25.12 и 26.12"),
         ):
             with self.subTest(field=field, text=text):
                 value = state("offers-3")
@@ -346,6 +426,8 @@ def check_quote(quote):
     if (totals != {line["serviceId"]: line["totalKopecks"] for line in quote["lines"]}
             or sum(totals.values()) != quote["totalKopecks"]):
         raise ValueError("Итоги строк не соответствуют начислениям")
+    if quote["totalKopecks"] < 1:
+        raise ValueError("Итог заказа меньше одной копейки")
     return totals
 
 
@@ -585,8 +667,24 @@ class MVPContract(unittest.TestCase):
                     check_mvp(schema, bad)
 
         trip = dict(sample("trip"), adventure=revealed, updatedAt="2026-12-23T10:05:00+03:00")
+        motion = {k: trip[k] for k in ("tripId", "routeVersion", "sequence", "updatedAt", "map")}
+        motion["revision"] = revealed["revision"]
+        position = media(PATHS[trips + "/{tripId}/position"]["get"]["responses"]["200"])["schema"]
+        check_mvp(position, motion)
+        for bad in (dict(motion, sequence=6), dict(motion, adventure=revealed)):
+            with self.assertRaises(ValidationError):
+                check_mvp(position, bad)
         schema = media(PATHS[trips + "/{tripId}"]["get"]["responses"]["200"])["schema"]
         check_mvp(schema, trip)
+        legacy = trip.copy()
+        del legacy["itinerary"]
+        del legacy["orderId"]
+        for path, method in [(trips, "post"), (trips + "/{tripId}", "get"), (trips + "/{tripId}/resume", "post")]:
+            response = media(PATHS[path][method]["responses"]["200"])["schema"]
+            check_mvp(response, legacy)
+            for bad in (dict(legacy, itinerary=None), dict(legacy, orderId=trip["orderId"])):
+                with self.assertRaises(ValidationError):
+                    check_mvp(response, bad)
         del trip["orderId"]
         check_mvp(schema, trip)
         self.assertNotIn("search", revealed)
@@ -777,12 +875,36 @@ class MVPContract(unittest.TestCase):
                       recipient="Сервис", shares=[dict(serviceId="a", amountKopecks=0),
                                                  dict(serviceId="b", amountKopecks=10)])
         quote["adjustments"] = [common, individual, fee]
-        self.assertEqual(check_quote(quote), {"a": 0, "b": 0})
+        # TC-11.3. Ровно вся стоимость после индивидуальной скидки.
+        with self.assertRaisesRegex(ValueError, "копейки"):
+            check_quote(quote)
+        with self.assertRaises(ValidationError):
+            check_mvp({"$ref": "#/components/schemas/Quote"}, quote)
         for adjustment, error in [(individual, "Индивидуальная скидка"), (common, "Общая скидка")]:
             adjustment["amountKopecks"] += 1
             with self.subTest(discount=adjustment["id"]), self.assertRaisesRegex(ValueError, error):
                 check_quote(quote)
             adjustment["amountKopecks"] -= 1
+
+        common["amountKopecks"] -= 1
+        common["shares"][1]["amountKopecks"] -= 1
+        quote["lines"][1]["totalKopecks"] = quote["totalKopecks"] = 1
+        self.assertEqual(check_quote(quote), {"a": 0, "b": 1})
+        check_mvp({"$ref": "#/components/schemas/Quote"}, quote)
+
+    def test_minimum_order_amount(self):
+        for schema, fixture_name, field in [
+            ("Itinerary", "itinerary", "totalKopecks"), ("Approval", "approve", "totalKopecks"),
+            ("Payment", "payment", "amountKopecks"),
+        ]:
+            with self.subTest(schema=schema):
+                ref = {"$ref": f"#/components/schemas/{schema}"}
+                value = sample(fixture_name)
+                value[field] = 1
+                check_mvp(ref, value)
+                value[field] = 0
+                with self.assertRaises(ValidationError):
+                    check_mvp(ref, value)
 
     def test_paid_orders(self):
         for name in ["ready", "partial", "cancelled"]:
