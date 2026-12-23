@@ -3,9 +3,9 @@ import { CircleHelp, TrainFront, X } from 'lucide-react'
 import { Dialog } from 'radix-ui'
 import { Button } from '@/components/ui/button'
 
-function AboutGame() {
+function AboutGame({ onOpenChange }: { onOpenChange?: (open: boolean) => void }) {
   return (
-    <Dialog.Root>
+    <Dialog.Root onOpenChange={onOpenChange}>
       <Dialog.Trigger asChild>
         <Button variant="outline" size="sm" className="shrink-0 gap-2 bg-[#142451] px-3 sm:px-5">
           <CircleHelp size={19} aria-hidden="true" />
@@ -38,7 +38,9 @@ function AboutGame() {
   )
 }
 
-export function AppShell({ children }: { children: ReactNode }) {
+type Props = { children: ReactNode; onAboutChange?: (open: boolean) => void }
+
+export function AppShell({ children, onAboutChange }: Props) {
   return (
     <div className="flex min-h-svh flex-col">
       <header className="flex items-center justify-between gap-2 px-4 py-[clamp(0.5rem,3.5svh,1.75rem)] sm:px-[5vw]">
@@ -48,7 +50,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           </span>
           Туту Приключение
         </div>
-        <AboutGame />
+        <AboutGame onOpenChange={onAboutChange} />
       </header>
       <main className="flex flex-1 flex-col">{children}</main>
     </div>
