@@ -50,6 +50,20 @@ paths:
                 revealed: { externalValue: ./fixtures/revealed.json }
                 travelling: { externalValue: ./fixtures/travelling.json }
                 finished: { externalValue: ./fixtures/finished.json }
+        '401':
+          description: Несколько cookie adventure_session. Сервер удаляет cookie на перекрывающих путях и не создает новую сессию. Повторить чтение после очистки.
+          headers:
+            Set-Cookie:
+              description: Удаление cookie вне канонического пути /api/v1
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/Error' }
+                  - type: object
+                    properties:
+                      code: { type: string, enum: [session_required] }
         '503': { $ref: '#/components/responses/Unavailable' }
   /api/v1/adventure/search:
     put:

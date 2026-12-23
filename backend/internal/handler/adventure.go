@@ -29,6 +29,10 @@ type Adventure struct {
 
 func (a Adventure) Handler() http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("HEAD /api/v1/adventure", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Allow", http.MethodGet)
+		w.WriteHeader(http.StatusMethodNotAllowed)
+	})
 	mux.HandleFunc("GET /api/v1/adventure", a.get)
 	mux.HandleFunc("POST /api/v1/adventure/restart", a.command(model.Restart))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -60,6 +64,18 @@ func sessionKey(r *http.Request) ([32]byte, bool) {
 }
 
 func (a Adventure) get(w http.ResponseWriter, r *http.Request) {
+	if len(r.CookiesNamed(sessionCookie)) > 1 {
+		// Браузер не передает пути cookie. Сохраняем каноническую /api/v1
+		// и удаляем перекрывающие пути без выбора токена по порядку.
+		for _, path := range []string{"/", "/api", "/api/", "/api/v1/", "/api/v1/adventure"} {
+			http.SetCookie(w, &http.Cookie{
+				Name: sessionCookie, Path: path, MaxAge: -1,
+				HttpOnly: true, Secure: secure(r), SameSite: http.SameSiteLaxMode,
+			})
+		}
+		a.respond(w, model.Session{}, model.ErrSessionRequired)
+		return
+	}
 	if key, ok := sessionKey(r); ok {
 		session, err := a.Store.Read(r.Context(), key)
 		if !errors.Is(err, model.ErrSessionRequired) {
