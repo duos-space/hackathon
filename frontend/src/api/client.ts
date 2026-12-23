@@ -11,6 +11,7 @@ type Snapshot = {
   pending: Pending
   warning: string
   sessionVersion: number
+  tripVersion: number
   readVersion: number
   paused: boolean
 }
@@ -56,6 +57,23 @@ function confirms(command: Command, before: Adventure, after: Adventure) {
   return true
 }
 
+type Trip = Extract<Adventure, { stage: 'travelling' }>
+
+function continuesTrip(before: Trip, after: Trip) {
+  // В одной поездке каждую новую ревизию дает один шаг или одна попытка ответа.
+  if (after.position < before.position) return false
+  let changes = after.position - before.position
+  for (const [index, point] of before.route.points.entries()) {
+    const task = point.task
+    const updated = after.route.points[index]?.task
+    const attempts = (updated?.attempts ?? 0) - (task?.attempts ?? 0)
+    if (attempts < 0 || (attempts === 0 && task && task.result !== updated?.result) ||
+        (attempts > 0 && task?.result === 'correct')) return false
+    changes += attempts
+  }
+  return after.revision - before.revision === changes
+}
+
 function failureMessage(action?: Command['action']) {
   if (!action) return 'Не удалось загрузить поездку. Проверьте соединение.'
   const message = action === 'search' ? 'Не удалось подтвердить поиск.' : 'Не удалось подтвердить действие.'
@@ -63,7 +81,7 @@ function failureMessage(action?: Command['action']) {
 }
 
 export function createAdventureClient() {
-  let state: Snapshot = { pending: null, warning: '', sessionVersion: 0, readVersion: 0, paused: true }
+  let state: Snapshot = { pending: null, warning: '', sessionVersion: 0, tripVersion: 0, readVersion: 0, paused: true }
   let active: AbortController | undefined
   const listeners = new Set<() => void>()
 
@@ -109,10 +127,16 @@ export function createAdventureClient() {
           : 'Не удалось восстановить сессию. Проверьте cookie сайта.' })
         return
       }
-      if (response.status === 409 || response.status === 503) {
-        publish({ warning: response.status === 409
-          ? 'Условия поездки изменились. Загрузите актуальные данные.'
-          : 'Сервис временно недоступен. Повторите загрузку позже.' })
+      if (response.status === 409) {
+        // Даже при той же ревизии после GET повтор шага требует ручного запуска.
+        publish({
+          warning: 'Условия поездки изменились. Загрузите актуальные данные.',
+          tripVersion: action === 'advance' ? state.tripVersion + 1 : state.tripVersion,
+        })
+        return
+      }
+      if (response.status === 503) {
+        publish({ warning: 'Сервис временно недоступен. Повторите загрузку позже.' })
         return
       }
       if (response.status === 422 && command) {
@@ -145,7 +169,13 @@ export function createAdventureClient() {
         publish({ warning: 'Получен устаревший ответ. Обновите данные. Если сессия завершилась, перезагрузите страницу.' })
         return
       }
-      publish({ adventure: next, generation: nextGeneration, warning: '', readVersion: state.readVersion + (command ? 0 : 1) })
+      const restarted = !command && !replaced && previous?.stage === 'travelling' &&
+        next.stage === 'travelling' && !continuesTrip(previous, next)
+      publish({
+        adventure: next, generation: nextGeneration, warning: '',
+        readVersion: state.readVersion + (command ? 0 : 1),
+        tripVersion: restarted ? state.tripVersion + 1 : state.tripVersion,
+      })
     } catch (error) {
       if (active !== controller) return
       publish({ warning: error instanceof WebLocksUnavailable ? error.message : failureMessage(action) })

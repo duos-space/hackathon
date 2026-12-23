@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { Mail, RotateCcw } from 'lucide-react'
-import type { Journey, SearchPage } from '@/api/adventure'
+import type { SearchPage } from '@/api/adventure'
 import { createAdventureClient } from '@/api/client'
 import type { Errors, Search } from '@/api/search'
 import { Button } from '@/components/ui/button'
@@ -53,16 +53,9 @@ function SearchStep({ page, busy, blocked, onSearch }: Props) {
   )
 }
 
-function tripKey(page: Extract<Journey, { stage: 'travelling' }>, sessionVersion: number) {
-  // В travelling только шаг и принятая попытка увеличивают ревизию.
-  const attempts = page.route.points.reduce((sum, point) => sum + (point.task?.attempts ?? 0), 0)
-  const startRevision = page.revision - page.position - attempts
-  return JSON.stringify([sessionVersion, startRevision, page.route.destination, ...page.route.points.map(p => p.pointId)])
-}
-
 export function SearchScreen({ aboutOpen = false }: { aboutOpen?: boolean }) {
   const [client] = useState(createAdventureClient)
-  const { adventure: page, generation, pending, paused, warning, sessionVersion, readVersion } = useSyncExternalStore(
+  const { adventure: page, generation, pending, paused, warning, sessionVersion, tripVersion, readVersion } = useSyncExternalStore(
     client.subscribe, client.getSnapshot,
   )
   const alert = useRef<HTMLDivElement>(null)
@@ -103,9 +96,9 @@ export function SearchScreen({ aboutOpen = false }: { aboutOpen?: boolean }) {
             onSearch={data => client.send(page, { action: 'search', data })} />
         ) : page.stage === 'travelling' ? (
           <TripScreen
-            key={tripKey(page, sessionVersion)} readVersion={readVersion}
+            key={JSON.stringify([sessionVersion, tripVersion, page.route.destination, ...page.route.points.map(p => p.pointId)])} readVersion={readVersion}
             page={page} paused={paused || aboutOpen}
-            pending={pending} recovery={recovery}
+            pending={pending} recovery={recovery} recoveryRef={alert}
             onFinish={() => client.send(page, { action: 'finish' })}
             onAnswer={(pointId, answerIds) => client.send(page, { action: 'answer', data: { pointId, answerIds } })}
             onAdvance={() => client.send(page, { action: 'advance' })} />
