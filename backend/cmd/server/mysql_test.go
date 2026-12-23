@@ -20,27 +20,6 @@ import (
 	"github.com/go-sql-driver/mysql"
 )
 
-func testDatabase(t *testing.T) (*sql.DB, *atomic.Bool) {
-	t.Helper()
-	cfg, err := config.Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var offline atomic.Bool
-	cfg.MySQL.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
-		if offline.Load() {
-			return nil, errors.New("нет соединения")
-		}
-		return (&net.Dialer{}).DialContext(ctx, network, addr)
-	}
-	db, err := openDB(cfg.MySQL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { db.Close() })
-	return db, &offline
-}
-
 // Только для изолированной MySQL. Тест не изменяет схему и данные.
 func TestMySQLHealth(t *testing.T) {
 	phase := os.Getenv("TEST_MYSQL_SCHEMA")
@@ -239,4 +218,25 @@ func TestMySQLTCPReset(t *testing.T) {
 	if err := <-done; err != nil || w.Code != 503 || strings.Contains(w.Body.String(), "127.0.0.1") {
 		t.Fatal("ожидался обрыв TCP и ответ 503 без адреса")
 	}
+}
+
+func testDatabase(t *testing.T) (*sql.DB, *atomic.Bool) {
+	t.Helper()
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var offline atomic.Bool
+	cfg.MySQL.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if offline.Load() {
+			return nil, errors.New("нет соединения")
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, addr)
+	}
+	db, err := openDB(cfg.MySQL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	return db, &offline
 }
