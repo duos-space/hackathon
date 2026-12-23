@@ -14,6 +14,34 @@ const events = lines.map(line => {
   return { ...row, minute: Number(row.minute) }
 })
 
+function gameOutcome(trip, start) {
+  if (!start) return { card: false, final: false, attempts: 0 }
+  const message = 'Сверка награды для поездки ' + start.trip
+  const finish = trip.find(e => e.event === 'finished' && e.minute >= start.minute)
+  const play = trip.filter(e => e.minute >= start.minute && (!finish || e.minute <= finish.minute))
+  const attempts = play.filter(e => e.event === 'attempt')
+  const correct = attempts.filter(e => e.result === 'correct')
+  const awards = play.filter(e => e.event === 'first_card')
+  assert.equal(awards.length > 0, correct.length > 0, message)
+  for (const award of awards) {
+    assert.ok(correct.some(a => a.point === award.point && a.value === award.value &&
+      a.minute === correct[0].minute && a.minute <= award.minute), message)
+  }
+  const views = trip.filter(e => e.event === 'final_view' && e.minute >= start.minute)
+  if (finish) {
+    const solved = new Set(correct.map(e => e.point)).size
+    assert.equal(finish.value, String(solved), message)
+  }
+  for (const view of views) {
+    assert.ok(finish && view.minute >= finish.minute, message)
+    assert.equal(view.value, finish.value, message)
+  }
+  return {
+    card: awards.length > 0, final: views.length > 0,
+    attempts: new Set(attempts.map(e => e.point + '/' + e.value)).size,
+  }
+}
+
 function participant(rows) {
   const assigned = rows.find(e => e.event === 'assigned')
   assert.ok(assigned, 'Нет назначения группы')
@@ -38,29 +66,36 @@ function participant(rows) {
   const onboard = trip.filter(e => issued && e.minute >= issued.minute && e.minute >= 60 && e.minute < 120)
   const stories = new Set(onboard.filter(e => e.event === 'story').map(e => e.point))
   const start = viaEnvelope && onboard.find(e => e.event === 'started')
-  const finish = start && trip.find(e => e.event === 'finished' && e.minute >= start.minute)
-  const play = start ? trip.filter(e => e.minute >= start.minute && (!finish || e.minute <= finish.minute)) : []
-  const attempts = play.filter(e => e.event === 'attempt')
-  const card = play.some(e => e.event === 'first_card' &&
-    attempts.some(a => a.point === e.point && a.value === e.value && a.minute <= e.minute))
-  const final = !!finish && trip.some(e => e.event === 'final_view' && e.minute >= finish.minute)
   return {
     arm, channel, shown: !!shown, form: !!form, submitted: searches.length > 0,
     matched, empty, revealed: reveals.length > 0, issued: viaEnvelope && !!issued, fullyIssued: !!issued,
     stay: viaEnvelope && !!issued && trip.some(e => e.event === 'partner_stay' && e.minute >= issued.minute),
-    started: !!start, card, final, engaged: stories.size >= 2,
-    attempts: new Set(attempts.map(e => e.point + '/' + e.value)).size,
+    started: !!start, engaged: stories.size >= 2, ...gameOutcome(trip, start),
   }
 }
 
 function cohort(input, arm, channel) {
   const unique = new Map()
   for (const row of input) {
-    if (row.mode === 'demo' || row.minute < 0 || row.minute >= 30 * 24 * 60) continue
+    assert.ok(row.id?.trim(), 'Нет идентификатора события')
     if (unique.has(row.id)) assert.deepEqual(row, unique.get(row.id), 'Конфликт события')
     unique.set(row.id, row)
   }
-  const ordered = [...unique.values()].sort((a, b) => a.minute - b.minute)
+  const ordered = [...unique.values()].filter(row =>
+    row.mode !== 'demo' && row.minute >= 0 && row.minute < 30 * 24 * 60)
+  for (const row of ordered) {
+    assert.ok(row.person?.trim(), 'Нет ключа участника')
+    if (['revealed', 'ordered', 'issued', 'partner_stay', 'started', 'story', 'attempt',
+      'first_card', 'finished', 'final_view'].includes(row.event)) {
+      assert.ok(row.trip?.trim(), 'Нет ключа поездки')
+    }
+    if (['story', 'attempt', 'first_card'].includes(row.event)) {
+      assert.ok(row.point?.trim(), 'Нет ключа точки')
+    }
+    if (['attempt', 'first_card'].includes(row.event)) assert.match(row.value, /^[1-9]\d*$/)
+    if (row.event === 'attempt') assert.ok(['correct', 'incorrect'].includes(row.result))
+  }
+  ordered.sort((a, b) => a.minute - b.minute)
   const people = Map.groupBy(ordered, e => e.person)
   const group = [...people.values()].map(participant)
     .filter(p => p.arm === arm && (!channel || p.channel === channel))
@@ -136,4 +171,52 @@ test('Демо исключается, конфликт идентификато
   const demo = events.map(e => ({ ...e, mode: 'demo', person: 'demo' + e.person, id: 'demo' + e.id }))
   assert.deepEqual(cohort([...events, ...demo], 'test'), cohort(events, 'test'))
   assert.throws(() => cohort([...events, { ...events[0], value: 'control/owned' }], 'test'), /Конфликт/)
+})
+
+test('При потере попытки или выдачи финал с наградой требует сверки', () => {
+  for (const missing of ['13', '14']) {
+    const incomplete = events.filter(e => e.id !== missing)
+    assert.throws(() => cohort(incomplete, 'test'), /Сверка награды.*T1/)
+  }
+  const summaryOnly = events.filter(e => !['13', '14'].includes(e.id))
+  assert.throws(() => cohort(summaryOnly, 'test'), /Сверка награды.*T1/)
+})
+
+test('Первую открытку подтверждает только правильная попытка на той же точке', () => {
+  for (const change of [{ value: '1' }, { point: 'p2' }, { minute: 68 }]) {
+    const changed = events.map(e => e.event === 'first_card' ? { ...e, ...change } : e)
+    assert.throws(() => cohort(changed, 'test'), /Сверка награды.*T1/)
+  }
+  const incorrect = events.map(e => e.id === '13' ? { ...e, result: 'incorrect' } : e)
+  assert.throws(() => cohort(incorrect, 'test'), /Сверка награды.*T1/)
+})
+
+test('События истории, попытки и награды требуют ключ точки в обеих группах', () => {
+  for (const id of ['17', '50', '13', '14']) {
+    for (const point of ['', '  ', undefined]) {
+      const changed = events.map(e => e.id === id ? { ...e, point } : e)
+      assert.throws(() => cohort(changed, id === '50' ? 'control' : 'test'), /Нет ключа точки/)
+    }
+  }
+})
+
+test('Конфликт идентификатора выявляется до отбора по времени и режиму', () => {
+  for (const change of [{ minute: -1 }, { minute: 43200 }, { mode: 'demo' }]) {
+    const conflict = { ...events[0], ...change }
+    assert.throws(() => cohort([...events, conflict], 'test'), /Конфликт события/)
+    assert.throws(() => cohort([conflict, ...events], 'test'), /Конфликт события/)
+  }
+})
+
+test('Сводка сервера и показанный финал согласованы с числом решенных точек', () => {
+  for (const id of ['18', '19', '30', '32']) {
+    const changed = events.map(e => e.id === id ? { ...e, value: '2' } : e)
+    assert.throws(() => cohort(changed, 'test'), /Сверка награды/)
+  }
+  const second = { ...events.find(e => e.id === '13'), id: 'second', minute: 81, point: 'p2', value: '1' }
+  const twoCards = events.map(e => ['18', '19'].includes(e.id) ? { ...e, value: '2' } : e)
+  assert.throws(() => cohort(twoCards, 'test'), /Сверка награды.*T1/)
+  const group = cohort([...twoCards, second], 'test')
+  assert.equal(group.cards, 1)
+  assert.equal(group.withCard, 1)
 })
