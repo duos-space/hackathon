@@ -162,6 +162,51 @@ func TestSessionDuplicateCookies(t *testing.T) {
 	}
 }
 
+func TestRestartDuplicateCookies(t *testing.T) {
+	const origin = "https://demo.test"
+	for _, extra := range []string{path + "/", path + "/restart"} {
+		t.Run(extra, func(t *testing.T) {
+			store := &testStore{}
+			h := testAdventure(store)
+			jar, _ := cookiejar.New(nil)
+			request := func(method, source string, status int, code string) *httptest.ResponseRecorder {
+				t.Helper()
+				r := httptest.NewRequest("GET", origin+path, nil)
+				if method == "POST" {
+					r = httptest.NewRequest("POST", origin+path+"/restart", strings.NewReader(`{"revision":7}`))
+					r.Header.Set("Origin", source)
+					r.Header.Set("Content-Type", "application/json")
+				}
+				for _, cookie := range jar.Cookies(r.URL) {
+					r.AddCookie(cookie)
+				}
+				w := send(t, h, r, status, code)
+				jar.SetCookies(r.URL, w.Result().Cookies())
+				return w
+			}
+			request("GET", "", 200, "")
+			key := store.key
+			u, _ := url.Parse(origin + path + "/restart")
+			jar.SetCookies(u, []*http.Cookie{{Name: sessionCookie, Value: strings.Repeat("A", 43), Path: extra}})
+			request("POST", "https://other.test", 401, "session_required")
+			rejected := request("POST", origin, 401, "")
+			var failure apiError
+			if json.Unmarshal(rejected.Body.Bytes(), &failure) != nil || failure.Code != "session_required" ||
+				store.changes != 0 || len(jar.Cookies(u)) != 1 {
+				t.Fatal("ожидался отказ без записи с удалением лишней cookie")
+			}
+			restored := request("GET", "", 200, "")
+			if store.creates != 1 || store.key != key || !strings.Contains(restored.Body.String(), `"revision":7`) {
+				t.Fatal("не восстановлена исходная сессия")
+			}
+			restarted := request("POST", origin, 200, "")
+			if store.changes != 1 || !strings.Contains(restarted.Body.String(), `"revision":8`) {
+				t.Fatal("повторный перезапуск должен увеличить ревизию ровно на один")
+			}
+		})
+	}
+}
+
 func TestRestartValidation(t *testing.T) {
 	const valid = `{"revision":0}`
 	store := &testStore{}

@@ -28,7 +28,9 @@ jobs:
           python3 scripts/check-docs.py
 
       - name: Check demo routes and postcard files
-        run: python3 tests/test_demo_catalog.py
+        run: |
+          python3 tests/test_demo_catalog.py
+          python3 tests/test_postcard_files.py
 
       - uses: actions/setup-node@v4
         with:
