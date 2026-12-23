@@ -6,13 +6,14 @@
 
 from copy import deepcopy
 from datetime import date
-from decimal import Decimal
 import json
 from pathlib import Path
+from decimal import Decimal
 import unittest
 
 from jsonschema import Draft4Validator, FormatChecker, ValidationError
 import yaml
+from jsonschema.validators import extend
 
 
 ROOT = Path(__file__).resolve().parent
@@ -35,10 +36,20 @@ def fixture(body, name):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def exact_multiple(validator, divisor, value, schema):
+    # Деление float на 0.01 может давать дробный остаток у целого числа копеек.
+    if validator.is_type(value, "number"):
+        yield from Draft4Validator.VALIDATORS["multipleOf"](
+            validator, Decimal(str(divisor)), Decimal(str(value)), schema)
+
+
+ContractValidator = extend(Draft4Validator, {"multipleOf": exact_multiple})
+
+
 def validate(body, value):
     # Используемые ограничения OpenAPI 3.0 совместимы с JSON Schema Draft 4.
     schema = {"components": SPEC["components"], **media(body)["schema"]}
-    Draft4Validator(schema, format_checker=FormatChecker()).validate(value)
+    ContractValidator(schema, format_checker=FormatChecker()).validate(value)
 
 
 def state(name):
@@ -180,7 +191,7 @@ class Contract(unittest.TestCase):
     def test_exact_prices(self):
         page = state("offers-1")
         page["search"]["budgetRub"] = 90071992547410
-        for price in [0, 0.01, "70368744177664.00", "90071992547409.90", "90071992547409.91"]:
+        for price in [0, 0.01, 2.55, 35184372088832.02, "70368744177664.00", "90071992547409.90", "90071992547409.91"]:
             page["offers"][0]["priceRub"] = price
             check_state(page)
         for price in [-1, 1.005, 2**46, "5999", "70368744177663.99", "90071992547409.92"]:
