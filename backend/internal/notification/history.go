@@ -129,15 +129,16 @@ func Record(ctx context.Context, tx *sql.Tx, e Event) error {
 }
 
 // AdvanceTicketDeadline приближает срок уже созданного обращения. Попытки
-// SMS не повторяем. Если времени на доставку нет, сразу создаем задачу на звонок.
+// SMS не повторяем. При своевременной доставке due_at уже NULL. Позднее
+// подтверждение сохраняет due_at до передачи менеджеру даже при delivered.
 func AdvanceTicketDeadline(ctx context.Context, tx *sql.Tx, e Event, immediate bool) error {
 	_, err := tx.ExecContext(ctx, `UPDATE order_notifications n JOIN notification_deliveries d ON n.id=d.notification_id
  SET n.deadline=LEAST(n.deadline,?),
- n.manager_at=IF(? AND d.status<>'delivered',?,n.manager_at),
+ n.manager_at=IF(?,?,n.manager_at),
  d.status=IF(? AND d.status='created','failed',d.status),
  d.due_at=IF(?,NULL,LEAST(d.due_at,?))
  WHERE n.order_id=? AND n.recipient_id=? AND n.event_id=? AND n.event_type='ticket_problem'
- AND n.active AND n.manager_at IS NULL AND d.channel='sms'`,
+ AND n.active AND n.manager_at IS NULL AND d.channel='sms' AND d.due_at IS NOT NULL`,
 		e.Deadline.UTC(), immediate, e.OccurredAt.UTC(), immediate, immediate, e.Deadline.UTC(), e.OrderID, e.RecipientID, e.EventID)
 	return err
 }
