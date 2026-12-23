@@ -512,6 +512,15 @@ class MVPContract(unittest.TestCase):
         self.assertEqual(MVP["security"], [{"account": []}])
         for path, methods in PATHS.items():
             for method, op in methods.items():
+                if path == "/api/v1/payments/notifications" and method == "post":
+                    self.assertEqual(op["operationId"], "notifyPayment")
+                    self.assertEqual(op["security"], [])
+                    self.assertNotIn("content", op["responses"]["200"])
+                    schema = media(op["requestBody"])["schema"]
+                    check_mvp(schema, dict(type="notification", event="refund.succeeded"))
+                    with self.assertRaises(ValidationError):
+                        check_mvp(schema, dict(type="notification", event="fake"))
+                    continue
                 if op["operationId"] in ("registerAccount", "login"):
                     continue
                 with self.subTest(path=path, method=method):

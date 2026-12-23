@@ -547,6 +547,25 @@ paths:
         '409': { $ref: '#/components/responses/Conflict' }
         '422': { $ref: './openapi.yaml#/components/responses/Invalid' }
         '503': { $ref: './openapi.yaml#/components/responses/Unavailable' }
+  /api/v1/payments/notifications:
+    post:
+      operationId: notifyPayment
+      summary: Запросить проверку ожидающих операций у провайдера
+      description: Принимает до 64 КиБ. Данные уведомления не подтверждают оплату и не изменяют заказ.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [type, event]
+              properties:
+                type: { type: string, enum: [notification] }
+                event: { type: string, enum: [payment.succeeded, payment.canceled, refund.succeeded] }
+      responses:
+        '200': { description: Сигнал принят без возврата данных заказа }
+        '422': { $ref: './openapi.yaml#/components/responses/Invalid' }
   /api/v1/orders/{orderId}/payments:
     post:
       operationId: startPayment

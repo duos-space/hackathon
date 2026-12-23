@@ -26,7 +26,7 @@ func (s Snapshot) View(tripID, status string, history []Event) map[string]any {
 	t := s.Trip
 	quote := Quote{Quote: t.Quote, Changes: s.Changes}
 	reservation := object{"status": "pending"}
-	if status == "reserved" || status == "paying" {
+	if status == "reserved" || status == "paying" || status == "issuing" {
 		if time.Now().Before(t.ExpiresAt) {
 			quote.ValidUntil = &t.ExpiresAt
 			reservation = object{"status": "held", "expiresAt": t.ExpiresAt}
@@ -41,6 +41,15 @@ func (s Snapshot) View(tripID, status string, history []Event) map[string]any {
 	if quote.ValidUntil != nil {
 		state = "reserved"
 	}
+	if status == "cancelled" {
+		state = "cancelled"
+		reservation = object{"status": "released"}
+	}
+	serviceState := state
+	if status == "issuing" {
+		serviceState = "issuing"
+		state = "reserved"
+	}
 	services := []object{}
 	gameLeg := ""
 	for _, line := range t.Quote.Lines {
@@ -52,7 +61,7 @@ func (s Snapshot) View(tripID, status string, history []Event) map[string]any {
 			}
 		}
 		item := object{"serviceId": line.ServiceID, "cancellationTerms": t.Cancellation, "tariff": t.Tariff,
-			"status": state, "reservation": reservation, "verification": "pending", "retries": 0, "access": access}
+			"status": serviceState, "reservation": reservation, "verification": "pending", "retries": 0, "access": access}
 		if t.Tariff == "" {
 			item["tariff"] = "Демо"
 		}
