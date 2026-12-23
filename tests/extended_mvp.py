@@ -8,6 +8,7 @@ import unittest
 from http.client import HTTPConnection
 from http.cookiejar import CookieJar
 from pathlib import Path
+from unittest.mock import patch
 from urllib.request import Request
 
 
@@ -109,17 +110,26 @@ class Selection(LocalTrip):
 
 
 class Boarding(LocalTrip):
-    """TC-14, TC-19. Обязательные условия допуска расширенного MVP."""
+    """TC-14, TC-19. Расширенный MVP с подключенным симулятором поставщика."""
 
     def test_guest_has_no_account(self):
         self.new_session()
         error = self.request("GET", "/api/v1/session", expected=401)
         self.assertEqual(error["code"], "login_required")
 
-    def assert_start_blocked(self, trip, status, code):
+    def test_start_without_game_cookie(self):
+        for index, (city, _, _) in enumerate(ROUTES):
+            with self.subTest(city=city):
+                trip = self.reveal(index)
+                with patch.object(self, "cookies", CookieJar()):
+                    error = self.request("POST", API + "/start", {"revision": trip["revision"]}, expected=401)
+                    self.assertEqual(error["code"], "session_required")
+                self.assertEqual(self.request("GET", API), trip)
+
+    def assert_start_blocked(self, trip):
         with self.subTest(check="status"):
-            error = self.request("POST", API + "/start", {"revision": trip["revision"]}, expected=status)
-            self.assertEqual(error["code"], code)
+            error = self.request("POST", API + "/start", {"revision": trip["revision"]}, expected=409)
+            self.assertEqual(error["code"], "action_unavailable")
         with self.subTest(check="adventure"):
             restored = self.request("GET", API)
             self.assertEqual((restored["stage"], restored["revision"]), ("revealed", trip["revision"]))
@@ -128,7 +138,7 @@ class Boarding(LocalTrip):
     def test_guest_without_order_cannot_start(self):
         for index, (city, _, _) in enumerate(ROUTES):
             with self.subTest(city=city):
-                self.assert_start_blocked(self.reveal(index), 401, "session_required")
+                self.assert_start_blocked(self.reveal(index))
 
     def owner_trip(self, index, price):
         trip = self.reveal(index)
@@ -155,7 +165,7 @@ class Boarding(LocalTrip):
         for index, (city, price, _) in enumerate(ROUTES):
             with self.subTest(city=city):
                 path, saved = self.owner_trip(index, price)
-                self.assert_start_blocked(saved["adventure"], 409, "action_unavailable")
+                self.assert_start_blocked(saved["adventure"])
                 restored = self.request("GET", path)
                 self.assertNotIn("orderId", restored)
                 self.assertEqual(restored["adventure"], saved["adventure"])
@@ -173,7 +183,7 @@ class Boarding(LocalTrip):
                 draft = self.request("POST", orders, dict(choice, mode="checkout"), key="draft")
                 self.assertEqual(draft["status"], "draft")
                 self.assertEqual(draft["quote"]["totalKopecks"], price * 100)
-                self.assert_start_blocked(trip, 409, "action_unavailable")
+                self.assert_start_blocked(trip)
                 restored = self.request("GET", path)
                 self.assertEqual(restored["orderId"], draft["orderId"])
                 self.assertEqual(restored["adventure"], trip)
