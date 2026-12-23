@@ -9,6 +9,7 @@ type Snapshot = {
   pending: Pending
   warning: string
   sessionVersion: number
+  readVersion: number
   paused: boolean
 }
 
@@ -60,7 +61,7 @@ function failureMessage(action?: Command['action']) {
 }
 
 export function createAdventureClient() {
-  let state: Snapshot = { pending: null, warning: '', sessionVersion: 0, paused: true }
+  let state: Snapshot = { pending: null, warning: '', sessionVersion: 0, readVersion: 0, paused: true }
   let active: AbortController | undefined
   const listeners = new Set<() => void>()
 
@@ -136,7 +137,7 @@ export function createAdventureClient() {
         publish({ warning: 'Получен устаревший ответ. Обновите данные. Если сессия завершилась, перезагрузите страницу.' })
         return
       }
-      publish({ adventure: next, warning: '' })
+      publish({ adventure: next, warning: '', readVersion: state.readVersion + (command ? 0 : 1) })
     } catch (error) {
       if (active !== controller) return
       publish({ warning: error instanceof WebLocksUnavailable ? error.message : failureMessage(action) })

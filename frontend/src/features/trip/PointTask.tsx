@@ -66,6 +66,22 @@ export function PointTask({ task, card, blocked, answering, error, onEdit, recov
   const { type, question, options, attempts, result } = task
   const [selection, setSelection] = useState(() => type === 'order' ? options : [])
   const lastSubmit = useRef(-Infinity)
+  const controls = useRef<HTMLFieldSetElement>(null)
+  const submitted = useRef<{ button: HTMLButtonElement; attempts: number } | null>(null)
+
+  useLayoutEffect(() => {
+    const request = submitted.current
+    if (!request || answering) return
+    if (recovery || card) {
+      submitted.current = null
+      return
+    }
+    if (!error && attempts === request.attempts) return
+    submitted.current = null
+    const active = document.activeElement
+    if (active !== document.body && active !== request.button && active !== controls.current?.closest('[role="dialog"]')) return
+    controls.current?.querySelector<HTMLElement>('input:checked, button[aria-disabled="false"]')?.focus()
+  }, [answering, attempts, card, error, recovery])
 
   function change(next: Task['options']) {
     lastSubmit.current = -Infinity
@@ -73,12 +89,13 @@ export function PointTask({ task, card, blocked, answering, error, onEdit, recov
     setSelection(next)
   }
 
-  function submit() {
+  function submit(button: HTMLButtonElement) {
     if (blocked || !selection.length) return
     // Клавиатура и сенсорный ввод могут прислать два click с detail = 0.
     const now = performance.now()
     if (now - lastSubmit.current < 400) return
     lastSubmit.current = now
+    submitted.current = { button, attempts }
     onAnswer(selection.map(option => option.id))
   }
 
@@ -88,7 +105,7 @@ export function PointTask({ task, card, blocked, answering, error, onEdit, recov
         <span className="text-blue-800">Задание</span>
         <span className="text-slate-600">Попыток: {attempts}</span>
       </div>
-      <fieldset disabled={blocked} className="min-w-0">
+      <fieldset ref={controls} disabled={blocked} className="min-w-0">
         <legend className="text-lg leading-tight font-bold">{question}</legend>
         {!card && (
           <>
@@ -135,7 +152,7 @@ export function PointTask({ task, card, blocked, answering, error, onEdit, recov
             onKeyDown={event => {
               if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault()
             }}
-            onClick={event => { if (event.detail < 2) submit() }}>
+            onClick={event => { if (event.detail < 2) submit(event.currentTarget) }}>
             {answering ? 'Проверяем ответ…' : 'Проверить ответ'}
           </Button>
         )}

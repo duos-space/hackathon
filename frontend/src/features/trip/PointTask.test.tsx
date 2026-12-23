@@ -57,7 +57,7 @@ it('отправляет single один раз, позволяет исправ
   await act(async () => pending.resolve(Response.json(wrong)))
   expect(screen.getByText(/Пока неверно/)).toBeVisible()
   expect(screen.getByText('Попыток: 1')).toBeVisible()
-  screen.getByRole('radio', { name: 'Зеленый' }).focus()
+  expect(screen.getByRole('radio', { name: 'Зеленый' })).toHaveFocus()
   await user.keyboard('{ArrowDown}')
   expect(screen.getByRole('radio', { name: 'Синий' })).toBeChecked()
   await user.click(submit())
@@ -144,8 +144,7 @@ it.each([true, false])('при потере ответа читает состо
 
 it('сбрасывает прежний порядок, если GET после конфликта вернул другие варианты', async () => {
   const request = await open(travelling, 'Снежный мост')
-  const restored = structuredClone(travelling)
-  restored.revision++
+  const restored = answered(travelling, 1, 'incorrect')
   restored.route.points[2]!.task!.options[0] = { id: 'd', text: 'Звонок' }
   request.mockResolvedValueOnce(new Response(null, { status: 409 }))
     .mockResolvedValueOnce(tripResponse(restored))
@@ -259,6 +258,87 @@ it('принимает награду за пропущенную точку п�
   expect(screen.getByText(/Открытка в паспорте/)).toBeVisible()
   fireEvent.click(button('К маршруту'))
   expect(screen.getByText('2 открытки')).toBeVisible()
+})
+
+it('после 409 не переносит выбор в новую поездку по тому же маршруту на той же позиции', async () => {
+  const request = await open(travelling, 'Зимний лес')
+  const restarted = initial()
+  restarted.revision = 16
+  Object.assign(restarted.route.points[1]!.task!, { attempts: 0, result: 'unanswered' })
+  request.mockResolvedValueOnce(new Response(null, { status: 409 }))
+    .mockResolvedValueOnce(tripResponse(restarted))
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Зайца' }))
+  await act(async () => { fireEvent.click(submit()) })
+  await act(async () => { fireEvent.click(button('Обновить данные')) })
+  expect(screen.queryByRole('dialog')).toBeNull()
+  fireEvent.click(button(/На карте, Зимний лес/))
+  expect(screen.getByText('Попыток: 0')).toBeVisible()
+  expect(screen.getByRole('checkbox', { name: 'Зайца' })).not.toBeChecked()
+  expect(submit()).toBeDisabled()
+  expect(request).toHaveBeenCalledTimes(3)
+})
+
+it('при восстановлении той же поездки сохраняет выбор после попытки в другой точке', async () => {
+  const request = await open(travelling, 'Зимний лес')
+  request.mockResolvedValueOnce(new Response(null, { status: 409 }))
+    .mockResolvedValueOnce(tripResponse(answered(travelling, 2, 'incorrect')))
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Зайца' }))
+  await act(async () => { fireEvent.click(submit()) })
+  await act(async () => { fireEvent.click(button('Обновить данные')) })
+  expect(screen.getByRole('checkbox', { name: 'Зайца' })).toBeChecked()
+  expect(submit()).toBeEnabled()
+})
+
+it('сохраняет запоздалую ошибку моста при ошибке в другой точке и снимает их независимо', async () => {
+  const request = await open(travelling, 'Снежный мост')
+  const pending = Promise.withResolvers<Response>()
+  const invalid = (message: string) => Response.json({ fields: { answerIds: message } }, { status: 422 })
+  request.mockReturnValueOnce(pending.promise).mockResolvedValueOnce(invalid('Ошибка леса'))
+  fireEvent.click(submit())
+  fireEvent.click(button('К маршруту'))
+  fireEvent.click(button(/На карте, Зимний лес/))
+  await act(async () => pending.resolve(invalid('Ошибка моста')))
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Зайца' }))
+  await act(async () => { fireEvent.click(submit()) })
+  expect(screen.getByRole('alert')).toHaveTextContent('Ошибка леса')
+  fireEvent.click(button('К маршруту'))
+  fireEvent.click(button(/На карте, Снежный мост/))
+  expect(screen.getByRole('alert')).toHaveTextContent('Ошибка моста')
+  fireEvent.click(button('Тишина, переместить вниз'))
+  expect(screen.queryByRole('alert')).toBeNull()
+  fireEvent.click(button('К маршруту'))
+  expect(screen.getByRole('alert')).toHaveTextContent(/Зимний лес.*Ошибка леса/)
+})
+
+it.each(['incorrect', '422'])('после %s возвращает фокус к перестановке и позволяет повтор без мыши', async kind => {
+  const user = userEvent.setup()
+  const request = await open(travelling, 'Снежный мост')
+  const wrong = answered(travelling, 2, 'incorrect')
+  request.mockResolvedValueOnce(kind === '422'
+    ? Response.json({ fields: { answerIds: 'Исправьте порядок' } }, { status: 422 })
+    : Response.json(wrong))
+    .mockResolvedValueOnce(Response.json(answered(kind === '422' ? travelling : wrong, 2, 'correct')))
+  submit().focus()
+  await user.keyboard('{Enter}')
+  const down = button('Тишина, переместить вниз')
+  expect(down).toHaveFocus()
+  await user.keyboard('{Enter}{Enter}')
+  await user.tab()
+  expect(submit()).toHaveFocus()
+  await user.keyboard('{Enter}')
+  expect(screen.getByText(/Открытка в паспорте/)).toBeVisible()
+})
+
+it('не перехватывает фокус, переведенный на возврат к маршруту во время запроса', async () => {
+  const user = userEvent.setup()
+  const request = await open(travelling, 'Снежный мост')
+  const pending = Promise.withResolvers<Response>()
+  request.mockReturnValueOnce(pending.promise)
+  submit().focus()
+  await user.keyboard('{Enter}')
+  button('К маршруту').focus()
+  await act(async () => pending.resolve(Response.json(answered(travelling, 2, 'incorrect'))))
+  expect(button('К маршруту')).toHaveFocus()
 })
 
 it('после истечения сессии закрывает прежнюю историю и возвращает анкету', async () => {

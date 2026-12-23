@@ -12,6 +12,7 @@ import './trip.css'
 
 type Props = {
   page: Extract<Journey, { stage: 'travelling' }>
+  readVersion: number
   paused: boolean
   pending: Pending
   recovery: ReactNode
@@ -25,7 +26,7 @@ const speeds = [
 ]
 const intervalSeconds = 15
 
-export function TripScreen({ page, paused, pending, recovery, onAnswer, onAdvance }: Props) {
+export function TripScreen({ page, readVersion, paused, pending, recovery, onAnswer, onAdvance }: Props) {
   const { route, position, passport } = page
   const { points } = route
   const arrived = position === points.length
@@ -34,12 +35,12 @@ export function TripScreen({ page, paused, pending, recovery, onAnswer, onAdvanc
   const lastStep = useRef(-Infinity)
   const [speed, setSpeed] = useState(1)
   const [running, setRunning] = useState(false)
-  const [error, setError] = useState('')
+  const [stepError, setStepError] = useState<{ page: Props['page']; message: string }>()
   const [selectedId, setSelectedId] = useState<string>()
   const selected = points.find((point, i) => i < position && point.pointId === selectedId)
-  const [answer, setAnswer] = useState<{ page: Props['page']; pointId: string; error?: string }>()
-  const currentAnswer = answer?.page === page ? answer : undefined
-  const selectedAnswer = currentAnswer?.pointId === selectedId ? currentAnswer : undefined
+  const [answeringId, setAnsweringId] = useState<string>()
+  const [errors, setErrors] = useState(() => ({ readVersion, messages: new Map<string, string>() }))
+  const messages = errors.readVersion === readVersion ? errors.messages : undefined
   const blocked = paused || !!selected || arrived
   const playing = running && !blocked
 
@@ -51,10 +52,10 @@ export function TripScreen({ page, paused, pending, recovery, onAnswer, onAdvanc
     const now = performance.now()
     if (blocked || document.hidden || now - lastStep.current < 400) return
     lastStep.current = now
-    setError('')
+    setStepError(undefined)
     const errors = await onAdvance()
     if (errors) {
-      setError(Object.values(errors).join(' '))
+      setStepError({ page, message: Object.values(errors).join(' ') })
       setRunning(false)
     }
   }
@@ -80,10 +81,20 @@ export function TripScreen({ page, paused, pending, recovery, onAnswer, onAdvanc
     setSelectedId(pointId)
   }
 
+  function setPointError(pointId: string, message?: string) {
+    setErrors(previous => {
+      const next = new Map(previous.readVersion === readVersion ? previous.messages : undefined)
+      if (message) next.set(pointId, message)
+      else next.delete(pointId)
+      return { readVersion, messages: next }
+    })
+  }
+
   async function submitAnswer(pointId: string, ids: string[]) {
-    setAnswer({ page, pointId })
-    const errors = await onAnswer(pointId, ids)
-    if (errors) setAnswer({ page, pointId, error: Object.values(errors).join(' ') })
+    setAnsweringId(pointId)
+    const rejected = await onAnswer(pointId, ids)
+    setAnsweringId(undefined)
+    setPointError(pointId, rejected && Object.values(rejected).join(' '))
   }
 
   const status = pending === 'advance' ? 'Едем дальше…' :
@@ -95,11 +106,11 @@ export function TripScreen({ page, paused, pending, recovery, onAnswer, onAdvanc
   return (
     <section className="journey" aria-labelledby="journey-heading">
       {!selected && recovery}
-      {!selected && !recovery && currentAnswer?.error && (
-        <p className="trip-recovery" role="alert">
-          {points.find(point => point.pointId === currentAnswer.pointId)?.name}. Ошибка формата. {currentAnswer.error}
+      {!selected && !recovery && points.map(({ pointId, name }) => messages?.has(pointId) && (
+        <p key={pointId} className="trip-recovery" role="alert">
+          {name}. Ошибка формата. {messages.get(pointId)}
         </p>
-      )}
+      ))}
       <div className="journey-title">
         <h1 tabIndex={-1} ref={heading} id="journey-heading">{arrived ? 'Поезд прибыл' : 'Поездка идет'}</h1>
         <div className="journey-city"><MapPin aria-hidden="true" />{route.destination}</div>
@@ -109,7 +120,7 @@ export function TripScreen({ page, paused, pending, recovery, onAnswer, onAdvanc
           <span>{count} {cards}</span>
         </div>
       </div>
-      {error && <p className="trip-recovery" role="alert">{error}</p>}
+      {!recovery && stepError?.page === page && <p className="trip-recovery" role="alert">{stepError.message}</p>}
       <div className="journey-layout">
         <div className="journey-board">
           <RouteMap points={points} position={position} onSelect={openStory} />
@@ -194,8 +205,8 @@ export function TripScreen({ page, paused, pending, recovery, onAnswer, onAdvanc
                 task={selected.task}
                 card={passport.find(card => card.pointId === selected.pointId)}
                 blocked={!!pending || !!recovery} recovery={recovery}
-                answering={pending === 'answer' && !!selectedAnswer}
-                error={selectedAnswer?.error} onEdit={() => setAnswer(undefined)}
+                answering={answeringId === selected.pointId && pending === 'answer'}
+                error={messages?.get(selected.pointId)} onEdit={() => setPointError(selected.pointId)}
                 onAnswer={ids => void submitAnswer(selected.pointId, ids)} />
             )}
             <Dialog.Close asChild>

@@ -234,6 +234,34 @@ it.each([409, 503, 401])('при HTTP %i прекращает автопродв
   expect(request).toHaveBeenCalledTimes(2)
 })
 
+it('при повторном старте того же маршрута сбрасывает таймер и скорость', async () => {
+  vi.useFakeTimers()
+  const request = await open(journey('travelling', 3))
+  request.mockResolvedValueOnce(new Response(null, { status: 409 }))
+    .mockResolvedValueOnce(tripResponse({ ...journey('travelling', 0), revision: 13 }))
+  fireEvent.click(button('Ускоренная скорость'))
+  fireEvent.click(button('Продолжить'))
+  await tick(5000)
+  fireEvent.click(button('Обновить данные'))
+  await tick(0)
+  await tick(30000)
+  expect(request).toHaveBeenCalledTimes(3)
+  expect(button('Поехали')).toBeEnabled()
+  expect(button('Обычная скорость')).toHaveAttribute('aria-pressed', 'true')
+})
+
+it('убирает ошибку шага после восстановления на пятой остановке', async () => {
+  const request = await open(journey('travelling', 4))
+  request.mockResolvedValueOnce(Response.json({ fields: { body: 'Шаг недоступен' } }, { status: 422 }))
+    .mockResolvedValueOnce(tripResponse(journey('travelling', 5)))
+  await act(async () => { fireEvent.click(step()) })
+  expect(screen.getByRole('alert')).toHaveTextContent('Шаг недоступен')
+  fireEvent(window, new Event('offline'))
+  await act(async () => { fireEvent.click(button('Обновить данные')) })
+  expect(screen.getByText('Поезд прибыл')).toBeVisible()
+  expect(screen.queryByRole('alert')).toBeNull()
+})
+
 it('на время просмотра правил таймер остановлен', async () => {
   vi.useFakeTimers()
   const request = await open(journey('travelling', 2))
