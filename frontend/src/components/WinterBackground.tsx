@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useState } from 'react'
+import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { Pause, Play } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import railway from '@/styles/winter-railway.webp'
@@ -9,6 +9,7 @@ const scenes = [railway, airplane, hotel]
 const intervalMs = 8000
 
 export function WinterBackground() {
+  const background = useRef<HTMLDivElement>(null)
   const [motion] = useState(() => window.matchMedia?.('(prefers-reduced-motion: reduce)'))
   const [reduced, setReduced] = useState(motion?.matches ?? false)
   const [paused, setPaused] = useState(false)
@@ -47,11 +48,20 @@ export function WinterBackground() {
     return () => window.clearInterval(timer)
   }, [canRotate, paused])
 
+  function togglePause() {
+    // Вместе с проявлением новой сцены останавливаем отложенное скрытие предыдущей.
+    for (const transition of background.current?.getAnimations?.({ subtree: true }) ?? []) {
+      if (paused) transition.play()
+      else transition.pause()
+    }
+    setPaused(!paused)
+  }
+
   const Icon = paused ? Play : Pause
   const label = paused ? 'Возобновить смену фона' : 'Остановить смену фона'
   return (
     <>
-      <div className="winter-background" aria-hidden="true">
+      <div ref={background} className="winter-background" aria-hidden="true">
         {sources.map(src => (
           <img key={src} src={src} alt="" className={active === src ? 'is-current' : undefined}
             fetchPriority={src === railway ? 'high' : 'low'}
@@ -62,7 +72,7 @@ export function WinterBackground() {
       {!reduced && available.length > 1 && (
         <Button variant="outline" size="icon" title={label} aria-label={label}
           className={canRotate ? 'bg-[#142451]' : 'invisible'} disabled={!canRotate}
-          onClick={() => setPaused(!paused)}>
+          onClick={togglePause}>
           <Icon size={18} aria-hidden="true" />
         </Button>
       )}

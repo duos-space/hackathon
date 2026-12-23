@@ -102,6 +102,26 @@ it('держит паузу до возобновления и реагируе�
   expect(current()).toBe(frozen)
 })
 
+it('останавливает и продолжает оба перехода при паузе во время смены фона', () => {
+  const { images, current, tick } = start()
+  for (const image of images()) fireEvent.load(image)
+  tick()
+  expect(current()).toContain('winter-airplane')
+  const transitions = [0, 1].map(() => ({ pause: vi.fn(), play: vi.fn() }))
+  const getAnimations = vi.fn(() => transitions)
+  Object.assign(images()[0]!.parentElement!, { getAnimations })
+
+  fireEvent.click(screen.getByRole('button', { name: 'Остановить смену фона' }))
+  expect(getAnimations).toHaveBeenCalledWith({ subtree: true })
+  for (const transition of transitions) expect(transition.pause).toHaveBeenCalledOnce()
+  tick(16000)
+  expect(current()).toContain('winter-airplane')
+  fireEvent.click(screen.getByRole('button', { name: 'Возобновить смену фона' }))
+  for (const transition of transitions) expect(transition.play).toHaveBeenCalledOnce()
+  tick()
+  expect(current()).toContain('winter-hotel')
+})
+
 it('при сокращении движения загружает только один фон и заменяет его при ошибке', () => {
   const { images, current, tick } = start(true)
   expect(images()).toHaveLength(1)
