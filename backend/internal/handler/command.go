@@ -112,6 +112,9 @@ func (a Adventure) command(prepare func(context.Context, parameters) action) htt
 	return func(w http.ResponseWriter, r *http.Request) {
 		key, ok := sessionKey(r)
 		if !ok {
+			if len(r.CookiesNamed(sessionCookie)) > 1 && sameOrigin(r) {
+				clearDuplicateCookies(w, r)
+			}
 			a.respond(w, model.Session{}, model.ErrSessionRequired)
 			return
 		}
