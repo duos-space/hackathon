@@ -123,8 +123,10 @@ async function travel(page, index, skipped) {
   const diagnostic = test.info().project.metadata.apiStart
   const mode = diagnostic || skipped.length || index === 2 ? 'restore' : index === 0 ? 'early' : 'reduced'
   const starts = []
+  let advances = 0
   page.on('request', request => {
     if (request.url().endsWith(api + '/start')) starts.push(request.method())
+    if (request.method() === 'POST' && request.url().endsWith(api + '/advance')) advances++
   })
   const { points, destination } = await reveal(page, index, mode)
   expect(starts).toEqual([])
@@ -148,7 +150,10 @@ async function travel(page, index, skipped) {
   }
   await expect(page.getByRole('heading', { name: 'Поездка идет' })).toBeVisible()
   if (!diagnostic) expect(starts).toEqual(['POST'])
-  await page.clock.install()
+  // Останавливаем время до запуска поезда. Проверки карты и API могут идти дольше шага.
+  const now = Date.now()
+  await page.clock.install({ time: now })
+  await page.clock.pauseAt(now + 60_000)
   await checkPosition(page, points, 0)
   await command(page, 'answer', { pointId: points[0].pointId, answerIds: points[0].task.answer }, 409)
   const cards = []
@@ -160,12 +165,20 @@ async function travel(page, index, skipped) {
       await expect(page.getByText('Шаг каждые 5 секунд')).toBeVisible()
       await activate(button(page, i ? 'Продолжить' : 'Поехали'))
       await expect(button(page, 'Пауза')).toBeVisible()
+      expect(advances).toBe(i)
       await page.clock.fastForward(5100)
+      const stepTime = await page.evaluate(() => Date.now())
       const stops = await checkPosition(page, points, i + 1)
+      expect(await page.evaluate(() => Date.now()), 'При сверке карты часы должны стоять').toBe(stepTime)
+      expect(advances).toBe(i + 1)
       if (i < 4) await activate(button(page, 'Пауза'))
       if (i === 2) {
         await page.reload()
+        await expect(button(page, 'Продолжить')).toBeEnabled()
+        // Даже за полный интервал обычной скорости поезд сам не стартует.
+        await page.clock.fastForward(16_000)
         await checkPosition(page, points, 3)
+        expect(advances).toBe(3)
         await activate(stops.first())
         await expect(dialog.getByText(points[0].story)).toBeVisible()
         await activate(back)
@@ -187,6 +200,7 @@ async function travel(page, index, skipped) {
   // Дать истечь защите от второго нажатия «Дальше» на последней остановке.
   await page.clock.fastForward(500)
   await activate(button(page, 'Завершить поездку'))
+  expect(advances).toBe(points.length)
   for (const reload of [false, true]) {
     if (reload) await page.reload()
     await expect(page.getByRole('heading', { name: 'Поездка завершена' })).toBeVisible()
