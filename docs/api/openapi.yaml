@@ -1,0 +1,315 @@
+openapi: 3.0.3
+info:
+  title: Туту Приключение
+  version: 0.1.0
+  description: Проект контракта MVP. Обработчики пока не реализованы.
+servers:
+  - url: /
+paths:
+  /health:
+    get:
+      security: []
+      operationId: getHealth
+      summary: Проверить готовность API, каталога и MySQL
+      responses:
+        '200':
+          description: Приложение готово
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: { type: string, enum: [ok] }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /api/v1/adventure:
+    get:
+      security: [{}, { session: [] }]
+      operationId: getAdventure
+      summary: Восстановить приключение или создать анонимную сессию на этапе form с revision 0
+      responses:
+        '200':
+          description: Актуальное состояние. Новая сессия получает cookie.
+          headers:
+            Set-Cookie:
+              description: adventure_session с HttpOnly, SameSite=Lax, Path=/api/v1 и Secure при HTTPS
+              schema: { type: string }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Adventure' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /api/v1/adventure/search:
+    put:
+      operationId: searchDestinations
+      summary: Подобрать до трех направлений на этапе form или offers
+      security: [{ session: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Search' }
+      responses:
+        '200': { $ref: '#/components/responses/Updated' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Invalid' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /api/v1/adventure/reveal:
+    post:
+      operationId: revealDestination
+      summary: Раскрыть один из текущих конвертов на этапе offers
+      security: [{ session: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [revision, offerId]
+              properties:
+                revision: { $ref: '#/components/schemas/Revision' }
+                offerId: { $ref: '#/components/schemas/Id' }
+      responses:
+        '200': { $ref: '#/components/responses/Updated' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Invalid' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /api/v1/adventure/start:
+    post:
+      operationId: startTrip
+      summary: Перейти из revealed в travelling с нулем открытых точек
+      security: [{ session: [] }]
+      requestBody: { $ref: '#/components/requestBodies/Command' }
+      responses:
+        '200': { $ref: '#/components/responses/Updated' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Invalid' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /api/v1/adventure/advance:
+    post:
+      operationId: advanceTrip
+      summary: Открыть очередную точку на этапе travelling при position меньше пяти
+      security: [{ session: [] }]
+      requestBody: { $ref: '#/components/requestBodies/Command' }
+      responses:
+        '200': { $ref: '#/components/responses/Updated' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Invalid' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /api/v1/adventure/answer:
+    post:
+      operationId: submitAnswer
+      summary: Проверить попытку для открытой точки на этапе travelling
+      security: [{ session: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [revision, pointId, answerIds]
+              properties:
+                revision: { $ref: '#/components/schemas/Revision' }
+                pointId: { $ref: '#/components/schemas/Id' }
+                answerIds:
+                  type: array
+                  minItems: 1
+                  uniqueItems: true
+                  items: { $ref: '#/components/schemas/Id' }
+                  description: Один ID для single, множество для multiple, перестановка всех ID для order.
+      responses:
+        '200': { $ref: '#/components/responses/Updated' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Invalid' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /api/v1/adventure/finish:
+    post:
+      operationId: finishTrip
+      summary: Завершить поездку после открытия пятой точки с любым числом наград
+      security: [{ session: [] }]
+      requestBody: { $ref: '#/components/requestBodies/Command' }
+      responses:
+        '200': { $ref: '#/components/responses/Updated' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Invalid' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /api/v1/adventure/restart:
+    post:
+      operationId: restartAdventure
+      summary: Вернуться к пустой анкете с увеличением revision
+      security: [{ session: [] }]
+      requestBody: { $ref: '#/components/requestBodies/Command' }
+      responses:
+        '200': { $ref: '#/components/responses/Updated' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Invalid' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+components:
+  securitySchemes:
+    session:
+      type: apiKey
+      in: cookie
+      name: adventure_session
+  requestBodies:
+    Command:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [revision]
+            properties:
+              revision: { $ref: '#/components/schemas/Revision' }
+  responses:
+    Updated:
+      description: Актуальное состояние после подтверждения транзакции
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Adventure' }
+    Unauthorized:
+      description: Нет действующей сессии. Получить состояние через GET.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Conflict:
+      description: Изменилась версия или действие недоступно. Обновить состояние через GET.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Invalid:
+      description: Ошибки запроса по именам полей в fields
+      content:
+        application/json:
+          schema:
+            allOf:
+              - { $ref: '#/components/schemas/Error' }
+              - type: object
+                required: [fields]
+                properties:
+                  fields:
+                    type: object
+                    minProperties: 1
+                    additionalProperties: { type: string }
+    Unavailable:
+      description: Сервис временно недоступен. Повторить чтение состояния после восстановления.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+  schemas:
+    Id: { type: string, minLength: 1 }
+    Revision: { type: integer, minimum: 0 }
+    Count: { type: integer, minimum: 0, maximum: 5 }
+    Ids:
+      type: array
+      uniqueItems: true
+      items: { $ref: '#/components/schemas/Id' }
+    Error:
+      type: object
+      required: [code, message]
+      properties:
+        code: { type: string, enum: [session_required, revision_conflict, action_unavailable, validation_error, unavailable] }
+        message: { type: string, minLength: 1 }
+    Search:
+      type: object
+      additionalProperties: false
+      required: [revision, originCityId, dateFrom, dateTo, durationDays, budgetRub, adults, children, maxTravelMinutes, transport, excludedCityIds, visitedCityIds, mood]
+      properties:
+        revision: { $ref: '#/components/schemas/Revision' }
+        originCityId: { $ref: '#/components/schemas/Id' }
+        dateFrom: { type: string, format: date }
+        dateTo: { type: string, format: date }
+        durationDays: { type: integer, minimum: 1 }
+        budgetRub: { type: integer, minimum: 1, description: Рубли на всю группу }
+        adults: { type: integer, minimum: 1 }
+        children: { type: integer, minimum: 0 }
+        maxTravelMinutes: { type: integer, minimum: 1, description: Минуты в одну сторону }
+        transport: { $ref: '#/components/schemas/Id' }
+        excludedCityIds: { $ref: '#/components/schemas/Ids' }
+        visitedCityIds: { $ref: '#/components/schemas/Ids' }
+        mood: { $ref: '#/components/schemas/Id' }
+    Adventure:
+      type: object
+      required: [revision, stage, position, offers, passport]
+      properties:
+        revision: { $ref: '#/components/schemas/Revision' }
+        stage: { type: string, enum: [form, offers, revealed, travelling, finished] }
+        position: { $ref: '#/components/schemas/Count' }
+        offers:
+          type: array
+          maxItems: 3
+          items:
+            type: object
+            additionalProperties: false
+            required: [offerId, atmosphere, travelMinutes, priceRub, hints]
+            properties:
+              offerId: { $ref: '#/components/schemas/Id' }
+              atmosphere: { type: string }
+              travelMinutes: { type: integer, minimum: 1 }
+              priceRub: { type: integer, minimum: 1 }
+              hints:
+                type: array
+                minItems: 1
+                items: { type: string }
+        route:
+          type: object
+          description: Только с этапа revealed. Порядок точек совпадает с порядком движения.
+          required: [destination, points]
+          properties:
+            destination: { type: string }
+            points:
+              type: array
+              minItems: 5
+              maxItems: 5
+              items: { $ref: '#/components/schemas/Point' }
+        passport:
+          type: array
+          maxItems: 5
+          items:
+            type: object
+            required: [pointId, title, imagePath]
+            properties:
+              pointId: { $ref: '#/components/schemas/Id' }
+              title: { type: string }
+              imagePath: { type: string, description: Относительный путь к открытке }
+        summary:
+          type: object
+          description: Только на этапе finished. Направление и открытки берутся из route и passport.
+          required: [visitedPointIds, completedCount]
+          properties:
+            visitedPointIds: { $ref: '#/components/schemas/Ids' }
+            completedCount: { $ref: '#/components/schemas/Count' }
+    Point:
+      type: object
+      required: [pointId, name, x, y]
+      properties:
+        pointId: { $ref: '#/components/schemas/Id' }
+        name: { type: string }
+        x: { type: number, minimum: 0, maximum: 1 }
+        y: { type: number, minimum: 0, maximum: 1 }
+        story: { type: string }
+        task:
+          type: object
+          required: [type, question, options, attempts, result]
+          properties:
+            type: { type: string, enum: [single, multiple, order] }
+            question: { type: string }
+            options:
+              type: array
+              minItems: 2
+              items:
+                type: object
+                required: [id, text]
+                properties:
+                  id: { $ref: '#/components/schemas/Id' }
+                  text: { type: string }
+            attempts: { type: integer, minimum: 0 }
+            result: { type: string, enum: [unanswered, incorrect, correct] }
