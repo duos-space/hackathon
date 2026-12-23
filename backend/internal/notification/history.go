@@ -83,6 +83,18 @@ func (e Event) valid() bool {
 // Record participates in the caller's order transaction. Roll it back on error.
 // EventID identifies a business transition and must be stable across retries.
 func Record(ctx context.Context, tx *sql.Tx, e Event) error {
+	return recordEvent(ctx, tx, e, false)
+}
+
+// ManagerCall ставит только звонок по явному действию сотрудника.
+func ManagerCall(ctx context.Context, tx *sql.Tx, e Event) error {
+	if e.Type != "reply_required" || !e.Verified || !mobile.MatchString(e.Phone) {
+		return ErrInvalid
+	}
+	return recordEvent(ctx, tx, e, true)
+}
+
+func recordEvent(ctx context.Context, tx *sql.Tx, e Event, call bool) error {
 	if !e.valid() {
 		return ErrInvalid
 	}
@@ -119,6 +131,12 @@ func Record(ctx context.Context, tx *sql.Tx, e Event) error {
 	if err != nil {
 		return err
 	}
+	if call {
+		if _, err = tx.ExecContext(ctx, "UPDATE order_notifications SET manager_at=UTC_TIMESTAMP(6) WHERE id=?", key); err != nil {
+			return err
+		}
+		return RequestCall(ctx, tx, key)
+	}
 	status, due := "created", e.OccurredAt
 	if phone == "" {
 		status, due = "failed", e.Deadline
@@ -129,7 +147,9 @@ func Record(ctx context.Context, tx *sql.Tx, e Event) error {
 }
 
 // History reads the projection for an already authorized order and recipient.
-func History(ctx context.Context, db *sql.DB, order, recipient string) ([]Notification, error) {
+func History(ctx context.Context, db interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, order, recipient string) ([]Notification, error) {
 	rows, err := db.QueryContext(ctx, `SELECT n.event_id,n.event_type,n.occurred_at,COALESCE(n.service_id,''),
  n.deadline,d.channel,d.status FROM order_notifications n
  LEFT JOIN notification_deliveries d ON n.id=d.notification_id

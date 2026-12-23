@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/duos-space/hackathon/backend/internal/checkout"
+	"github.com/duos-space/hackathon/backend/internal/notification"
 )
 
 type refundView struct {
@@ -97,9 +98,9 @@ func (p Profile) paymentView(o order, history []checkout.Event) (any, error) {
 		return nil, err
 	}
 	defer events.Close()
-	notes, _ := view["notifications"].([]map[string]any)
+	notes, _ := view["notifications"].([]notification.Notification)
 	if notes == nil {
-		notes = []map[string]any{}
+		notes = []notification.Notification{}
 	}
 	for events.Next() {
 		var id, kind, status, action string
@@ -113,11 +114,11 @@ func (p Profile) paymentView(o order, history []checkout.Event) (any, error) {
 		} else {
 			action = "Проверить заказ"
 		}
-		notes = append(notes, map[string]any{"eventId": id, "kind": kind, "status": label, "action": action, "occurredAt": at, "urgent": false, "deliveries": []any{}})
+		notes = append(notes, notification.Notification{EventID: id, Kind: kind, Status: label, Action: action, OccurredAt: at, Deliveries: []notification.Delivery{}})
 		history = append(history, checkout.Event{Status: kind + "_" + status, Time: at})
 	}
 	slices.SortStableFunc(history, func(a, b checkout.Event) int { return a.Time.Compare(b.Time) })
-	slices.SortStableFunc(notes, func(a, b map[string]any) int { return a["occurredAt"].(time.Time).Compare(b["occurredAt"].(time.Time)) })
+	slices.SortStableFunc(notes, func(a, b notification.Notification) int { return a.OccurredAt.Compare(b.OccurredAt) })
 	view["notifications"], view["history"] = notes, history
 	return view, events.Err()
 }
