@@ -2,6 +2,7 @@ import { act, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { SearchScreen } from './SearchScreen'
+import form from '../../../../docs/api/fixtures/form.json'
 import revealed from '../../../../docs/api/fixtures/revealed.json'
 import started from '../../../../docs/api/fixtures/started.json'
 
@@ -57,14 +58,48 @@ it('начинает показанную поездку только по ко�
   expect(screen.queryByRole('button', { name: 'Начать поездку' })).toBeNull()
   expect(screen.queryByText(/после оформления и начала посадки/)).toBeNull()
   await user.dblClick(button)
-  expect(button).toBeDisabled()
+  try {
+    expect(button).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Вернуться к подбору' })).toBeDisabled()
+  } finally {
+    pending.resolve(Response.json(started))
+  }
   expect(request).toHaveBeenCalledTimes(2)
   expect(request.mock.calls[1]?.[0]).toBe('/api/v1/adventure/start')
   expect(request.mock.calls[1]?.[1]?.method).toBe('POST')
   expect(JSON.parse(String(request.mock.calls[1]?.[1]?.body))).toEqual({ revision: revealed.revision })
-  pending.resolve(Response.json(started))
   expect(await screen.findByRole('heading', { name: 'Поездка идет' })).toBeVisible()
   expect(screen.queryByRole('button', { name: /Начать путешествие/ })).toBeNull()
+})
+
+it('после 409 и восстановления маршрута возвращает к подбору только по подтверждению', async () => {
+  const user = userEvent.setup()
+  const current = { ...revealed, revision: revealed.revision + 1 }
+  const request = open()
+    .mockResolvedValueOnce(Response.json({}, { status: 409 }))
+    .mockResolvedValueOnce(read(current))
+    .mockResolvedValueOnce(Response.json({ ...form, revision: current.revision + 1 }))
+  const back = () => screen.getByRole('button', { name: 'Вернуться к подбору' })
+
+  await user.click(await start())
+  await screen.findByRole('alert')
+  expect(back()).toBeDisabled()
+  await user.click(screen.getByRole('button', { name: 'Обновить данные' }))
+  expect(back()).toBeEnabled()
+  await user.click(back())
+  await user.click(screen.getByRole('button', { name: 'Отмена' }))
+  expect(screen.getByRole('heading', { name: current.route.destination })).toBeVisible()
+  expect(await start()).toBeEnabled()
+  expect(request).toHaveBeenCalledTimes(3)
+
+  await user.click(back())
+  await user.click(screen.getByRole('button', { name: 'Начать заново' }))
+  expect(await screen.findByLabelText('Бюджет на всех, ₽')).toHaveValue('')
+  expect(request).toHaveBeenCalledTimes(4)
+  expect(request).toHaveBeenLastCalledWith('/api/v1/adventure/restart', expect.objectContaining({
+    method: 'POST', body: JSON.stringify({ revision: current.revision }),
+    headers: expect.objectContaining({ 'X-Adventure-Generation': 'a'.repeat(43) }),
+  }))
 })
 
 it.each([409, 422, 503, 'обрыв', 'подмена остановки'])('после сбоя старта (%s) читает результат без второго POST', async failure => {
