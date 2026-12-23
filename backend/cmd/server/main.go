@@ -14,6 +14,8 @@ import (
 
 	"github.com/duos-space/hackathon/backend/internal/config"
 	"github.com/duos-space/hackathon/backend/internal/handler"
+	"github.com/duos-space/hackathon/backend/internal/model"
+	"github.com/duos-space/hackathon/backend/internal/repository"
 	"github.com/go-sql-driver/mysql"
 )
 
@@ -69,6 +71,16 @@ func routes(db *sql.DB, catalogReady func() bool) http.Handler {
 		return rows.Close()
 	}
 	mux.Handle("GET /health", handler.Health(checkSchema, catalogReady))
+	dict := demoDictionaries()
+	adventure := handler.Adventure{
+		Store: repository.Sessions{
+			DB: db, CatalogVersion: dict.CatalogVersion,
+			// Без каталога подтверждаем только форму. Чужой маршрут нельзя затереть.
+			ValidState: func(state model.State) bool { return state == model.InitialState() },
+		},
+		Dictionaries: dict,
+	}
+	mux.Handle("/api/v1/", adventure.Handler())
 	return mux
 }
 

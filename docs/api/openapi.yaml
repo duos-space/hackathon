@@ -2,7 +2,7 @@ openapi: 3.0.3
 info:
   title: Туту Приключение
   version: 0.1.0
-  description: Реализован GET /health. Операции приключения описаны как проект контракта MVP.
+  description: Реализованы проверка готовности, чтение сессии на этапе form и перезапуск. Остальные операции описаны как проект контракта MVP.
 servers:
   - url: /
 paths:
@@ -143,6 +143,7 @@ paths:
   /api/v1/adventure/restart:
     post:
       operationId: restartAdventure
+      description: До 16 КиБ JSON. Нужен Origin текущего сайта или при его отсутствии Sec-Fetch-Site со значением same-origin. Чужой источник отклоняется с 422.
       summary: Вернуться к пустой анкете с увеличением revision
       security: [{ session: [] }]
       requestBody: { $ref: '#/components/requestBodies/Command' }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"net"
 	"net/http"
@@ -14,16 +15,8 @@ import (
 	"github.com/go-sql-driver/mysql"
 )
 
-// Только для изолированной MySQL. Тест не изменяет схему и данные.
-func TestMySQLHealth(t *testing.T) {
-	phase := os.Getenv("TEST_MYSQL_SCHEMA")
-	switch phase {
-	case "":
-		t.Skip("нужна изолированная MySQL")
-	case "absent", "ready":
-	default:
-		t.Fatal("TEST_MYSQL_SCHEMA должен быть absent или ready")
-	}
+func testDatabase(t *testing.T) (*sql.DB, *atomic.Bool) {
+	t.Helper()
 	cfg, err := config.Load()
 	if err != nil {
 		t.Fatal(err)
@@ -39,12 +32,26 @@ func TestMySQLHealth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	t.Cleanup(func() { db.Close() })
+	return db, &offline
+}
+
+// Только для изолированной MySQL. Тест не изменяет схему и данные.
+func TestMySQLHealth(t *testing.T) {
+	phase := os.Getenv("TEST_MYSQL_SCHEMA")
+	switch phase {
+	case "":
+		t.Skip("нужна изолированная MySQL")
+	case "absent", "ready":
+	default:
+		t.Fatal("TEST_MYSQL_SCHEMA должен быть absent или ready")
+	}
+	db, offline := testDatabase(t)
 	var zone, user string
 	if err := db.QueryRowContext(t.Context(), "SELECT @@session.time_zone, SUBSTRING_INDEX(CURRENT_USER(), '@', 1)").Scan(&zone, &user); err != nil {
 		t.Fatal("нет подключения к тестовой MySQL")
 	}
-	if zone != "+00:00" || user != cfg.MySQL.User {
+	if zone != "+00:00" || user != os.Getenv("DB_USER") {
 		t.Fatal("проверьте часовой пояс и пользователя MySQL")
 	}
 
