@@ -27,12 +27,23 @@ jobs:
           docker compose --profile tools config --quiet
           python3 scripts/check-docs.py
 
+      - name: Check demo routes and postcard files
+        run: |
+          python3 tests/test_demo_catalog.py
+          python3 tests/test_postcard_files.py
+
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
 
       - name: Validate OpenAPI
-        run: npx --yes --ignore-scripts @redocly/cli@2.12.0 lint docs/api/openapi.yaml --extends=minimal
+        run: npx --yes --ignore-scripts @redocly/cli@2.12.0 lint docs/api/openapi.yaml docs/api/mvp.yaml --extends=minimal
+
+      - name: Check shared API fixtures
+        run: |
+          python3 -m venv "$RUNNER_TEMP/contract"
+          "$RUNNER_TEMP/contract/bin/pip" install uv==0.13.10
+          "$RUNNER_TEMP/contract/bin/uv" run docs/api/check_fixtures.py
 
       - uses: actions/setup-go@v5
         with:
@@ -63,11 +74,15 @@ jobs:
           # Режим меняет администратор внутри тестового контейнера.
           # Сервер и тест готовности используют только права приложения.
           admin() {
-            docker compose exec -T db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql --protocol=SOCKET -u root'
+            docker compose exec -T db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql --protocol=SOCKET -u root "$MYSQL_DATABASE"'
           }
           admin <<< 'SET GLOBAL read_only = ON'
           health read-only
           admin <<< 'SET GLOBAL read_only = OFF'
+          health ready
+          admin <<< 'ALTER DATABASE READ ONLY = 1'
+          health schema-read-only
+          admin <<< 'ALTER DATABASE READ ONLY = 0'
           health ready
           query <<'SQL'
           ALTER TABLE adventures MODIFY COLUMN catalog_version VARCHAR(64)
@@ -132,3 +147,4 @@ jobs:
           npm run lint
           npm test
           npm run build
+          diff -r public/postcards dist/postcards

@@ -1,5 +1,5 @@
 import { canSend, isText, parseAdventure, resultStage, type Adventure, type Command } from './adventure'
-import { readAdventure, sessionGeneration, WebLocksUnavailable } from './session'
+import { readAdventure, sessionGeneration, WebLocksUnavailable, withSessionLock } from './session'
 import type { Errors } from './search'
 
 const endpoint = '/api/v1/adventure'
@@ -72,10 +72,19 @@ export function createAdventureClient() {
         const data = 'data' in command ? command.data : {}
         options.body = JSON.stringify({ ...data, revision: previous?.revision })
       }
-      const { response, created, generation: current } = action
-        ? { response: await fetch(endpoint + '/' + action, options), created: false, generation }
+      const result = action
+        ? await withSessionLock(controller.signal, async () => {
+            if (active !== controller || state.adventure !== previous || state.warning) return
+            if (replacedByAnotherTab(sessionGeneration())) {
+              publish({ warning: 'В другой вкладке началась новая сессия. Обновите данные.' })
+              return
+            }
+            const response = await fetch(endpoint + '/' + action, options)
+            return { response, created: false, generation }
+          })
         : await readAdventure(controller.signal)
-      if (active !== controller) return
+      if (!result || active !== controller) return
+      const { response, created, generation: current } = result
       if (response.status === 401) {
         publish({ adventure: undefined, warning: command
           ? 'Не удалось подтвердить сессию. Обновите данные.'
@@ -133,10 +142,6 @@ export function createAdventureClient() {
   async function send(page: Adventure, command: Command) {
     if (active || state.warning || !state.adventure || page !== state.adventure) return
     if (!canSend(page, command)) return
-    if (replacedByAnotherTab(sessionGeneration())) {
-      publish({ warning: 'В другой вкладке началась новая сессия. Обновите данные.' })
-      return
-    }
     return request(command)
   }
 

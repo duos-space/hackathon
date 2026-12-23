@@ -24,6 +24,13 @@ paths:
                   status: { type: string, enum: [ok] }
         '503': { $ref: '#/components/responses/Unavailable' }
   /api/v1/adventure:
+    head:
+      operationId: headAdventure
+      summary: Получить заголовки без чтения и создания сессии
+      security: []
+      responses:
+        '200':
+          description: Без тела, Set-Cookie и X-Adventure-Session-Created.
     get:
       security: [{}, { session: [] }]
       operationId: getAdventure

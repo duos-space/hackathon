@@ -13,9 +13,31 @@ import (
 	"testing"
 	"time"
 
+	"github.com/duos-space/hackathon/backend/internal/catalog"
 	"github.com/duos-space/hackathon/backend/internal/model"
 	"github.com/duos-space/hackathon/backend/internal/repository"
 )
+
+func bundledCatalog(t *testing.T) *catalog.Catalog {
+	t.Helper()
+	t.Chdir("../..") // Сервер запускается из backend.
+	versions, err := loadCatalog()
+	if err != nil || !versions.Ready() {
+		t.Fatalf("каталог сборки недоступен: %v", err)
+	}
+	return versions
+}
+
+func TestBundledCatalog(t *testing.T) {
+	versions := bundledCatalog(t)
+	version, err := versions.Version("demo-v1")
+	if err != nil || !reflect.DeepEqual(version.Dictionaries(), demoDictionaries()) {
+		t.Fatal("справочники demo-v1 не соответствуют контракту формы")
+	}
+	if len(version.Offers()) < 3 {
+		t.Fatal("в сборке недостаточно предложений для демонстрации")
+	}
+}
 
 // Только на отдельной тестовой MySQL с примененной миграцией.
 // Все записи этого теста ограничены созданным им случайным ключом.
@@ -24,7 +46,13 @@ func TestMySQLSessions(t *testing.T) {
 		t.Skip("нужна изолированная MySQL с таблицей adventures")
 	}
 	db, offline := testDatabase(t)
-	h := routes(db, nil)
+	versions := &testCatalog{current: "demo-v1", versions: map[string]model.Dictionaries{"demo-v1": demoDictionaries()}}
+	h := routes(db, bundledCatalog(t))
+	ready := httptest.NewRecorder()
+	h.ServeHTTP(ready, httptest.NewRequest("GET", "/health", nil))
+	if ready.Code != http.StatusOK {
+		t.Fatalf("с каталогом сборки GET /health вернул %d", ready.Code)
+	}
 	request := func(cookie *http.Cookie, body string) *httptest.ResponseRecorder {
 		const url = "https://demo.test/api/v1/adventure"
 		r := httptest.NewRequest("GET", url, nil)
@@ -67,8 +95,8 @@ func TestMySQLSessions(t *testing.T) {
 	first := request(nil, "")
 	check(first, 200, "", 0)
 	cookies := first.Result().Cookies()
-	if len(cookies) != 1 {
-		t.Fatal("нет сессионной cookie")
+	if len(cookies) != 1 || first.Header().Get("X-Adventure-Session-Created") != "true" {
+		t.Fatal("нет сессионной cookie или признака создания сессии")
 	}
 	cookie := cookies[0]
 	key := sha256.Sum256([]byte(cookie.Value))
@@ -81,9 +109,14 @@ func TestMySQLSessions(t *testing.T) {
 			t.Error("не удалось убрать тестовую сессию")
 		}
 	})
+	newDict := demoDictionaries()
+	newDict.CatalogVersion = "demo-v2"
+	versions.current = "demo-v2"
+	versions.versions["demo-v2"] = newDict
+	h = routes(db, versions)
 	again := request(cookie, "")
 	check(again, 200, "", 0)
-	if again.Header().Get("Set-Cookie") != "" || again.Body.String() != first.Body.String() {
+	if again.Header().Get("Set-Cookie") != "" || again.Header().Get("X-Adventure-Session-Created") != "" || again.Body.String() != first.Body.String() {
 		t.Fatal("повторное чтение изменило сессию")
 	}
 	const restart = `{"revision":0}`
@@ -118,8 +151,10 @@ func TestMySQLSessions(t *testing.T) {
 	// независимо от готовности подбора и игровых обработчиков.
 	trip := model.State{Stage: "travelling", Position: 3, RouteID: "test"}
 	store := repository.Sessions{
-		DB: db, CatalogVersion: demoDictionaries().CatalogVersion,
-		ValidState: func(state model.State) bool { return state == model.InitialState() || state == trip },
+		DB: db, CatalogVersion: versions.current,
+		ValidState: func(id string, state model.State) bool {
+			return id == "demo-v1" && (state == model.InitialState() || state == trip)
+		},
 	}
 	_, err := store.Change(ctx, key, 1, func(model.State) (model.State, error) { return trip, nil })
 	if err != nil {
@@ -139,13 +174,19 @@ func TestMySQLSessions(t *testing.T) {
 		t.Fatal("отмена запроса не остановила запись")
 	}
 	saved, err := store.Read(ctx, key)
-	if err != nil || saved.State != trip || saved.Revision != 2 {
+	if err != nil || saved.CatalogVersion != "demo-v1" || saved.State != trip || saved.Revision != 2 {
 		t.Fatal("откат не сохранил поездку")
 	}
 	reset, err := store.Change(ctx, key, 2, model.Restart)
-	if err != nil || reset.State != model.InitialState() || reset.Revision != 3 {
+	if err != nil || reset.CatalogVersion != "demo-v1" || reset.State != model.InitialState() || reset.Revision != 3 {
 		t.Fatal("поездка не очищена")
 	}
+	check(request(cookie, ""), 200, "", 3)
+
+	delete(versions.versions, "demo-v1")
+	check(request(cookie, ""), 503, "unavailable", 0)
+	check(request(cookie, `{"revision":3}`), 503, "unavailable", 0)
+	versions.versions["demo-v1"] = demoDictionaries()
 	check(request(cookie, ""), 200, "", 3)
 
 	for _, tc := range []struct {

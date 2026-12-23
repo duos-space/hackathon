@@ -133,3 +133,64 @@ it('при запрете хранилища принимает заголово
   await client.load()
   expect(client.getSnapshot()).toMatchObject({ adventure: form, sessionVersion: 1, warning: '' })
 })
+
+it('не отправляет перезапуск между установкой новой cookie и записью метки сессии', async () => {
+  const installed = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  let cookie = 'previous'
+  let revision = 0
+  const commands: string[] = []
+  vi.stubGlobal('fetch', async (_url: string, options: RequestInit) => {
+    if (options.method === 'POST') {
+      commands.push(cookie)
+      return Response.json({ ...form, revision: ++revision })
+    }
+    if (!cookie) {
+      cookie = 'replacement'
+      installed.resolve()
+      await release.promise
+      return newSessionResponse()
+    }
+    return Response.json({ ...form, revision })
+  })
+  const first = createAdventureClient()
+  const second = createAdventureClient()
+  await Promise.all([first.load(), second.load()])
+  const previous = second.getSnapshot().adventure!
+  cookie = ''
+  const reading = first.load()
+  await installed.promise
+  const sending = second.send(previous, { action: 'restart' })
+  release.resolve()
+  await Promise.all([reading, sending])
+
+  expect(commands).toEqual([])
+  expect(second.getSnapshot().warning).toContain('Обновите данные')
+  await Promise.all([first.load(), second.load()])
+  for (const client of [first, second]) {
+    expect(client.getSnapshot()).toMatchObject({ adventure: form, warning: '', pending: null })
+  }
+  await second.send(second.getSnapshot().adventure!, { action: 'restart' })
+  expect(commands).toEqual(['replacement'])
+  expect(second.getSnapshot().adventure?.revision).toBe(1)
+})
+
+it('при закрытии вкладки отменяет команду, которая ждет чтения другой вкладки', async () => {
+  const started = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<Response>()
+  const request = vi.fn().mockResolvedValueOnce(Response.json(form))
+    .mockImplementationOnce(() => {
+      started.resolve()
+      return release.promise
+    })
+  vi.stubGlobal('fetch', request)
+  const client = createAdventureClient()
+  await client.load()
+  const reading = readAdventure()
+  await started.promise
+  const sending = client.send(client.getSnapshot().adventure!, { action: 'restart' })
+  client.dispose()
+  release.resolve(Response.json(form))
+  await Promise.all([reading, sending])
+  expect(request).toHaveBeenCalledTimes(2)
+})

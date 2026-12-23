@@ -16,13 +16,14 @@ import (
 )
 
 type testStore struct {
-	key      [32]byte
-	changes  int
-	revision uint64
-	err      error
+	key     [32]byte
+	creates int
+	changes int
+	err     error
 }
 
 func (s *testStore) Create(_ context.Context, key [32]byte) (model.Session, error) {
+	s.creates++
 	s.key = key
 	return model.Session{State: model.InitialState()}, s.err
 }
@@ -31,7 +32,7 @@ func (s *testStore) Read(_ context.Context, key [32]byte) (model.Session, error)
 	if key != s.key {
 		return model.Session{}, model.ErrSessionRequired
 	}
-	return model.Session{State: model.InitialState(), Revision: s.revision}, s.err
+	return model.Session{State: model.InitialState(), Revision: 7}, s.err
 }
 
 func (s *testStore) Change(_ context.Context, key [32]byte, rev uint64, apply model.Command) (model.Session, error) {
@@ -43,10 +44,13 @@ func (s *testStore) Change(_ context.Context, key [32]byte, rev uint64, apply mo
 		return model.Session{}, s.err
 	}
 	next, err := apply(model.State{Stage: "travelling", Position: 3, RouteID: "internal"})
-	if err == nil {
-		s.revision = rev + 1
-	}
-	return model.Session{State: next, Revision: s.revision}, err
+	return model.Session{State: next, Revision: rev + 1}, err
+}
+
+func testAdventure(store SessionStore) http.Handler {
+	return Adventure{Store: store, Dictionaries: func(string) (model.Dictionaries, error) {
+		return model.Dictionaries{CatalogVersion: "demo-v1"}, nil
+	}}.Handler()
 }
 
 const path = "/api/v1/adventure"
@@ -77,6 +81,21 @@ func send(t *testing.T, h http.Handler, r *http.Request, status int, code string
 	return w
 }
 
+func TestHeadDoesNotCreateSession(t *testing.T) {
+	store := &testStore{}
+	h := testAdventure(store)
+	for _, cookie := range []string{"", "invalid", strings.Repeat("A", 43)} {
+		r := httptest.NewRequest(http.MethodHead, path, nil)
+		if cookie != "" {
+			r.AddCookie(&http.Cookie{Name: sessionCookie, Value: cookie})
+		}
+		w := send(t, h, r, http.StatusOK, "")
+		if store.creates != 0 || store.changes != 0 || w.Header().Get("Set-Cookie") != "" || w.Body.Len() != 0 {
+			t.Fatal("HEAD должен вернуть только заголовки без записи сессии")
+		}
+	}
+}
+
 func TestSessionCookie(t *testing.T) {
 	for _, tc := range []struct {
 		url, forwarded string
@@ -87,7 +106,7 @@ func TestSessionCookie(t *testing.T) {
 		{"http://demo.test", "https", true},
 	} {
 		store := &testStore{}
-		h := Adventure{Store: store}.Handler()
+		h := testAdventure(store)
 		r := httptest.NewRequest("GET", tc.url+path, nil)
 		r.Header.Set("X-Forwarded-Proto", tc.forwarded)
 		w := send(t, h, r, 200, "")
@@ -102,7 +121,6 @@ func TestSessionCookie(t *testing.T) {
 			t.Fatal("ошибка параметров cookie или хеша")
 		}
 		r.AddCookie(c)
-		store.revision = 7
 		w = send(t, h, r, 200, "")
 		if w.Header().Get("Set-Cookie") != "" || !strings.Contains(w.Body.String(), `"revision":7`) {
 			t.Fatal("повторный GET заменил сессию")
@@ -113,23 +131,15 @@ func TestSessionCookie(t *testing.T) {
 	}
 }
 
-func TestSessionHeadAndDuplicateCookies(t *testing.T) {
+func TestSessionDuplicateCookies(t *testing.T) {
 	store := &testStore{}
-	h := Adventure{Store: store}.Handler()
+	h := testAdventure(store)
 	const endpoint = "https://demo.test" + path
-	head := httptest.NewRecorder()
-	h.ServeHTTP(head, httptest.NewRequest("HEAD", endpoint, nil))
-	if head.Code != 405 || head.Header().Get("Allow") != "GET" || len(head.Result().Cookies()) != 0 ||
-		head.Header().Get("X-Adventure-Session-Created") != "" || store.key != ([32]byte{}) {
-		t.Fatal("HEAD не должен создавать сессию")
-	}
-
 	u, _ := url.Parse(endpoint)
 	jar, _ := cookiejar.New(nil)
 	first := send(t, h, httptest.NewRequest("GET", endpoint, nil), 200, "")
 	jar.SetCookies(u, first.Result().Cookies())
 	key := store.key
-	store.revision = 7
 	for _, extra := range []string{"/", "/api", "/api/v1/"} {
 		jar.SetCookies(u, []*http.Cookie{{Name: sessionCookie, Value: strings.Repeat("A", 43), Path: extra}})
 		read := func() *http.Request {
@@ -154,51 +164,44 @@ func TestSessionHeadAndDuplicateCookies(t *testing.T) {
 
 func TestRestartDuplicateCookies(t *testing.T) {
 	const origin = "https://demo.test"
-	readURL, _ := url.Parse(origin + path)
-	commandURL, _ := url.Parse(origin + path + "/restart")
 	for _, extra := range []string{path + "/", path + "/restart"} {
 		t.Run(extra, func(t *testing.T) {
 			store := &testStore{}
-			h := Adventure{Store: store}.Handler()
+			h := testAdventure(store)
 			jar, _ := cookiejar.New(nil)
-			first := send(t, h, httptest.NewRequest("GET", readURL.String(), nil), 200, "")
-			jar.SetCookies(readURL, first.Result().Cookies())
-			key := store.key
-			restart := func(body string) *http.Request {
-				r := httptest.NewRequest("POST", commandURL.String(), strings.NewReader(body))
-				r.Header.Set("Origin", origin)
-				r.Header.Set("Content-Type", "application/json")
-				for _, c := range jar.Cookies(commandURL) {
-					r.AddCookie(c)
+			request := func(method, source string, status int, code string) *httptest.ResponseRecorder {
+				t.Helper()
+				r := httptest.NewRequest("GET", origin+path, nil)
+				if method == "POST" {
+					r = httptest.NewRequest("POST", origin+path+"/restart", strings.NewReader(`{"revision":7}`))
+					r.Header.Set("Origin", source)
+					r.Header.Set("Content-Type", "application/json")
 				}
-				return r
+				for _, cookie := range jar.Cookies(r.URL) {
+					r.AddCookie(cookie)
+				}
+				w := send(t, h, r, status, code)
+				jar.SetCookies(r.URL, w.Result().Cookies())
+				return w
 			}
-			send(t, h, restart(`{"revision":0}`), 200, "")
-			jar.SetCookies(commandURL, []*http.Cookie{{Name: sessionCookie, Value: strings.Repeat("A", 43), Path: extra}})
-			const body = `{"revision":1}`
-			foreign := restart(body)
-			foreign.Header.Set("Origin", "https://other.test")
-			send(t, h, foreign, 401, "session_required")
-
-			w := httptest.NewRecorder()
-			h.ServeHTTP(w, restart(body))
-			var e apiError
-			if w.Code != 401 || json.Unmarshal(w.Body.Bytes(), &e) != nil || e.Code != "session_required" ||
-				w.Header().Get("X-Adventure-Session-Created") != "" || store.changes != 1 {
-				t.Fatal("команда с двумя cookie должна вернуть 401 без изменения сессии")
+			request("GET", "", 200, "")
+			key := store.key
+			u, _ := url.Parse(origin + path + "/restart")
+			jar.SetCookies(u, []*http.Cookie{{Name: sessionCookie, Value: strings.Repeat("A", 43), Path: extra}})
+			request("POST", "https://other.test", 401, "session_required")
+			rejected := request("POST", origin, 401, "")
+			var failure apiError
+			if json.Unmarshal(rejected.Body.Bytes(), &failure) != nil || failure.Code != "session_required" ||
+				store.changes != 0 || len(jar.Cookies(u)) != 1 {
+				t.Fatal("ожидался отказ без записи с удалением лишней cookie")
 			}
-			jar.SetCookies(commandURL, w.Result().Cookies())
-			read := httptest.NewRequest("GET", readURL.String(), nil)
-			for _, c := range jar.Cookies(readURL) {
-				read.AddCookie(c)
+			restored := request("GET", "", 200, "")
+			if store.creates != 1 || store.key != key || !strings.Contains(restored.Body.String(), `"revision":7`) {
+				t.Fatal("не восстановлена исходная сессия")
 			}
-			restored := send(t, h, read, 200, "")
-			if store.key != key || restored.Header().Get("Set-Cookie") != "" || !strings.Contains(restored.Body.String(), `"revision":1`) {
-				t.Fatal("при восстановлении потеряна прежняя сессия")
-			}
-			retried := send(t, h, restart(body), 200, "")
-			if store.changes != 2 || !strings.Contains(retried.Body.String(), `"revision":2`) {
-				t.Fatal("повторный перезапуск должен увеличить ревизию до 2")
+			restarted := request("POST", origin, 200, "")
+			if store.changes != 1 || !strings.Contains(restarted.Body.String(), `"revision":8`) {
+				t.Fatal("повторный перезапуск должен увеличить ревизию ровно на один")
 			}
 		})
 	}
@@ -207,7 +210,7 @@ func TestRestartDuplicateCookies(t *testing.T) {
 func TestRestartValidation(t *testing.T) {
 	const valid = `{"revision":0}`
 	store := &testStore{}
-	h := Adventure{Store: store}.Handler()
+	h := testAdventure(store)
 	cookie := send(t, h, httptest.NewRequest("GET", path, nil), 200, "").Result().Cookies()[0]
 	request := func(body string) *http.Request {
 		r := httptest.NewRequest("POST", "https://demo.test"+path+"/restart", strings.NewReader(body))

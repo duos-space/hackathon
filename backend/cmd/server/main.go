@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/duos-space/hackathon/backend/internal/catalog"
 	"github.com/duos-space/hackathon/backend/internal/config"
 	"github.com/duos-space/hackathon/backend/internal/handler"
 	"github.com/duos-space/hackathon/backend/internal/model"
@@ -36,15 +37,27 @@ func run() error {
 	}
 	defer db.Close()
 
+	routesCatalog, err := loadCatalog()
+	if err != nil {
+		log.Printf("Каталог недоступен: %v", err)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	listener, err := net.Listen("tcp", ":"+cfg.Port)
 	if err != nil {
 		return err
 	}
-	log.Printf("HTTP-сервер слушает порт %s. Каталог не подключен", cfg.Port)
-	// До подключения валидатора из internal/catalog готовность остается 503.
-	return serve(ctx, listener, routes(db, nil))
+	log.Printf("HTTP-сервер слушает порт %s", cfg.Port)
+	return serve(ctx, listener, routes(db, routesCatalog))
+}
+
+func loadCatalog() (*catalog.Catalog, error) {
+	public, err := os.OpenRoot("../frontend/public")
+	if err != nil {
+		return nil, err
+	}
+	defer public.Close()
+	return catalog.LoadBundled(public.FS())
 }
 
 func openDB(cfg *mysql.Config) (*sql.DB, error) {
@@ -59,7 +72,17 @@ func openDB(cfg *mysql.Config) (*sql.DB, error) {
 	return db, nil
 }
 
-func routes(db *sql.DB, catalogReady func() bool) http.Handler {
+type routeCatalog interface {
+	Ready() bool
+	HasVersion(string) bool
+	CurrentVersion() string
+	Dictionaries(string) (model.Dictionaries, error)
+}
+
+func routes(db *sql.DB, versions routeCatalog) http.Handler {
+	if versions == nil {
+		versions = &catalog.Catalog{}
+	}
 	mux := http.NewServeMux()
 	checkSchema := func(ctx context.Context) error {
 		err := checkDatabase(ctx, db)
@@ -68,15 +91,16 @@ func routes(db *sql.DB, catalogReady func() bool) http.Handler {
 		}
 		return err
 	}
-	mux.Handle("GET /health", handler.Health(checkSchema, catalogReady))
-	dict := demoDictionaries()
+	mux.Handle("GET /health", handler.Health(checkSchema, versions.Ready))
 	adventure := handler.Adventure{
 		Store: repository.Sessions{
-			DB: db, CatalogVersion: dict.CatalogVersion,
-			// Без каталога подтверждаем только форму. Чужой маршрут нельзя затереть.
-			ValidState: func(state model.State) bool { return state == model.InitialState() },
+			DB: db, CatalogVersion: versions.CurrentVersion(),
+			// До подключения игровых проекций обслуживаем только форму.
+			ValidState: func(id string, state model.State) bool {
+				return versions.HasVersion(id) && state == model.InitialState()
+			},
 		},
-		Dictionaries: dict,
+		Dictionaries: versions.Dictionaries,
 	}
 	mux.Handle("/api/v1/", adventure.Handler())
 	return mux

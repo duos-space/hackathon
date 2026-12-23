@@ -47,9 +47,9 @@ func TestMySQLHealth(t *testing.T) {
 	switch phase {
 	case "":
 		t.Skip("нужна изолированная MySQL")
-	case "absent", "missing-key", "required-column", "read-only", "generated-column", "ready":
+	case "absent", "missing-key", "required-column", "read-only", "schema-read-only", "generated-column", "ready":
 	default:
-		t.Fatal("TEST_MYSQL_SCHEMA должен быть absent, missing-key, required-column, read-only, generated-column или ready")
+		t.Fatal("TEST_MYSQL_SCHEMA должен быть absent, missing-key, required-column, read-only, schema-read-only, generated-column или ready")
 	}
 	db, offline := testDatabase(t)
 	var zone, user string
@@ -60,7 +60,7 @@ func TestMySQLHealth(t *testing.T) {
 		t.Fatal("проверьте часовой пояс и пользователя MySQL")
 	}
 
-	valid := true
+	versions := &testCatalog{current: "demo-v1"}
 	h := routes(db, nil)
 	check := func(want int) {
 		t.Helper()
@@ -76,7 +76,7 @@ func TestMySQLHealth(t *testing.T) {
 		return n, err
 	}
 	check(503)
-	h = routes(db, func() bool { return valid })
+	h = routes(db, versions)
 	before, err := count()
 	if phase == "absent" {
 		var sqlErr *mysql.MySQLError
@@ -98,6 +98,18 @@ func TestMySQLHealth(t *testing.T) {
 		var readOnly bool
 		if err := db.QueryRowContext(t.Context(), "SELECT @@GLOBAL.read_only").Scan(&readOnly); err != nil || !readOnly {
 			t.Fatal("ожидался режим read_only")
+		}
+		check(503)
+		return
+	}
+	if phase == "schema-read-only" {
+		var options string
+		var otherReadOnly bool
+		err := db.QueryRowContext(t.Context(), `SELECT options,
+            @@GLOBAL.read_only OR @@GLOBAL.innodb_read_only OR @@SESSION.transaction_read_only
+            FROM information_schema.schemata_extensions WHERE schema_name = DATABASE()`).Scan(&options, &otherReadOnly)
+		if err != nil || otherReadOnly || !strings.Contains(options, "READ ONLY=1") {
+			t.Fatal("ожидался запрет записи только для текущей базы")
 		}
 		check(503)
 		return
@@ -152,7 +164,7 @@ func TestMySQLHealth(t *testing.T) {
 		log.SetOutput(&logs)
 		defer log.SetOutput(original)
 		w := httptest.NewRecorder()
-		routes(denied, func() bool { return true }).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/health", nil))
+		routes(denied, versions).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/health", nil))
 		if w.Code != 503 || !strings.Contains(logs.String(), "1045") || strings.Contains(w.Body.String(), "1045") {
 			t.Error("код отказа MySQL должен быть только в журнале сервера")
 		}
@@ -162,9 +174,9 @@ func TestMySQLHealth(t *testing.T) {
 			}
 		}
 	})
-	valid = false
+	versions.current = ""
 	check(503)
-	valid = true
+	versions.current = "demo-v1"
 	check(200)
 	db.SetMaxIdleConns(0)
 	offline.Store(true)
@@ -222,7 +234,7 @@ func TestMySQLTCPReset(t *testing.T) {
 	}
 	defer db.Close()
 	w := httptest.NewRecorder()
-	routes(db, func() bool { return true }).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/health", nil))
+	routes(db, &testCatalog{current: "demo-v1"}).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/health", nil))
 	ln.Close()
 	if err := <-done; err != nil || w.Code != 503 || strings.Contains(w.Body.String(), "127.0.0.1") {
 		t.Fatal("ожидался обрыв TCP и ответ 503 без адреса")
