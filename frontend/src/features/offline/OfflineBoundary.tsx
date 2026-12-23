@@ -10,7 +10,7 @@ const storageError = 'Хранилище недоступно. Разрешит�
 const expired = 'Доступ закрыт. Для просмотра снова войдите с подключением к интернету.'
 const date = (time: number) => new Date(time).toLocaleString('ru-RU')
 
-export function OfflineBoundary({ children }: { children: ReactNode }) {
+export function OfflineBoundary({ children, mapOpen }: { children: ReactNode; mapOpen: boolean }) {
   const [mode, setMode] = useState<'app' | 'automatic' | 'offline'>(() =>
     !navigator.onLine || new URLSearchParams(location.search).has('offline') ? 'offline' : 'app')
   const open = mode !== 'app'
@@ -36,6 +36,9 @@ export function OfflineBoundary({ children }: { children: ReactNode }) {
     setModel({ message })
     void clearCopy().catch(() => setModel({ message: storageError }))
   }, [])
+
+  // На открытой карте есть подтвержденный шаг, которого еще может не быть в копии.
+  const keepMap = useEffectEvent(() => mapOpen)
 
   const acceptUpdate = useEffectEvent((value: string) => {
     // Другая вкладка могла войти под другим аккаунтом. Не открываем ее копию автоматически.
@@ -63,9 +66,8 @@ export function OfflineBoundary({ children }: { children: ReactNode }) {
       }
     }
     function offline() {
-      // Без сохраненной копии игра сама останавливает движение и предлагает восстановление.
       if (open) run()
-      else {
+      else if (!keepMap()) {
         try {
           if (hadCopy || localStorage.getItem(marker)) setMode('automatic')
         } catch {

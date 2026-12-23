@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { RotateCcw } from 'lucide-react'
-import type { SearchPage } from '@/api/adventure'
+import type { Adventure, SearchPage } from '@/api/adventure'
 import { createAdventureClient } from '@/api/client'
 import { RestartDialog } from '@/components/RestartDialog'
 import type { Errors, Search } from '@/api/search'
@@ -42,9 +42,9 @@ function SearchStep({ page, busy, onSearch, ...selection }: Props) {
   )
 }
 
-type SearchScreenProps = { aboutOpen?: boolean; onSearchActive?: (active: boolean) => void }
+type SearchScreenProps = { aboutOpen?: boolean; onStageChange?: (stage?: Adventure['stage']) => void }
 
-export function SearchScreen({ aboutOpen = false, onSearchActive }: SearchScreenProps) {
+export function SearchScreen({ aboutOpen = false, onStageChange }: SearchScreenProps) {
   const [client] = useState(createAdventureClient)
   const {
     adventure: page, generation, envelopeNumber, pending, paused, warning,
@@ -56,7 +56,7 @@ export function SearchScreen({ aboutOpen = false, onSearchActive }: SearchScreen
   const demo = import.meta.env.MODE === 'game-demo'
   const searching = page?.stage === 'form' || page?.stage === 'offers'
 
-  useEffect(() => { onSearchActive?.(searching) }, [onSearchActive, searching])
+  useEffect(() => { onStageChange?.(page?.stage) }, [onStageChange, page?.stage])
 
   useEffect(() => {
     let mounted = true

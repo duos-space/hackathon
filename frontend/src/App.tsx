@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import type { Adventure } from '@/api/adventure'
 import { AppShell } from '@/components/AppShell'
 import { ConnectionStatus, type ConnectionState } from '@/components/ConnectionStatus'
 import { SearchScreen } from '@/features/search/SearchScreen'
@@ -8,11 +9,12 @@ export function App() {
   const query = new URLSearchParams(window.location.search)
   const [aboutOpen, setAboutOpen] = useState(false)
   const search = query.has('search')
-  const [showBackground, setShowBackground] = useState(!search)
+  const [stage, setStage] = useState<Adventure['stage']>()
+  const showBackground = !search || stage === 'form' || stage === 'offers'
   if (query.has('staff')) return <StaffScreen />
   return (
-    <AppShell onAboutChange={setAboutOpen} showBackground={showBackground}>
-      {search ? <SearchScreen aboutOpen={aboutOpen} onSearchActive={setShowBackground} /> : <HealthCheck />}
+    <AppShell onAboutChange={setAboutOpen} showBackground={showBackground} mapOpen={stage === 'travelling'}>
+      {search ? <SearchScreen aboutOpen={aboutOpen} onStageChange={setStage} /> : <HealthCheck />}
     </AppShell>
   )
 }

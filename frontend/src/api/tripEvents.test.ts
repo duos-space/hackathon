@@ -1,4 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
+import * as storage from '@/features/offline/storage'
+import { parseAdventure, type Journey } from './adventure'
+import { generationKey } from './session'
 import { createAdventureClient } from './client'
 import { journey, newSessionResponse, readResponse } from '@/test/adventure'
 import trip from '../../../docs/api/fixtures/mvp/trip.json'
@@ -415,4 +418,107 @@ it('повторяет сверку без прогресса через 1 и 2 
   await vi.advanceTimersByTimeAsync(0)
   expect(Socket.all).toHaveLength(5)
   client.dispose()
+})
+
+it.each(['travelling', 'finished'] as const)('посторонняя запись при восстановлении %s не закрывает поездку', async stage => {
+  const { client, server, state } = setup(5)
+  server.game = journey(stage, 5)
+  const previous = localStorage.getItem(generationKey)
+  localStorage.setItem(generationKey, 'existing')
+  try {
+    const original = vi.mocked(fetch).getMockImplementation()!
+    let reads = 0
+    vi.mocked(fetch).mockImplementation(async (url, options) => {
+      const response = await original(url, options)
+      if (String(url).endsWith('/position') || (url === '/api/v1/adventure' && ++reads === 2)) {
+        window.dispatchEvent(new StorageEvent('storage', { key: storage.marker }))
+      }
+      return response
+    })
+    await client.load()
+    expect(state().adventure?.stage).toBe(stage)
+    expect(state().warning).toBe('')
+  } finally {
+    client.dispose()
+    if (previous === null) localStorage.removeItem(generationKey)
+    else localStorage.setItem(generationKey, previous)
+  }
+})
+
+it.each([
+  ['401', true], ['403', true], ['404', true], ['410', true], ['503', false],
+  ['account', true], ['binding', true], ['role', true],
+  ['other-copy', false], ['new-binding', false], ['1008', false], ['logout', true],
+] as const)('проверяет привязку копии до отзыва доступа (%s)', async (reason, expired) => {
+  const { client, server, state } = setup()
+  await client.load()
+  const saved = { ...session }
+  if (reason === 'other-copy') saved.accountId = 'another'
+  if (reason === 'new-binding') saved.offlineBinding = 'another'
+  localStorage.setItem(storage.marker, storage.ownerKey(saved) + '1:revision')
+  const listener = vi.fn()
+  window.addEventListener('account-expired', listener)
+  try {
+    if (reason === 'account') server.session.accountId = 'another'
+    else if (reason === 'binding') server.session.offlineBinding = 'another'
+    else if (reason === 'role') server.session.role = 'manager'
+    else if (reason !== '1008') server.status = Number(reason) || 401
+    if (reason === 'logout' || reason === '1008') {
+      Socket.all[0]!.onclose!({ code: 1008 })
+      await vi.advanceTimersByTimeAsync(0)
+    } else await client.load()
+    expect(listener).toHaveBeenCalledTimes(expired ? 1 : 0)
+    if (reason === '503') expect(state().adventure?.stage).toBe('travelling')
+    else expect(state().adventure).toBeUndefined()
+  } finally {
+    window.removeEventListener('account-expired', listener)
+    localStorage.removeItem(storage.marker)
+    client.dispose()
+  }
+})
+
+it.each([trip.tripId, 'trip-02'])('при отказе по поездке сверяет ID сохраненной копии %s', async tripId => {
+  const { client, server } = setup()
+  await client.load()
+  const owner = { ...session, until: Date.parse(session.idleExpiresAt) }
+  localStorage.setItem(storage.marker, storage.binding(owner) + ':revision')
+  const listener = vi.fn()
+  window.addEventListener('account-expired', listener)
+  vi.spyOn(storage, 'readCopy').mockResolvedValue({
+    owner, files: [], savedAt: Date.now(),
+    trip: { ...trip, tripId, adventure: parseAdventure(trip.adventure) as Journey },
+  })
+  try {
+    server.positionStatus = 403
+    await client.load()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(listener).toHaveBeenCalledTimes(tripId === trip.tripId ? 1 : 0)
+  } finally {
+    window.removeEventListener('account-expired', listener)
+    localStorage.removeItem(storage.marker)
+    client.dispose()
+  }
+})
+
+it.each([200, 401])('при замене игровой сессии в соседней вкладке проверяет аккаунт (%i)', async status => {
+  const { client, server, state } = setup()
+  await client.load()
+  const previous = localStorage.getItem(generationKey)
+  localStorage.setItem(storage.marker, storage.ownerKey(session) + '1:revision')
+  const listener = vi.fn()
+  window.addEventListener('account-expired', listener)
+  try {
+    server.status = status
+    localStorage.setItem(generationKey, 'next-session')
+    window.dispatchEvent(new StorageEvent('storage', { key: generationKey }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(state().adventure).toBeUndefined()
+    expect(listener).toHaveBeenCalledTimes(status === 401 ? 1 : 0)
+  } finally {
+    window.removeEventListener('account-expired', listener)
+    localStorage.removeItem(storage.marker)
+    if (previous === null) localStorage.removeItem(generationKey)
+    else localStorage.setItem(generationKey, previous)
+    client.dispose()
+  }
 })

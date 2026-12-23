@@ -42,7 +42,7 @@ function sameDraftContext(before: CheckoutState | undefined, after: CheckoutStat
     JSON.stringify(before.options) === JSON.stringify(after.options)
 }
 
-export function CheckoutScreen({ page, generation, envelopeNumber, blocked, onStart, onRestart, onReload }: Props) {
+export function CheckoutScreen({ page, generation, envelopeNumber, blocked, onStart: startTrip, onRestart, onReload }: Props) {
   const selection: Selection = { generation, revision: page.revision, destination: page.route.destination }
   const [opening, setOpening] = useState(envelopeNumber)
   const [state, setState] = useState<CheckoutState>()
@@ -193,6 +193,10 @@ export function CheckoutScreen({ page, generation, envelopeNumber, blocked, onSt
     return () => window.clearTimeout(timeout)
   }, [owner])
 
+  function onStart() {
+    if (owner && order) startTrip(owner.accountId, order.tripId)
+  }
+
   async function payment(signal: AbortSignal) {
     if (editing || !order || !state || !canPay(order, state.route, Date.now())) throw new Error()
     const result = await pay(order, signal)
@@ -248,8 +252,7 @@ export function CheckoutScreen({ page, generation, envelopeNumber, blocked, onSt
           </div>
           <div ref={summary} tabIndex={-1}>
             {order ? <>
-              <Summary key={[snapshot, editing].join(':')} order={order} route={route} onPay={() => void run(payment)}
-                onStart={() => { if (owner) onStart(owner.accountId, order.tripId) }}
+              <Summary key={[snapshot, editing].join(':')} order={order} route={route} onPay={() => void run(payment)} onStart={onStart}
                 onDiscard={editing ? () => { setMessage(''); replace(state) } : undefined} />
               {state.options && <Passengers route={route} options={state.options} draft={draft} onEdit={setDraft}
                 onRefresh={consents => void run(signal => changeOrder(state, 'refresh', { consents }, signal))} />}

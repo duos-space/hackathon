@@ -1,6 +1,6 @@
 export class WebLocksUnavailable extends Error {}
 
-const generationKey = 'tutu:adventure:generation'
+export const generationKey = 'tutu:adventure:generation'
 
 export function sessionMarker(): string | null {
   try {

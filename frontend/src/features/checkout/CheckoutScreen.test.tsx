@@ -66,6 +66,13 @@ function setup(initial?: unknown, overrides: Record<string, unknown> = {}) {
     }
     const reply = replies[url]
     if (reply instanceof Error || reply === undefined) throw new Error(url)
+    if (url === '/adventure/start' && !(reply instanceof Response)) {
+      const tripId = (replies['/session'] as { tripId?: string })?.tripId ?? trip.tripId
+      const path = '/trips/' + tripId
+      const { revision, position } = reply as ReturnType<typeof journey>
+      replies[path] = { ...trip, tripId, adventure: reply, sequence: position }
+      replies[path + '/position'] = { ...movement, tripId, routeVersion: trip.routeVersion, revision, sequence: position }
+    }
     return reply instanceof Response ? reply : Response.json(reply)
   })
   vi.stubGlobal('fetch', request)
@@ -280,8 +287,6 @@ it('сохраняет билеты при ожидании отеля, подт
   expect(screen.getByText(/Возвращен$/)).toHaveTextContent('2 993,33')
   expect(writes[0]?.body).toEqual({ quoteVersion: 2, serviceIds: ['s4'] })
   replies['/session'] = { ...session, tripId: undefined }
-  replies['/trips/trip-01'] = { ...trip, adventure: journey('travelling'), sequence: 0 }
-  replies['/trips/trip-01/position'] = { ...movement, routeVersion: trip.routeVersion, revision: 3 }
   click('Начать поездку')
   expect(await screen.findByRole('heading', { name: 'Поездка идет' })).toBeVisible()
   expect(writes[1]).toMatchObject({ url: '/adventure/start', body: { revision: 2 } })

@@ -1,7 +1,8 @@
 import { canSend, isText, parseAdventure, resultStage, type Adventure, type Command } from './adventure'
-import { readAdventure, sessionMarker, WebLocksUnavailable, withSessionLock } from './session'
+import { generationKey, readAdventure, sessionMarker, WebLocksUnavailable, withSessionLock } from './session'
 import type { Errors } from './search'
-import { AccessLost, openEvents, positionEvent, readOwner, readTracking, type OwnerAccess, type Tracking } from './tripEvents'
+import { AccessLost, AccountLost, openEvents, positionEvent, readOwner, readTracking, type OwnerAccess, type Tracking } from './tripEvents'
+import { copyRevision, ownerKey, readCopy } from '@/features/offline/storage'
 
 const endpoint = '/api/v1/adventure'
 const generationHeader = 'X-Adventure-Generation'
@@ -100,6 +101,28 @@ function sessionChannel() {
   }
 }
 
+async function expireCopy(access: OwnerAccess, tripId?: string) {
+  const revision = copyRevision()
+  if (!revision?.startsWith(ownerKey(access))) return
+  if (tripId) {
+    // Отказ по одной поездке не отзывает другую копию той же сессии.
+    const saved = await readCopy().catch(() => undefined)
+    if (saved?.trip.tripId !== tripId || copyRevision() !== revision) return
+  }
+  window.dispatchEvent(new Event('account-expired'))
+}
+
+// Закрытие канала с кодом 1008 или смена игровой cookie сами по себе не означают выход.
+async function checkSavedSession(access: OwnerAccess) {
+  if (!navigator.onLine || !copyRevision()?.startsWith(ownerKey(access))) return
+  try {
+    await readOwner(AbortSignal.timeout(8000), access)
+  } catch (error) {
+    // За время запроса другая вкладка могла сохранить копию новой сессии.
+    if (error instanceof AccountLost) await expireCopy(access)
+  }
+}
+
 export function createAdventureClient() {
   let channel: BroadcastChannel | undefined
   let readingGeneration: string | undefined
@@ -131,8 +154,9 @@ export function createAdventureClient() {
     stream = undefined
   }
 
-  function checkOwnerSession() {
-    if (owner && replacedByAnotherTab()) revoke()
+  function checkOwnerSession(event: StorageEvent) {
+    if (event.key !== null && event.key !== generationKey) return
+    if (owner && replacedByAnotherTab()) invalidateSession()
   }
 
   function setOwner(access?: OwnerAccess) {
@@ -182,7 +206,10 @@ export function createAdventureClient() {
   }
 
   function interrupted(denied: boolean, mismatch = false) {
-    if (denied) return revoke()
+    if (denied) {
+      if (owner) void checkSavedSession(owner)
+      return revoke()
+    }
     disconnect()
     if (navigator.onLine) {
       // Только первое расхождение при данном прогрессе требует немедленной сверки.
@@ -214,7 +241,8 @@ export function createAdventureClient() {
     invalidateSession()
   }
 
-  function invalidateSession() {
+  function invalidateSession(): undefined {
+    if (owner) void checkSavedSession(owner)
     closeStream()
     setOwner()
     // GET без заголовков ждет тот же Web Lock и прочитает новую cookie.
@@ -284,7 +312,10 @@ export function createAdventureClient() {
       if (!result || active !== controller) return
       const { response, marker } = result
       if (response.status === 401 || response.status === 403) {
-        if (owner) return revoke()
+        if (owner) {
+          void checkSavedSession(owner)
+          return revoke()
+        }
         publish({ adventure: undefined, generation: undefined, envelopeNumber: undefined, warning: command
           ? 'Не удалось подтвердить сессию. Обновите данные.'
           : 'Не удалось восстановить сессию. Проверьте cookie сайта.' })
@@ -317,6 +348,7 @@ export function createAdventureClient() {
       if (created) channel?.postMessage(nextGeneration)
       const validGeneration = !!nextGeneration && /^[A-Za-z0-9_-]{43}$/.test(nextGeneration)
       const replaced = created || (validGeneration && nextGeneration !== generation)
+      if (replaced && owner) void checkSavedSession(owner)
       if (replaced && state.adventure) {
         // Другая вкладка могла заменить cookie, пока текущая показывала прежнюю поездку.
         setOwner()
@@ -365,7 +397,9 @@ export function createAdventureClient() {
           // В GET /session может не быть tripId. Берем его из подтвержденного заказа.
           access.tripId = command.tripId
         }
-        // Обрыв или смена вкладки должны отменять и первую проверку личного финала.
+        // Обработчик storage должен сравнивать с меткой именно этого чтения.
+        if (access && replacedByAnotherTab(marker)) return invalidateSession()
+        localMarker = marker
         setOwner(access)
         if (access && next.stage === 'finished') {
           if (!navigator.onLine) return disconnect()
@@ -392,7 +426,7 @@ export function createAdventureClient() {
       const restarted = !command && !replaced && previous?.stage === 'travelling' &&
         next.stage === 'travelling' && !continuesTrip(previous, next)
       // Пока читали права и позицию, другая вкладка могла создать новую сессию.
-      if (owner && replacedByAnotherTab(marker)) return revoke()
+      if (owner && replacedByAnotherTab(marker)) return invalidateSession()
       localMarker = marker
       publish({
         adventure: next, generation: nextGeneration, tracking, positionTime, warning: '',
@@ -406,7 +440,10 @@ export function createAdventureClient() {
       }
     } catch (error) {
       if (active !== controller) return
-      if (error instanceof AccessLost) return revoke()
+      if (error instanceof AccessLost) {
+        if (owner && (error instanceof AccountLost || error.tripId)) void expireCopy(owner, error.tripId)
+        return revoke()
+      }
       publish({ warning: error instanceof WebLocksUnavailable ? error.message : failureMessage(action) })
     } finally {
       window.clearTimeout(timeout)

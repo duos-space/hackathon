@@ -57,9 +57,9 @@ function AboutGame({ main, onOpenChange }: {
   )
 }
 
-type Props = { children: ReactNode; showBackground: boolean; onAboutChange?: (open: boolean) => void }
+type Props = { children: ReactNode; showBackground: boolean; mapOpen: boolean; onAboutChange?: (open: boolean) => void }
 
-export function AppShell({ children, showBackground, onAboutChange }: Props) {
+export function AppShell({ children, showBackground, mapOpen, onAboutChange }: Props) {
   const main = useRef<HTMLElement>(null)
   return (
     <div className="flex min-h-svh flex-col">
@@ -76,7 +76,7 @@ export function AppShell({ children, showBackground, onAboutChange }: Props) {
         </div>
       </header>
       <main ref={main} className="flex flex-1 flex-col">
-        <OfflineBoundary>{children}</OfflineBoundary>
+        <OfflineBoundary mapOpen={mapOpen}>{children}</OfflineBoundary>
       </main>
     </div>
   )

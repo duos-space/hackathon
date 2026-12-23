@@ -22,6 +22,8 @@ async function check(width, scenario) {
   let issued = false
   let cancelled = false
   let checkout
+  let game = scenario === 'map' ? trip.adventure : undefined
+  let signedOut = false
   let cutSession = 0
   let denyTrip = ''
   let brokenCard = false
@@ -37,6 +39,25 @@ async function check(width, scenario) {
       res.end(JSON.stringify(value))
     }
     if (path.startsWith('/api/')) calls.push(req.method + ' ' + path)
+    if (game) {
+      if (path === '/api/v1/adventure') {
+        res.setHeader('X-Adventure-Generation', 'a'.repeat(43))
+        return send(game)
+      }
+      if (path === '/api/v1/adventure/advance') {
+        const first = require('../docs/api/fixtures/travelling.json').route.points[0]
+        const point = { ...first, task: { ...first.task, attempts: 0, result: 'unanswered' } }
+        game = { ...game, revision: 4, position: 1, route: { ...game.route, points: [point, ...game.route.points.slice(1)] } }
+        return send(game)
+      }
+      if (path === '/api/v1/session' && signedOut) {
+        res.statusCode = 401
+        return send({ code: 'login_required' })
+      }
+      if (path === '/api/v1/trips/trip-01' || path === '/api/v1/trips/trip-01/position') {
+        return send({ ...trip, adventure: game, sequence: game.position, revision: game.revision })
+      }
+    }
     if (checkout && path.startsWith('/api/')) {
       if (path === '/api/v1/adventure') {
         res.setHeader('X-Adventure-Generation', 'a'.repeat(43))
@@ -206,6 +227,50 @@ async function check(width, scenario) {
     assert.doesNotMatch(await page.locator('main').innerText(), /Ярославль|Выполнено заданий|Разблокировать/)
     assert.equal(await page.locator('input, iframe, summary').count(), 0)
     assert.match(await page.locator('main').innerText(), /support@/)
+  }
+
+  async function liveMap() {
+    await launch(false)
+    await button('Сохранить поездку').click()
+    await button('Обновить копию').waitFor()
+    const viewer = page
+    const saved = await marker()
+    page = await context.newPage()
+    const subscriptions = []
+    const resumed = Promise.withResolvers()
+    let socket
+    await page.routeWebSocket('**/api/v1/trip-events', ws => {
+      socket = ws
+      ws.onMessage(data => {
+        subscriptions.push(JSON.parse(data).after)
+        if (subscriptions.length === 2) resumed.resolve()
+      })
+    })
+    await page.goto(base + '/?search')
+    await page.waitForFunction(old => localStorage.getItem('tutu:offline:v1') !== old, saved)
+    await button('Дальше').click()
+    await page.getByText('1 из 5', { exact: true }).waitFor()
+    const time = await page.locator('.journey-time time').getAttribute('datetime')
+    await context.setOffline(true)
+    await page.getByText(/Последняя позиция/).waitFor()
+    assert.equal(await page.locator('.journey-time time').getAttribute('datetime'), time)
+    assert.equal(await button('Дальше').isDisabled(), true)
+    await page.locator('.journey-stop').first().click()
+    await page.getByText('Какого цвета был фонарь?').waitFor()
+    await page.keyboard.press('Escape')
+    await layout()
+    await context.setOffline(false)
+    await page.getByText(/Позиция подтверждена/).waitFor()
+    await Promise.race([resumed.promise, require('node:timers/promises').setTimeout(5000, null, { ref: false })])
+    await viewer.getByText('Пройдено остановок 1 из 5').waitFor()
+    assert.deepEqual(subscriptions, [0, 1])
+    assert.deepEqual(calls.filter(call => call.startsWith('POST')), ['POST /api/v1/adventure/advance'])
+    signedOut = true
+    await socket.close({ code: 1011 })
+    await page.getByText(/Доступ к поездке завершен/).waitFor()
+    await viewer.getByText(/Доступ закрыт/).waitFor()
+    await checkNoAccess(viewer)
+    console.log('OK', width, 'px, позиция карты и отзыв доступа к копии')
   }
 
   async function savedText() {
@@ -548,6 +613,7 @@ async function check(width, scenario) {
   }
 
   try {
+    if (scenario === 'map') return await liveMap()
     if (scenario === 'baseline') return await baseline()
     if (scenario === 'text') return await savedText()
     if (scenario === 'game-only') return await gameOnly()
@@ -579,7 +645,7 @@ async function check(width, scenario) {
 }
 
 async function main() {
-  const scenarios = ['baseline', 'owner', 'issued', 'revoked', 'text', 'denied-file', 'newer-file', 'game-only']
+  const scenarios = ['baseline', 'owner', 'issued', 'revoked', 'text', 'denied-file', 'newer-file', 'game-only', 'map']
   const selected = process.argv.slice(2)
   for (const scenario of selected.length ? selected : scenarios) {
     assert.ok(scenarios.includes(scenario), 'Неизвестный сценарий ' + scenario)

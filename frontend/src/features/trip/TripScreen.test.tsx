@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 import { openTrip as open, tripResponse } from '@/test/trip'
 import { generation, journey } from '@/test/adventure'
+import { marker } from '@/features/offline/storage'
 import { layout, localGeometry } from './map'
 import started from '../../../../docs/api/fixtures/started.json'
 import travelling from '../../../../docs/api/fixtures/travelling.json'
@@ -482,6 +483,22 @@ it('после скачка с 2 на 4 анимирует только след
   expect(screen.getByRole('img', { name: /Остановка 4/ })).toHaveAttribute('data-animate', 'false')
   await act(async () => { fireEvent.click(step()) })
   expect(screen.getByRole('img', { name: /Остановка 5/ })).toHaveAttribute('data-animate', 'true')
+})
+
+it('при обрыве сохраняет открытую карту, даже если в другой вкладке появилась копия', async () => {
+  await open(journey('travelling', 2))
+  const time = screen.getByText(/Позиция подтверждена/).querySelector('time')!.dateTime
+  localStorage.setItem(marker, 'saved')
+  try {
+    fireEvent(window, new Event('offline'))
+    expect(screen.getByText('2 из 5')).toBeVisible()
+    expect(screen.getByText(/Последняя позиция/).querySelector('time')!.dateTime).toBe(time)
+    expect(step()).toBeDisabled()
+    expect(stops().getByRole('button', { name: /Остановка 2/ })).toBeEnabled()
+    expect(stops().getByRole('button', { name: /Остановка 3/ })).toBeDisabled()
+  } finally {
+    localStorage.removeItem(marker)
+  }
 })
 
 it('отменяет шаг при обрыве, позднее подтверждение не затирает данные после GET', async () => {

@@ -16,7 +16,15 @@ export type Tracking = {
   map: Geometry
 }
 
-export class AccessLost extends Error {}
+export class AccessLost extends Error {
+  readonly tripId?: string
+
+  constructor(tripId?: string) {
+    super()
+    this.tripId = tripId
+  }
+}
+export class AccountLost extends AccessLost {}
 
 function time(value: string) {
   return isText(value) && /^\d{4}-\d\d-\d\dT.*(Z|[+-]\d\d:\d\d)$/.test(value) ? Date.parse(value) : NaN
@@ -33,7 +41,9 @@ function validMap(map: Geometry, game: Travelling) {
     map.points.every((p, i) => coordinate(p) && p.pointId === game.route.points[i]?.pointId)
 }
 
-async function get(path: string, signal: AbortSignal, confirmGuest?: () => Promise<void>) {
+type AccessCheck = { confirmGuest?: () => Promise<void>; tripId?: string }
+
+async function get(path: string, signal: AbortSignal, { confirmGuest, tripId }: AccessCheck = {}) {
   const response = await fetch('/api/v1/' + path, { signal, cache: 'no-store', credentials: 'same-origin' })
   // Игровой сервер без API аккаунтов возвращает 404 на /session.
   if (confirmGuest && response.status === 404) return
@@ -41,7 +51,11 @@ async function get(path: string, signal: AbortSignal, confirmGuest?: () => Promi
     await confirmGuest()
     return
   }
-  if ([401, 403, 404].includes(response.status)) throw new AccessLost()
+  if (response.status === 401) throw new AccountLost()
+  if ([403, 404, 410].includes(response.status)) {
+    if (path === 'session') throw new AccountLost()
+    throw new AccessLost(tripId)
+  }
   if (response.status !== 200) throw new Error()
   return response.json()
 }
@@ -68,13 +82,14 @@ async function currentTrip(destination: string, signal: AbortSignal) {
 }
 
 export async function readOwner(signal: AbortSignal, previous?: OwnerAccess, confirmGuest?: () => Promise<void>): Promise<OwnerAccess | undefined> {
-  const session = await get('session', signal, previous ? undefined : confirmGuest)
+  const session = await get('session', signal, previous ? undefined : { confirmGuest })
   if (session === undefined) return
   const { accountId, offlineBinding, expiresAt, idleExpiresAt } = session
   const expires = Math.min(time(expiresAt), time(idleExpiresAt))
-  if (!isText(accountId) || !isText(offlineBinding) || !(expires > Date.now()) ||
+  if (!isText(accountId) || !isText(offlineBinding) || !isText(session.role) || !Number.isFinite(expires)) throw new AccessLost()
+  if (expires <= Date.now() || session.role !== 'user' ||
       (previous && (accountId !== previous.accountId || offlineBinding !== previous.offlineBinding))) {
-    throw new AccessLost()
+    throw new AccountLost()
   }
   return { accountId, offlineBinding, expires, tripId: session.tripId }
 }
@@ -85,14 +100,14 @@ export async function readTracking(game: Travelling, signal: AbortSignal, owner:
     throw new AccessLost()
   }
   const path = 'trips/' + encodeURIComponent(tripId)
-  const trip = await get(path, signal)
+  const trip = await get(path, signal, { tripId })
   if (trip.tripId !== tripId || owner.expires <= Date.now()) throw new AccessLost()
   const snapshot = parseAdventure(trip.adventure)
   if (snapshot.stage !== 'travelling' || snapshot.revision !== game.revision ||
       !isText(trip.routeVersion) || trip.sequence !== game.position) throw new Error()
 
   // Полный снимок может округлять координаты. Карта и кадры используют одну геометрию движения.
-  const position = await get(path + '/position', signal)
+  const position = await get(path + '/position', signal, { tripId })
   if (position.tripId !== tripId || owner.expires <= Date.now()) throw new AccessLost()
   const { map, updatedAt, sequence } = position
   if (position.routeVersion !== trip.routeVersion || position.revision !== game.revision ||
