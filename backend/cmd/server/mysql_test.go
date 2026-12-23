@@ -1,12 +1,15 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -20,9 +23,9 @@ func TestMySQLHealth(t *testing.T) {
 	switch phase {
 	case "":
 		t.Skip("нужна изолированная MySQL")
-	case "absent", "ready":
+	case "absent", "missing-key", "ready":
 	default:
-		t.Fatal("TEST_MYSQL_SCHEMA должен быть absent или ready")
+		t.Fatal("TEST_MYSQL_SCHEMA должен быть absent, missing-key или ready")
 	}
 	cfg, err := config.Load()
 	if err != nil {
@@ -77,7 +80,40 @@ func TestMySQLHealth(t *testing.T) {
 	if err != nil {
 		t.Fatal("таблица adventures недоступна")
 	}
+	if phase == "missing-key" {
+		var keys int
+		err := db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM information_schema.statistics
+            WHERE table_schema = DATABASE() AND table_name = 'adventures' AND index_name = 'PRIMARY'`).Scan(&keys)
+		if err != nil || keys != 0 {
+			t.Fatal("ожидалась таблица adventures без первичного ключа")
+		}
+		check(503)
+		return
+	}
 	check(200)
+	t.Run("wrong password", func(t *testing.T) {
+		bad := cfg.MySQL.Clone()
+		bad.Passwd += "-wrong"
+		denied, err := openDB(bad)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer denied.Close()
+		var logs bytes.Buffer
+		original := log.Writer()
+		log.SetOutput(&logs)
+		defer log.SetOutput(original)
+		w := httptest.NewRecorder()
+		routes(denied, func() bool { return true }).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/health", nil))
+		if w.Code != 503 || !strings.Contains(logs.String(), "1045") || strings.Contains(w.Body.String(), "1045") {
+			t.Error("код отказа MySQL должен быть только в журнале сервера")
+		}
+		for _, value := range []string{bad.Passwd, bad.Addr, "@tcp(", "Access denied for user"} {
+			if strings.Contains(logs.String()+w.Body.String(), value) {
+				t.Error("обнаружены детали подключения")
+			}
+		}
+	})
 	valid = false
 	check(503)
 	valid = true
