@@ -1,4 +1,4 @@
-import { act, fireEvent, screen, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 import { openTrip as open, tripResponse } from '@/test/trip'
@@ -34,7 +34,7 @@ it('показывает пять закрытых точек и ждет под
   expect(screen.getByText('0 из 5')).toBeVisible()
   fireEvent.click(step())
   fireEvent.click(step())
-  expect(request).toHaveBeenCalledTimes(2)
+  await waitFor(() => expect(request).toHaveBeenCalledTimes(2))
   expect(request).toHaveBeenLastCalledWith(endpoint + '/advance',
     expect.objectContaining({ method: 'POST', body: JSON.stringify({ revision: 3 }) }))
   expect(screen.getByText('0 из 5')).toBeVisible()
@@ -473,15 +473,25 @@ it('после скачка с 2 на 4 анимирует только след
 it('отменяет шаг при обрыве, позднее подтверждение не затирает данные после GET', async () => {
   vi.useFakeTimers()
   const request = await open(journey('travelling', 2))
-  const late = Promise.withResolvers<Response>()
-  request.mockReturnValueOnce(late.promise).mockResolvedValueOnce(tripResponse(journey('travelling', 4)))
+  // После заголовков Web Lock освобождается, а тело старого ответа еще в пути.
+  const late = Promise.withResolvers<unknown>()
+  const response = new Response()
+  const readBody = vi.spyOn(response, 'json').mockReturnValueOnce(late.promise)
+  request.mockResolvedValueOnce(response).mockResolvedValueOnce(tripResponse(journey('travelling', 4)))
   fireEvent.click(step())
+  await tick(0)
+  expect(request).toHaveBeenCalledTimes(2)
+  expect(request).toHaveBeenLastCalledWith(endpoint + '/advance', expect.objectContaining({ method: 'POST' }))
+  expect(readBody).toHaveBeenCalledOnce()
+  const signal = request.mock.calls[1]?.[1]?.signal
+  expect(signal?.aborted).toBe(false)
   fireEvent(window, new Event('offline'))
-  expect(request.mock.calls[1]?.[1]?.signal?.aborted).toBe(true)
+  expect(signal?.aborted).toBe(true)
   fireEvent(window, new Event('online'))
   fireEvent.click(button('Обновить данные'))
   await tick(0)
-  await act(async () => late.resolve(Response.json(journey('travelling', 3))))
+  expect(screen.getByText('4 из 5')).toBeVisible()
+  await act(async () => late.resolve(journey('travelling', 3)))
   expect(screen.getByText('4 из 5')).toBeVisible()
   expect(request).toHaveBeenCalledTimes(3)
 })
