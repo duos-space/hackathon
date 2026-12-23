@@ -110,8 +110,14 @@ test('Положительный вклад в копейку на заказ с
 
 test('План запуска #41 учитывает охват и обязательства при отказе автора', () => {
   const plan = readFileSync(join(__dirname, '../docs/requirements/pilot-launch.md'), 'utf8')
-  const rows = plan.split('\n').filter(line => line.startsWith('|'))
+  const table = plan.split(/\r?\n\r?\n/).find(block => /^\|\s*Сценарий\s*\|/.test(block))
+  assert.ok(table, 'Таблица охвата и расходов')
+  const [header, , ...rows] = table.split(/\r?\n/)
     .map(line => line.split('|').slice(1, -1).map(cell => cell.trim()))
+  assert.deepEqual(header, [
+    'Сценарий', 'Охват, %', 'Обе группы', 'На группу', 'Заказы', 'Старты',
+    'Привлечение', 'Постоянные', 'Переменные', 'Всего',
+  ])
 
   for (const [scenario, params] of [
     ['С автором', base],
