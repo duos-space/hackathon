@@ -1,7 +1,7 @@
 import { locks } from 'node:worker_threads'
 import { afterEach, expect, it, vi } from 'vitest'
 import { createAdventureClient } from './client'
-import { form } from '@/test/adventure'
+import { form, generation, journey, readResponse } from '@/test/adventure'
 import { readAdventure } from './session'
 
 afterEach(() => vi.unstubAllGlobals())
@@ -59,7 +59,7 @@ it('клиент анкеты сообщает об отсутствии Web Loc
 
 it.each([200, 401])('после очистки cookie повторяет чтение один раз, второй ответ %i', async status => {
   const get = vi.fn().mockResolvedValueOnce(new Response(null, { status: 401 }))
-    .mockResolvedValueOnce(Response.json(form, { status }))
+    .mockResolvedValueOnce(status === 200 ? readResponse(form) : new Response(null, { status }))
   vi.stubGlobal('fetch', get)
   const client = createAdventureClient()
   await client.load()
@@ -67,4 +67,48 @@ it.each([200, 401])('после очистки cookie повторяет чте�
   const state = client.getSnapshot()
   if (status === 200) expect(state.adventure).toEqual(form)
   else expect(state.warning).toContain('cookie')
+})
+
+it('сохраняет поколение снимка при смене cookie и после 409 принимает другую поездку', async () => {
+  const other = 'b'.repeat(43)
+  const before = journey('travelling', 5)
+  const after = { ...before, route: { ...before.route, destination: 'Тула' } }
+  const request = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(readResponse(before))
+    .mockResolvedValueOnce(readResponse(after, other))
+    .mockResolvedValueOnce(new Response(null, { status: 409 }))
+    .mockResolvedValueOnce(readResponse(after, other))
+    .mockResolvedValueOnce(Response.json({ ...journey('finished', 5), revision: after.revision + 1, route: after.route }))
+  vi.stubGlobal('fetch', request)
+  const a = createAdventureClient()
+  const b = createAdventureClient()
+  await a.load()
+  await b.load()
+  await a.send(a.getSnapshot().adventure!, { action: 'finish' })
+  expect(request.mock.calls[2]?.[1]?.headers).toMatchObject({ 'X-Adventure-Generation': generation })
+  expect(a.getSnapshot().warning).toContain('изменились')
+  await a.load()
+  expect(request).toHaveBeenCalledTimes(4)
+  expect(a.getSnapshot()).toMatchObject({ adventure: after, sessionVersion: 1, warning: '' })
+  await a.send(a.getSnapshot().adventure!, { action: 'finish' })
+  expect(request.mock.calls[4]?.[1]?.headers).toMatchObject({ 'X-Adventure-Generation': other })
+  expect(a.getSnapshot().adventure?.stage).toBe('finished')
+})
+
+it('принимает меньшую ревизию при смене сессии в другой вкладке', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(readResponse(journey('travelling', 5)))
+    .mockResolvedValueOnce(readResponse(form, 'b'.repeat(43))))
+  const client = createAdventureClient()
+  await client.load()
+  await client.load()
+  expect(client.getSnapshot()).toMatchObject({ adventure: form, sessionVersion: 1, warning: '' })
+})
+
+it('без метки сессии не разрешает запись', async () => {
+  const request = vi.fn().mockResolvedValueOnce(Response.json(form))
+  vi.stubGlobal('fetch', request)
+  const client = createAdventureClient()
+  await client.load()
+  expect(client.getSnapshot().adventure).toBeUndefined()
+  expect(client.getSnapshot().warning).toBeTruthy()
 })

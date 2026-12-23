@@ -3,6 +3,7 @@ import { readAdventure, WebLocksUnavailable } from './session'
 import type { Errors } from './search'
 
 const endpoint = '/api/v1/adventure'
+const generationHeader = 'X-Adventure-Generation'
 type Pending = 'read' | Command['action'] | null
 type Snapshot = {
   adventure?: Adventure
@@ -35,6 +36,7 @@ function failureMessage(action?: Command['action']) {
 export function createAdventureClient() {
   let state: Snapshot = { pending: null, warning: '', sessionVersion: 0, paused: true }
   let active: AbortController | undefined
+  let generation: string | undefined
   const listeners = new Set<() => void>()
 
   function publish(change: Partial<Snapshot>) {
@@ -62,8 +64,9 @@ export function createAdventureClient() {
         credentials: 'same-origin', cache: 'no-store', signal: controller.signal,
       }
       if (command) {
+        if (!generation) throw new Error()
         options.method = action === 'search' ? 'PUT' : 'POST'
-        options.headers = { 'Content-Type': 'application/json' }
+        options.headers = { 'Content-Type': 'application/json', [generationHeader]: generation }
         const data = 'data' in command ? command.data : {}
         options.body = JSON.stringify({ ...data, revision: previous?.revision })
       }
@@ -94,10 +97,14 @@ export function createAdventureClient() {
       }
       if (response.status !== 200) throw new Error()
       const created = !command && response.headers.get('X-Adventure-Session-Created') === 'true'
-      if (created && previous) {
-        // Cookie уже сменилась, даже если чтение тела ответа завершится ошибкой.
+      const nextGeneration = command ? generation : response.headers.get(generationHeader)
+      const validGeneration = !!nextGeneration && /^[A-Za-z0-9_-]{43}$/.test(nextGeneration)
+      const replaced = created || (validGeneration && nextGeneration !== generation)
+      if (replaced && previous) {
+        // Другая вкладка могла заменить cookie, пока текущая показывала прежнюю поездку.
         publish({ adventure: undefined, warning: '', sessionVersion: state.sessionVersion + 1 })
       }
+      if (!validGeneration) throw new Error()
       const next = parseAdventure(await response.json())
       if (active !== controller) return
       if (action === 'start') {
@@ -113,10 +120,11 @@ export function createAdventureClient() {
       if (action && (!previous || !confirms(action, previous, next))) {
         throw new Error()
       }
-      if (!created && previous && next.revision < previous.revision) {
+      if (!replaced && previous && next.revision < previous.revision) {
         publish({ warning: 'Получен устаревший ответ. Обновите данные. Если сессия завершилась, перезагрузите страницу.' })
         return
       }
+      generation = nextGeneration
       publish({ adventure: next, warning: '' })
     } catch (error) {
       if (active !== controller) return

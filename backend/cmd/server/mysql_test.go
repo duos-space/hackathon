@@ -60,7 +60,7 @@ func TestMySQLHealth(t *testing.T) {
 		t.Fatal("проверьте часовой пояс и пользователя MySQL")
 	}
 
-	versions := &testCatalog{current: "demo-v1"}
+	versions := testVersions(t, "demo-v1")
 	h := routes(db, nil)
 	check := func(want int) {
 		t.Helper()
@@ -174,9 +174,9 @@ func TestMySQLHealth(t *testing.T) {
 			}
 		}
 	})
-	versions.current = ""
+	h = routes(db, nil)
 	check(503)
-	versions.current = "demo-v1"
+	h = routes(db, versions)
 	check(200)
 	db.SetMaxIdleConns(0)
 	offline.Store(true)
@@ -234,7 +234,7 @@ func TestMySQLTCPReset(t *testing.T) {
 	}
 	defer db.Close()
 	w := httptest.NewRecorder()
-	routes(db, &testCatalog{current: "demo-v1"}).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/health", nil))
+	routes(db, testVersions(t, "demo-v1")).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/health", nil))
 	ln.Close()
 	if err := <-done; err != nil || w.Code != 503 || strings.Contains(w.Body.String(), "127.0.0.1") {
 		t.Fatal("ожидался обрыв TCP и ответ 503 без адреса")
