@@ -10,8 +10,8 @@ import (
 	"github.com/duos-space/hackathon/backend/internal/model"
 )
 
-// Сотруднику нужен отдельный допуск к оригиналу. Доступ к обычному
-// представлению заказа по этому пути остается только у владельца.
+// CheckedOrder проверяет права и до сверки с поставщиком, и после нее.
+// Оригинал требует отдельного допуска даже при наличии доступа к карточке.
 func (c Checkout) CheckedOrder(ctx context.Context, token [32]byte, id, document string, version int) (any, error) {
 	for attempt := 0; attempt < 2; attempt++ {
 		result, err := c.readChecked(ctx, token, id, document, version)
@@ -29,7 +29,7 @@ func (c Checkout) readChecked(ctx context.Context, token [32]byte, id, document 
 		_, err := c.WithSession(ctx, token, func(tx *sql.Tx, s *model.AccountSession) error {
 			owner := s.AccountID
 			if s.Role != "user" {
-				if document == "" || !Allowed(*s, "protected") {
+				if !Allowed(*s, "view") || document != "" && !Allowed(*s, "protected") {
 					return model.ErrForbidden
 				}
 				err := tx.QueryRowContext(ctx, "SELECT account_id FROM account_trips WHERE order_id=? FOR UPDATE", id).Scan(&owner)
@@ -47,6 +47,9 @@ func (c Checkout) readChecked(ctx context.Context, token [32]byte, id, document 
 			}
 			if err = run(p, o); err != nil {
 				return err
+			}
+			if result != nil && document == "" && s.Role != "user" && !Allowed(*s, "protected") {
+				maskStaffOrder(result.(map[string]any))
 			}
 			if !s.Active(time.Now()) {
 				return model.ErrLoginRequired
@@ -95,10 +98,13 @@ func (c Checkout) readChecked(ctx context.Context, token [32]byte, id, document 
 			return p.warnings(id, view)
 		})
 	}
-	if document != "" && err == nil && result == nil {
+	if err != nil {
+		return nil, err
+	}
+	if document != "" && result == nil {
 		return nil, model.ErrForbidden
 	}
-	return result, err
+	return result, nil
 }
 
 // Сверка без активного клиента после выписки и перед отправлением.
@@ -118,9 +124,15 @@ func (c Checkout) RunBoarding(ctx context.Context) {
 	}
 }
 
+// После финала игры еще возможен обратный рейс. После последней отмены
+// завершаем открытое обращение и отзываем оставшиеся версии документов.
 func (c Checkout) CheckDue(ctx context.Context) error {
 	rows, err := c.DB.QueryContext(ctx, `SELECT t.account_id,t.order_id FROM boarding_checks b JOIN account_trips t USING(order_id)
-        WHERE b.next_check<=UTC_TIMESTAMP(6) AND t.past=0
+        WHERE b.next_check<=UTC_TIMESTAMP(6) AND (
+            EXISTS (SELECT 1 FROM services s WHERE s.order_id=b.order_id AND s.status NOT IN ('cancelled','used'))
+            OR EXISTS (SELECT 1 FROM boarding_cases c WHERE c.active_order=b.order_id)
+            OR EXISTS (SELECT 1 FROM boarding_documents d WHERE d.order_id=b.order_id AND d.revoked_at IS NULL)
+        )
         ORDER BY b.next_check LIMIT 8`)
 	if err != nil {
 		return err

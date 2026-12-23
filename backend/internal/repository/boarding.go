@@ -16,19 +16,23 @@ import (
 // ответу заменить более свежую проверку, в том числе при обмене.
 type probe struct {
 	orderID, bookingID, route string
-	generation                uint64
+	generation, quoteVersion  uint64
 	booking                   inventory.Booking
 	unavailable               bool
 }
 
 func (p Profile) prepare(o order) (*probe, error) {
-	q := &probe{orderID: o.OrderID, bookingID: o.BookingID, route: o.Trip.RouteID}
+	q := &probe{orderID: o.OrderID, bookingID: o.BookingID, route: o.Trip.RouteID, quoteVersion: o.Trip.Quote.Version}
 	err := p.tx.QueryRowContext(p.ctx, `SELECT generation FROM boarding_checks
         WHERE order_id=? AND quote_version=? FOR UPDATE`, o.OrderID, o.Trip.Quote.Version).Scan(&q.generation)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	return q, err
+}
+
+func (q *probe) matches(o order) bool {
+	return q != nil && q.orderID == o.OrderID && q.bookingID == o.BookingID && q.route == o.Trip.RouteID && q.quoteVersion == o.Trip.Quote.Version
 }
 
 func (q *probe) lookup(ctx context.Context, supplier checkout.Supplier) {
@@ -47,7 +51,7 @@ func (p Profile) inspect(o order, q *probe) (checkout.Inspection, error) {
 	if err != nil {
 		return empty, err
 	}
-	if current == nil || q == nil || current.generation != q.generation || q.orderID != o.OrderID || q.bookingID != o.BookingID || q.route != o.Trip.RouteID {
+	if current == nil || !q.matches(o) || current.generation != q.generation {
 		return empty, model.ErrRevisionConflict
 	}
 	clock := p.games.BoardingTime
@@ -105,6 +109,14 @@ func (p Profile) inspect(o order, q *probe) (checkout.Inspection, error) {
 								return empty, err
 							}
 						}
+					}
+					if s.Status == "used" {
+						if _, err = p.tx.ExecContext(p.ctx, "UPDATE services SET status='used' WHERE order_id=? AND service_id=?", o.OrderID, id); err != nil {
+							return empty, err
+						}
+						c = checkout.Check{Status: "used", Verification: "pending"}
+						err = p.revoke(o.OrderID, id, now)
+						break
 					}
 					c.Verification = "valid"
 					c.Remote = s
@@ -191,7 +203,9 @@ func (p Profile) serviceRecords(o order) (map[string]serviceRecord, error) {
 }
 
 func (r serviceRecord) matches(o order, id string, s inventory.ReservedService) bool {
-	if r.number == "" || r.status != "cancelling" && r.status != s.Status {
+	// Поставщик подтверждает использование последнего участка или проживания.
+	used := s.Status == "used" && (id == "hotel" && r.status == "booked" || id != "hotel" && r.status == "issued")
+	if r.number == "" || r.status != "cancelling" && r.status != s.Status && !used {
 		return false
 	}
 	if id == "hotel" {

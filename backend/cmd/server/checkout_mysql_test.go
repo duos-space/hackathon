@@ -27,6 +27,7 @@ type testHolds struct {
 	inventory.Booking
 	scenario      string
 	beforeReserve func()
+	beforeLookup  func()
 	held          bool
 	calls         int
 }
@@ -113,6 +114,10 @@ func (h *testHolds) Release(_ context.Context, route, id string, slots []model.S
 	return nil
 }
 func (h *testHolds) Lookup(_ context.Context, route, id string) (inventory.Booking, error) {
+	if hook := h.beforeLookup; hook != nil {
+		h.beforeLookup = nil
+		hook()
+	}
 	if h.scenario == "unknown" {
 		return inventory.Booking{}, inventory.ErrUnavailable
 	}
@@ -401,7 +406,7 @@ func checkCheckout(t *testing.T, outcome string) {
 	}
 	request("GET", path, "", "", 200, &order)
 	if outcome == "issue" {
-		checkBoarding(t, db, c, holds, id, request, &now)
+		checkBoarding(t, db, c, holds, id, request, &now, api)
 	}
 	if outcome != "issue" && order.Status != "cancelled" {
 		t.Fatal("заказ остался в оплате")

@@ -100,10 +100,10 @@ func (s Sessions) scan(row *sql.Row) (model.Session, error) {
 }
 
 func (s Sessions) Change(ctx context.Context, key, token [32]byte, revision uint64, apply model.Command) (model.Session, error) {
-	return s.change(ctx, key, token, revision, apply, nil)
+	return s.change(ctx, key, token, revision, apply, nil, false)
 }
 
-func (s Sessions) change(ctx context.Context, key, token [32]byte, revision uint64, apply model.Command, q *probe) (model.Session, error) {
+func (s Sessions) change(ctx context.Context, key, token [32]byte, revision uint64, apply model.Command, q *probe, retried bool) (model.Session, error) {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return model.Session{}, err
@@ -165,25 +165,29 @@ func (s Sessions) change(ctx context.Context, key, token [32]byte, revision uint
 		if o.ID != tripID || o.Session.Revision != revision || o.Trip.RouteID != session.State.RouteID || o.Trip.OfferID != session.State.Chosen.Envelopes[0].Trip.OfferID {
 			return model.Session{}, model.ErrActionUnavailable
 		}
-		if q == nil {
-			q, err = p.prepare(o)
+		var check checkout.Inspection
+		if q != nil {
+			check, err = p.inspect(o, q)
+			if err != nil && !errors.Is(err, model.ErrRevisionConflict) {
+				return model.Session{}, err
+			}
+		}
+		if q == nil || errors.Is(err, model.ErrRevisionConflict) {
+			// Чтение заказа или фоновая проверка могут сменить поколение.
+			// Повторяем сверку один раз и только для той же брони.
+			if retried || q != nil && !q.matches(o) {
+				return model.Session{}, model.ErrActionUnavailable
+			}
+			nextProbe, err := p.prepare(o)
 			if err != nil {
 				return model.Session{}, err
 			}
-			if q == nil {
+			if nextProbe == nil {
 				return model.Session{}, model.ErrActionUnavailable
 			}
-			// Не удерживаем блокировку игры во время сетевой сверки.
 			tx.Rollback()
-			q.lookup(ctx, s.Supplier)
-			return s.change(ctx, key, token, revision, apply, q)
-		}
-		check, err := p.inspect(o, q)
-		if errors.Is(err, model.ErrRevisionConflict) {
-			return model.Session{}, model.ErrActionUnavailable
-		}
-		if err != nil {
-			return model.Session{}, err
+			nextProbe.lookup(ctx, s.Supplier)
+			return s.change(ctx, key, token, revision, apply, nextProbe, q != nil)
 		}
 		if !check.Readiness.CanStart {
 			if err = tx.Commit(); err != nil {

@@ -11,8 +11,10 @@ import (
 	"github.com/duos-space/hackathon/backend/internal/service"
 )
 
-const tripFields = `SELECT id, revision, schema_version, catalog_version, state,
- COALESCE(order_id,''), COALESCE(order_status,''), updated_at FROM account_trips WHERE account_id=? `
+const tripSelect = `SELECT id, revision, schema_version, catalog_version, state,
+ COALESCE(order_id,''), COALESCE(order_status,''), updated_at FROM account_trips WHERE `
+
+const tripFields = tripSelect + `account_id=? `
 
 func (p Profile) scanTrip(row interface{ Scan(...any) error }) (model.SavedTrip, error) {
 	var trip model.SavedTrip
@@ -78,22 +80,85 @@ func (p Profile) TripView(id string, game service.Adventure) (service.TripView, 
 }
 
 func (p Profile) Trips(period, cursor string, game service.Adventure) (model.Page[service.TripSummary], error) {
+	return p.tripPage(period, cursor, game, false, "")
+}
+
+// Для общего списка используем сессию сотрудника только для привязки курсора.
+// Профиль владельца не передается обработчику служебного запроса.
+func (a Accounts) StaffTrips(ctx context.Context, token [32]byte, period, cursor, orderID string, game service.Adventure) (page model.Page[service.TripSummary], err error) {
+	err = a.WithStaffAccess(ctx, token, "view", func(tx *sql.Tx, s *model.AccountSession) error {
+		p := Profile{ctx: ctx, tx: tx, owner: s.AccountID, games: a.Games}
+		var e error
+		page, e = p.tripPage(period, cursor, game, true, orderID)
+		if e == nil && !s.Active(time.Now()) {
+			return model.ErrLoginRequired
+		}
+		return e
+	})
+	if err != nil {
+		return model.Page[service.TripSummary]{}, err
+	}
+	return page, nil
+}
+
+func (a Accounts) ReadTripView(ctx context.Context, token [32]byte, id string, game service.Adventure) (service.TripView, error) {
+	var view service.TripView
+	_, err := a.WithSession(ctx, token, func(tx *sql.Tx, s *model.AccountSession) error {
+		owner := s.AccountID
+		if s.Role != "user" {
+			if !Allowed(*s, "view") || !validProfileID(id) {
+				return model.ErrForbidden
+			}
+			err := tx.QueryRowContext(ctx, "SELECT account_id FROM account_trips WHERE id=? FOR UPDATE", id).Scan(&owner)
+			if errors.Is(err, sql.ErrNoRows) {
+				return model.ErrForbidden
+			}
+			if err != nil {
+				return err
+			}
+		}
+		p := Profile{ctx: ctx, tx: tx, owner: owner, games: a.Games}
+		var e error
+		view, e = p.TripView(id, game)
+		if e == nil && !s.Active(time.Now()) {
+			return model.ErrLoginRequired
+		}
+		return e
+	})
+	if err != nil {
+		return service.TripView{}, err
+	}
+	return view, nil
+}
+
+func (p Profile) tripPage(period, cursor string, game service.Adventure, staff bool, orderID string) (model.Page[service.TripSummary], error) {
 	page := model.Page[service.TripSummary]{Items: []service.TripSummary{}}
 	if period != "current" && period != "past" {
 		return page, model.ErrInvalidInput
 	}
-	after, err := p.after(period, cursor)
+	scope, query, args := period, tripFields+"AND ", []any{p.owner}
+	if staff {
+		scope = "staff/" + period + "/" + orderID
+		query = tripSelect
+		args = nil
+		if orderID != "" {
+			query += "order_id=? AND "
+			args = append(args, orderID)
+		}
+	}
+	after, err := p.after(scope, cursor)
 	if err != nil {
 		return page, err
 	}
-	rows, err := p.tx.QueryContext(p.ctx, tripFields+"AND past=? AND id>? ORDER BY id LIMIT ?", p.owner, period == "past", after, profilePageSize+1)
+	args = append(args, period == "past", after, profilePageSize+1)
+	rows, err := p.tx.QueryContext(p.ctx, query+"past=? AND id>? ORDER BY id LIMIT ?", args...)
 	if err != nil {
 		return page, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		if len(page.Items) == profilePageSize {
-			page.Next = p.cursor(period, page.Items[profilePageSize-1].ID)
+			page.Next = p.cursor(scope, page.Items[profilePageSize-1].ID)
 			break
 		}
 		t, err := p.scanTrip(rows)

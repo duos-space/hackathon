@@ -53,7 +53,7 @@ func (a Accounts) Register(root *http.ServeMux) {
 		mux.ServeHTTP(w, r.WithContext(ctx))
 	})
 	for _, path := range []string{
-		"/api/v1/staff/cases", "/api/v1/orders/", "/api/v1/checkout", "/api/v1/travellers", "/api/v1/travellers/", "/api/v1/trips", "/api/v1/trips/",
+		"/api/v1/staff/trips", "/api/v1/staff/cases", "/api/v1/orders/", "/api/v1/checkout", "/api/v1/travellers", "/api/v1/travellers/", "/api/v1/trips", "/api/v1/trips/",
 		"/api/v1/accounts", "/api/v1/session", "/api/v1/session/activity", "/api/v1/staff/managers", "/api/v1/staff/managers/",
 	} {
 		root.Handle(path, serve)
