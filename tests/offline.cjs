@@ -21,6 +21,8 @@ async function check(width) {
   let denyTrip = ''
   let brokenCard = false
   let owner = session.accountId
+  const staffBinding = { accountId: 'manager-01', offlineBinding: 'staff-01' }
+  let staff = false
   let expires = Date.now() + 600_000
   const calls = []
   const server = createServer((req, res) => {
@@ -35,6 +37,10 @@ async function check(width) {
       res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': 512, Connection: 'close' })
       return res.end('{"accountId":')
     }
+    if (path === '/api/v1/session' && staff) return send({
+      ...staffBinding, displayName: 'Тестовый сотрудник', role: 'manager', permissions: ['view'],
+      expiresAt: new Date(expires + 10000), idleExpiresAt: new Date(expires),
+    })
     if (path === '/api/v1/session') return send({ ...session, accountId: owner,
       expiresAt: new Date(expires + 10000), idleExpiresAt: new Date(expires) })
     if (path === '/api/v1/trips') return send({ items: [
@@ -68,7 +74,12 @@ async function check(width) {
     context.setDefaultTimeout(12000)
     page = context.pages()[0]
     page.on('pageerror', error => console.error(error.message))
-    await page.goto(base + (offline ? '/?search' : '/?offline'))
+    if (staff) {
+      await page.routeWebSocket('**/api/v1/staff/access-events', socket => {
+        socket.send(JSON.stringify({ type: 'active', ...staffBinding }))
+      })
+    }
+    await page.goto(base + (staff ? '/?staff' : offline ? '/?search' : '/?offline'))
   }
   const button = name => page.getByRole('button', { name, exact: true })
   const enter = async (password, action) => {
@@ -170,8 +181,39 @@ async function check(width) {
     await page.evaluate(() => new BroadcastChannel('tutu:account').postMessage('changed'))
     await page.getByText(/Доступ закрыт/).waitFor()
     assert.equal(await page.locator('summary').count(), 0)
-    expires = Date.now() + 6000
     await button('Проверить связь').click()
+    await button('Сохранить поездку').click()
+    await enter(password, 'Открыть и сохранить')
+    await pdfVisible()
+    assert.ok(await marker())
+    await context.close()
+    staff = true
+    await launch(false)
+    await page.getByText('Тестовый сотрудник · Менеджер').waitFor()
+    await context.setOffline(true)
+    await page.getByRole('link', { name: 'К игре' }).click()
+    await page.getByText(/Для доступа войдите|Нет сети/).waitFor()
+    assert.doesNotMatch(await page.locator('main').innerText(), /Ярославль|Выполнено заданий|Разблокировать/)
+    assert.match(await page.locator('main').innerText(), /support@/)
+    assert.equal(await page.locator('input, iframe, summary').count(), 0)
+    assert.equal(await marker(), null)
+    const records = await page.evaluate(async () => {
+      const db = await new Promise((resolve, reject) => {
+        const request = indexedDB.open('tutu:offline:v1')
+        request.onsuccess = () => resolve(request.result)
+        request.onerror = () => reject(request.error)
+      })
+      const result = db.transaction('offline').objectStore('offline').count()
+      db.close()
+      return new Promise((resolve, reject) => {
+        result.onsuccess = () => resolve(result.result)
+        result.onerror = () => reject(result.error)
+      })
+    })
+    assert.equal(records, 0)
+    staff = false
+    expires = Date.now() + 6000
+    await context.setOffline(false)
     await button('Сохранить поездку').click()
     await enter(password, 'Открыть и сохранить')
     await pdfVisible()
