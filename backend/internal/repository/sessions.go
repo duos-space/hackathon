@@ -78,7 +78,7 @@ func (s Sessions) Change(ctx context.Context, key [32]byte, revision uint64, app
 	if revision == math.MaxUint64 {
 		return model.Session{}, model.ErrInvalidState
 	}
-	next, err := apply(session.State)
+	next, err := apply(session)
 	if err != nil {
 		return model.Session{}, err
 	}

@@ -13,7 +13,7 @@ type Dictionaries struct {
 	Moods          []Choice `json:"moods"`
 }
 
-type DemoSearch struct {
+type Search struct {
 	OriginCityID     string   `json:"originCityId"`
 	DateFrom         string   `json:"dateFrom"`
 	DateTo           string   `json:"dateTo"`
