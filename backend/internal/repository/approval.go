@@ -183,6 +183,11 @@ func (c Checkout) BeforeIssue(ctx context.Context, id string, paid checkout.Appr
 	if err = record(tx, current.Snapshot, check == nil); err != nil {
 		return err
 	}
+	if check == nil {
+		if _, err = tx.ExecContext(ctx, "INSERT INTO boarding_checks(order_id,quote_version) VALUES (?,?)", id, paid.Version); err != nil {
+			return err
+		}
+	}
 	if err = tx.Commit(); err != nil {
 		return err
 	}

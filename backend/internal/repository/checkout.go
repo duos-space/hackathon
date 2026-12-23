@@ -125,6 +125,11 @@ func (p Profile) Order(id string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	return p.orderView(o)
+}
+
+func (p Profile) orderView(o order) (map[string]any, error) {
+	id := o.OrderID
 	rows, err := p.tx.QueryContext(p.ctx, "SELECT quote_version,created_at FROM checkout_versions WHERE order_id=? ORDER BY quote_version", id)
 	if err != nil {
 		return nil, err

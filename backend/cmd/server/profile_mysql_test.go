@@ -237,7 +237,11 @@ func TestMySQLProfile(t *testing.T) {
 	}
 	command(one, "start", 2, 409)
 	exec("UPDATE account_trips SET order_status='complete' WHERE id=?", trip.ID)
-	command(one, "start", 2, 200)
+	command(one, "start", 2, 409)
+	// Независимая проверка восстановления уже начатой поездки.
+	exec(`UPDATE account_trips t JOIN adventures a USING(session_hash)
+      SET t.state=JSON_SET(t.state,'$.stage','travelling'),a.state=JSON_SET(a.state,'$.stage','travelling'),
+      t.revision=3,a.revision=3 WHERE t.id=?`, trip.ID)
 	command(one, "advance", 3, 200)
 	command(one, "restart", 4, 200)
 	read(request(one, "GET", path, "", "", 200), &again)

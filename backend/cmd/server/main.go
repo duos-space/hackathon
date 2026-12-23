@@ -61,7 +61,11 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	h := routesWithLimits(db, routesCatalog, source, limits, supplier)
+	var provider checkout.Supplier
+	if os.Getenv("SUPPLIER_URL") != "" {
+		provider = supplier
+	}
+	h := routesWithLimits(db, routesCatalog, source, limits, provider, time.Now)
 	dist, err := os.OpenRoot("../frontend/dist")
 	if err == nil {
 		defer dist.Close()
@@ -74,6 +78,10 @@ func run() error {
 	if os.Getenv("SUPPLIER_URL") != "" {
 		cleanup := repository.Checkout{Accounts: repository.Accounts{DB: db}, Supplier: supplier}
 		go cleanup.RunCleanup(ctx)
+		watcher := repository.Checkout{Accounts: repository.Accounts{DB: db, Games: repository.Sessions{ValidState: service.Adventure{Catalog: routesCatalog}.ValidState}}, Supplier: supplier}
+		if routesCatalog != nil {
+			go watcher.RunBoarding(ctx)
+		}
 	}
 	listener, err := net.Listen("tcp", ":"+cfg.Port)
 	if err != nil {
@@ -109,10 +117,10 @@ func routes(db *sql.DB, versions *catalog.Catalog) http.Handler {
 }
 
 func routesWithInventory(db *sql.DB, versions *catalog.Catalog, source inventory.Source) http.Handler {
-	return routesWithLimits(db, versions, source, config.DefaultLimits(), nil)
+	return routesWithLimits(db, versions, source, config.DefaultLimits(), nil, time.Now)
 }
 
-func routesWithLimits(db *sql.DB, versions *catalog.Catalog, source inventory.Source, limits config.SessionLimits, supplier checkout.Supplier) http.Handler {
+func routesWithLimits(db *sql.DB, versions *catalog.Catalog, source inventory.Source, limits config.SessionLimits, supplier checkout.Supplier, boardingTime func() time.Time) http.Handler {
 	if versions == nil {
 		versions = &catalog.Catalog{}
 	}
@@ -126,7 +134,7 @@ func routesWithLimits(db *sql.DB, versions *catalog.Catalog, source inventory.So
 	}
 	mux.Handle("GET /health", handler.Health(checkSchema, versions.Ready))
 	game := service.Adventure{Catalog: versions, Inventory: source}
-	sessions := repository.Sessions{DB: db, CatalogVersion: versions.CurrentVersion(), ValidState: game.ValidState}
+	sessions := repository.Sessions{BoardingTime: boardingTime, Supplier: supplier, DB: db, CatalogVersion: versions.CurrentVersion(), ValidState: game.ValidState}
 	accounts := handler.Accounts{Supplier: supplier, Game: game, Store: repository.Accounts{DB: db, Limits: limits, Games: sessions}, Events: &handler.AccessEvents{}}
 	accounts.Register(mux)
 	adventure := handler.Adventure{Store: sessions, Game: game}

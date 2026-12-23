@@ -64,12 +64,8 @@ func (a Accounts) orderCommand(w http.ResponseWriter, r *http.Request) (any, err
 		if !noBody(r) {
 			return nil, model.ErrInvalidInput
 		}
-		err := a.Store.WithProfile(ctx, token, func(p repository.Profile) error {
-			var e error
-			result, e = p.Order(id)
-			return e
-		})
-		return result, err
+		c := repository.Checkout{Accounts: a.Store, Supplier: a.Supplier}
+		return c.CheckedOrder(ctx, token, id, "", 0)
 	}
 	key, err := operationKey(r)
 	if err != nil {
@@ -106,4 +102,37 @@ func (a Accounts) orderCommand(w http.ResponseWriter, r *http.Request) (any, err
 		return nil, model.ErrInvalidInput
 	}
 	return c.Refresh(ctx, token, key, in)
+}
+
+func (a Accounts) document(w http.ResponseWriter, r *http.Request) {
+	v := r.PathValue("version")
+	version, err := strconv.Atoi(v)
+	if !noBody(r) || r.URL.RawQuery != "" || err != nil || version <= 0 || strconv.Itoa(version) != v {
+		accountError(w, model.ErrInvalidInput)
+		return
+	}
+	c := repository.Checkout{Accounts: a.Store, Supplier: a.Supplier}
+	file, err := c.CheckedOrder(r.Context(), accountToken(r), r.PathValue("orderId"), r.PathValue("documentId"), version)
+	if err != nil {
+		accountError(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="document.txt"`)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Write([]byte(file.(string)))
+}
+
+func (a Accounts) boardingCases(w http.ResponseWriter, r *http.Request) {
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil || !noBody(r) || len(q) > 0 && (len(q) != 1 || len(q["cursor"]) != 1 || q.Get("cursor") == "") {
+		accountError(w, model.ErrInvalidInput)
+		return
+	}
+	cases, err := a.Store.BoardingCases(r.Context(), accountToken(r), q.Get("cursor"))
+	if err != nil {
+		accountError(w, err)
+		return
+	}
+	writeJSON(w, 200, cases)
 }

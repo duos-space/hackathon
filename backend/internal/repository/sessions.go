@@ -6,13 +6,17 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"time"
 
+	"github.com/duos-space/hackathon/backend/internal/checkout"
 	"github.com/duos-space/hackathon/backend/internal/model"
 )
 
 const schemaVersion = 1
 
 type Sessions struct {
+	BoardingTime   func() time.Time
+	Supplier       checkout.Supplier
 	DB             *sql.DB
 	CatalogVersion string
 	ValidState     func(string, model.State) bool
@@ -96,6 +100,10 @@ func (s Sessions) scan(row *sql.Row) (model.Session, error) {
 }
 
 func (s Sessions) Change(ctx context.Context, key, token [32]byte, revision uint64, apply model.Command) (model.Session, error) {
+	return s.change(ctx, key, token, revision, apply, nil)
+}
+
+func (s Sessions) change(ctx context.Context, key, token [32]byte, revision uint64, apply model.Command, q *probe) (model.Session, error) {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return model.Session{}, err
@@ -133,6 +141,57 @@ func (s Sessions) Change(ctx context.Context, key, token [32]byte, revision uint
 	if !s.ValidState(session.CatalogVersion, next) {
 		return model.Session{}, model.ErrInvalidState
 	}
+	// В гостевой игре без поставщика и в старых сессиях без расчета
+	// сохраняем контракт игры 0.4.0. Для оформления нужны обе сессии.
+	if session.State.Stage == "revealed" && next.Stage == "travelling" && session.State.Chosen != nil && (tripID != "" || s.Supplier != nil || q != nil) {
+		if tripID == "" {
+			return model.Session{}, model.ErrActionUnavailable
+		}
+		var id, owner string
+		if err = tx.QueryRowContext(ctx, "SELECT COALESCE(order_id,''),account_id FROM account_trips WHERE id=? FOR UPDATE", tripID).Scan(&id, &owner); err != nil {
+			return model.Session{}, err
+		}
+		if !validProfileID(id) {
+			return model.Session{}, model.ErrActionUnavailable
+		}
+		p := Profile{ctx: ctx, tx: tx, owner: owner, games: s}
+		o, err := p.loadOrder(id)
+		if errors.Is(err, model.ErrInvalidState) {
+			return model.Session{}, model.ErrActionUnavailable
+		}
+		if err != nil {
+			return model.Session{}, err
+		}
+		if o.ID != tripID || o.Session.Revision != revision || o.Trip.RouteID != session.State.RouteID || o.Trip.OfferID != session.State.Chosen.Envelopes[0].Trip.OfferID {
+			return model.Session{}, model.ErrActionUnavailable
+		}
+		if q == nil {
+			q, err = p.prepare(o)
+			if err != nil {
+				return model.Session{}, err
+			}
+			if q == nil {
+				return model.Session{}, model.ErrActionUnavailable
+			}
+			// Не удерживаем блокировку игры во время сетевой сверки.
+			tx.Rollback()
+			q.lookup(ctx, s.Supplier)
+			return s.change(ctx, key, token, revision, apply, q)
+		}
+		check, err := p.inspect(o, q)
+		if errors.Is(err, model.ErrRevisionConflict) {
+			return model.Session{}, model.ErrActionUnavailable
+		}
+		if err != nil {
+			return model.Session{}, err
+		}
+		if !check.Readiness.CanStart {
+			if err = tx.Commit(); err != nil {
+				return model.Session{}, err
+			}
+			return model.Session{}, model.ErrActionUnavailable
+		}
+	}
 	data, err := json.Marshal(next)
 	if err != nil {
 		return model.Session{}, err
@@ -150,15 +209,6 @@ func (s Sessions) Change(ctx context.Context, key, token [32]byte, revision uint
 		return model.Session{}, model.ErrRevisionConflict
 	}
 	if tripID != "" {
-		if session.State.Stage == "revealed" && next.Stage == "travelling" {
-			var blocked bool
-			if err = tx.QueryRowContext(ctx, "SELECT order_id IS NOT NULL AND order_status NOT IN ('complete','partial') FROM account_trips WHERE id=? FOR UPDATE", tripID).Scan(&blocked); err != nil {
-				return model.Session{}, err
-			}
-			if blocked {
-				return model.Session{}, model.ErrActionUnavailable
-			}
-		}
 		if next.Stage == "form" {
 			// Не освобождаем pending до завершения POST. При потере процесса
 			// сверка обработает его после истечения срока операции.
