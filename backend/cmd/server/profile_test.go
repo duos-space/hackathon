@@ -33,13 +33,19 @@ func TestProfileProjection(t *testing.T) {
 			}
 			trip := model.SavedTrip{ID: "trip", Session: model.Session{CatalogVersion: s.CatalogVersion, State: state}}
 			view, err := a.TripSnapshot(trip)
-			if err != nil || view.Itinerary.Total != e.Trip.Quote.TotalKopecks || view.Itinerary.Adults != query.Adults || view.Itinerary.Children != query.Children || view.Itinerary.CheckOut == "" || len(view.Map.Points) != 5 || len(view.Map.Line) != 6 {
+			if err != nil || view.Itinerary == nil || view.Itinerary.Total != e.Trip.Quote.TotalKopecks || view.Itinerary.Adults != query.Adults || view.Itinerary.Children != query.Children || view.Itinerary.CheckOut == "" || len(view.Map.Points) != 5 || len(view.Map.Line) != 6 {
 				t.Fatalf("потеряны условия %v", err)
 			}
 			for i, p := range view.Adventure.Route.Points {
 				if p.PointID != view.Map.Points[i].ID || p.Story != "" || p.Task != nil {
 					t.Fatal("точки перепутаны или раскрыты раньше времени")
 				}
+			}
+			invalid := trip
+			invalid.Session.State.Chosen = nil
+			invalid.OrderID = "order"
+			if _, err := a.TripSnapshot(invalid); err != model.ErrInvalidState {
+				t.Fatalf("заказ без расчета: %v", err)
 			}
 			first := view.Map.Points[0].ID
 			state.Stage = "travelling"

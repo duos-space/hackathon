@@ -118,7 +118,9 @@ func (a Adventure) TripSnapshot(t model.SavedTrip) (TripView, error) {
 		route.Points = append(route.Points, MapPoint{p.PointID, coord})
 		route.Line = append(route.Line, coord)
 	}
-	view := TripView{ID: t.ID, Version: s.CatalogVersion, Adventure: v, OrderID: t.OrderID, Map: route, Sequence: v.Position, UpdatedAt: t.UpdatedAt}
+	view := TripView{ID: t.ID, Version: s.CatalogVersion, Adventure: v, OrderID: t.OrderID,
+		Map: route, Sequence: v.Position, UpdatedAt: t.UpdatedAt}
+	// Старые игры сохраняли маршрут без расчета. Повторный подбор изменил бы условия.
 	c := s.State.Chosen
 	if c == nil {
 		if t.OrderID != "" {
