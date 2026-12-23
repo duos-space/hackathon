@@ -73,6 +73,9 @@ func (s Sessions) Change(ctx context.Context, key, token [32]byte, revision uint
 	}
 	defer tx.Rollback()
 
+	if err := lockSessionToken(ctx, tx, token); err != nil {
+		return model.Session{}, err
+	}
 	session, err := s.scan(tx.QueryRowContext(ctx, selectSession+" FOR UPDATE", key[:]))
 	if err != nil {
 		return model.Session{}, err
