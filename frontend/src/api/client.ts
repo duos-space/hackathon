@@ -52,7 +52,14 @@ function confirmsTripChange(before: Adventure, after: Adventure, change: 'advanc
 function confirms(command: Command, before: Adventure, after: Adventure) {
   const { action } = command
   if (after.stage !== resultStage[action] || after.revision !== before.revision + 1) return false
-  if (action === 'start') return after.position === 0
+  if (action === 'start') {
+    return before.stage === 'revealed' && after.stage === 'travelling' && after.position === 0 &&
+      before.route.destination === after.route.destination &&
+      before.route.points.every((point, i) => {
+        const stop = after.route.points[i]
+        return stop?.pointId === point.pointId && stop.name === point.name && stop.x === point.x && stop.y === point.y
+      })
+  }
   if (action === 'advance' || action === 'finish') return confirmsTripChange(before, after, action)
   if (action === 'answer') return confirmsTripChange(before, after, command.data)
   return true
@@ -193,6 +200,10 @@ export function createAdventureClient() {
       }
       if (response.status === 503) {
         publish({ warning: 'Сервис временно недоступен. Повторите загрузку позже.' })
+        return
+      }
+      if (response.status === 422 && action === 'start') {
+        publish({ warning: 'Не удалось начать поездку. Обновите данные маршрута.' })
         return
       }
       if (response.status === 422 && command) {

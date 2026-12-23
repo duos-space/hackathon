@@ -6,9 +6,11 @@ import { RestartDialog } from '@/components/RestartDialog'
 import type { Errors, Search } from '@/api/search'
 import { Button } from '@/components/ui/button'
 import { Envelopes, type EnvelopeSelection } from '@/features/envelopes/Envelopes'
+import { RoutePreview } from '@/features/envelopes/RoutePreview'
 import { CheckoutScreen } from '@/features/checkout/CheckoutScreen'
 import { FinishedScreen } from '@/features/trip/FinishedScreen'
 import { TripScreen } from '@/features/trip/TripScreen'
+import { DemoRoute } from './DemoRoute'
 import { SearchForm } from './SearchForm'
 import './search.css'
 
@@ -101,6 +103,12 @@ export function SearchScreen({ aboutOpen = false, onSearchActive }: SearchScreen
         ) : page.stage === 'finished' ? (
           <FinishedScreen page={page} blocked={blocked} restarting={pending === 'restart'}
             onRestart={() => client.send(page, { action: 'restart' })} />
+        ) : import.meta.env.MODE === 'game-demo' ? (
+          <DemoRoute key={[sessionVersion, page.revision].join(':')}
+            blocked={!!pending || !!warning} starting={pending === 'start'}
+            onStart={() => void client.send(page, { action: 'start' })}>
+            <RoutePreview route={page.route} envelopeNumber={envelopeNumber} demo />
+          </DemoRoute>
         ) : (
           generation && <CheckoutScreen key={[sessionVersion, readVersion, page.revision].join(':')}
             page={page} generation={generation} envelopeNumber={envelopeNumber}
