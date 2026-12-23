@@ -89,6 +89,5 @@ export async function readSession(path = '/session', options?: RequestInit) {
   if (![data.accountId, data.displayName, data.offlineBinding].every(isText) ||
       !['user', 'manager', 'supervisor'].includes(data.role) ||
       !Number.isFinite(deadline(data))) throw new AccountError(0)
-  if (deadline(data) <= Date.now()) throw new AccountError(401)
   return data
 }

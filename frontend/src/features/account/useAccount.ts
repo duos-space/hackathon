@@ -34,6 +34,8 @@ export function useAccount(game: Game, search: boolean) {
         Date.parse(current.idleExpiresAt) > Date.parse(next.idleExpiresAt)) {
       next = { ...next, idleExpiresAt: current.idleExpiresAt }
     }
+    // Проверяем оба срока только после учета уже подтвержденной активности.
+    if (deadline(next) <= Date.now()) throw new AccountError(401)
     owner.current = next
     setSession(next)
   }, [])

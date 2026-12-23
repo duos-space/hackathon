@@ -249,7 +249,7 @@ it.each([
     expect(requests.mock.calls.filter(([url]) => url.endsWith('/resume'))).toHaveLength(1)
   })
 
-it.each([false, true])('сохраняет продление при продолжении поездки, параллельное чтение сессии %s', async checking => {
+it.each([null, 0, 999, 1000, 1100])('сохраняет продление при продолжении поездки, задержка GET в мс %s', async delay => {
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
   const session = owner()
   const resume = Promise.withResolvers<Response>()
@@ -266,21 +266,45 @@ it.each([false, true])('сохраняет продление при продо�
   const submit = screen.getByRole('button', { name: 'Продолжить поездку' })
   fireEvent.click(submit)
   const command = requests.mock.calls.find(([url]) => url.endsWith('/resume'))![1]
-  if (checking) act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+  if (delay !== null) act(() => { document.dispatchEvent(new Event('visibilitychange')) })
   await act(async () => {
     activity.resolve(Response.json({ ...session, idleExpiresAt: new Date(Date.now() + 30000).toISOString() }))
   })
-  await act(async () => {
-    if (checking) check.resolve(Response.json(session))
-    await vi.advanceTimersByTimeAsync(1000)
-  })
+  if (delay !== null) {
+    await act(async () => { await vi.advanceTimersByTimeAsync(delay) })
+    await act(async () => { check.resolve(Response.json(session)) })
+  }
+  const elapsed = Math.max(1000, delay ?? 0)
+  await act(async () => { await vi.advanceTimersByTimeAsync(elapsed - (delay ?? 0)) })
   expect(command.signal?.aborted).toBe(false)
   expect(submit).toBeDisabled()
   expect(screen.queryByLabelText('Логин')).toBeNull()
   await act(async () => { resume.resolve(Response.json(trip)) })
   expect(screen.queryByRole('dialog')).toBeNull()
-  await act(async () => { await vi.advanceTimersByTimeAsync(29000) })
+  await act(async () => { await vi.advanceTimersByTimeAsync(30000 - elapsed) })
   expect(screen.getByText(/Срок входа истек/)).toBeVisible()
+})
+
+it.each(['401', 'другая привязка', 'абсолютный срок'])('закрывает доступ после продления, причина - %s', async reason => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+  const session = owner()
+  const check = Promise.withResolvers<Response>()
+  const activity = Promise.withResolvers<Response>()
+  let reads = 0
+  start('/#/profile', () => ++reads === 1 ? Response.json(session) : check.promise, () => activity.promise)
+  await act(async () => { await vi.advanceTimersByTimeAsync(29000) })
+  fireEvent.click(screen.getByRole('button', { name: 'Профиль' }))
+  act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+  await act(async () => { activity.resolve(Response.json({ ...session, idleExpiresAt: session.expiresAt })) })
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
+  expect(screen.getByText('Владелец')).toBeVisible()
+  await act(async () => {
+    if (reason === '401') check.resolve(denied())
+    else if (reason === 'другая привязка') check.resolve(Response.json({ ...session, offlineBinding: 'other' }))
+    else check.resolve(Response.json({ ...session, expiresAt: session.idleExpiresAt }))
+  })
+  expect(screen.queryByText('Владелец')).toBeNull()
+  expect(screen.getByLabelText('Логин')).toBeVisible()
 })
 
 it('после 401 и 503 дает перечитать игру в диалоге без автоматической команды продолжения', async () => {
