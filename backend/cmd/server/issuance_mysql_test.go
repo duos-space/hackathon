@@ -29,6 +29,9 @@ func (h *testHolds) IssueService(ctx context.Context, trip model.Trip, booking, 
 	if until, ok := ctx.Deadline(); !ok || time.Until(until) > 5*time.Second || booking != h.ID || trip.RouteID != h.RouteID || key == "" || reminder == "" {
 		return "", model.ErrInvalidState
 	}
+	if h.scenario == "changed-at-issue" {
+		return "", model.ErrQuoteChanged
+	}
 	if h.issued == nil {
 		h.issued = map[string]string{}
 	}
@@ -91,8 +94,10 @@ func checkIssuance(t *testing.T, db *sql.DB, h *testHolds, id, actor string, req
 			t.Fatal(err)
 		}
 	}
-	// Отправление демокаталога фиксировано. Для проверки очереди задаем время относительно запуска теста.
-	exec("UPDATE issuance_jobs SET deadline=UTC_TIMESTAMP(6)+INTERVAL 5 MINUTE WHERE order_id=?", id)
+	var active int
+	if err := db.QueryRow("SELECT COUNT(*) FROM issuance_jobs WHERE order_id=? AND deadline>UTC_TIMESTAMP(6)+INTERVAL 56 SECOND", id).Scan(&active); err != nil || active != 4 {
+		t.Fatal("недостаточно времени на выписку", active, err)
+	}
 	// Поставщик успел записать билет, процесс оборвался до записи результата.
 	exec("UPDATE issuance_jobs SET run_at=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND WHERE order_id=? AND service_id=(SELECT MIN(service_id) FROM tickets WHERE order_id=?)", id, id)
 	step, cancel := context.WithCancel(ctx)

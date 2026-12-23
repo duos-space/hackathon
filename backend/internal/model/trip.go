@@ -40,6 +40,17 @@ type Night struct {
 	RateKopecks int64
 }
 
+// IssueDeadline ограничивает оплату и выписку первым отправлением или окончанием брони.
+func (t Trip) IssueDeadline() time.Time {
+	deadline := t.ExpiresAt
+	for _, leg := range t.Segments {
+		if leg.Departure.Before(deadline) {
+			deadline = leg.Departure
+		}
+	}
+	return deadline
+}
+
 // CalculateQuote учитывает билет один раз, а номер по числу занятых ночей.
 func (t Trip) CalculateQuote(version uint64, bases map[string]int64, charges []pricing.Adjustment) (pricing.Quote, error) {
 	if len(bases) != len(t.Slots) || len(t.Slots) == 0 || len(t.Nights) == 0 {

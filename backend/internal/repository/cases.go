@@ -229,6 +229,7 @@ func (q Issuance) HandleCase(ctx context.Context, token [32]byte, key, id, actio
 	if !time.Now().Before(j.deadline) {
 		mode = "check"
 	}
+	var refund operation
 	number, result := q.contact(ctx, *j, mode, fmt.Sprintf("staff-%s-%x", j.id, c.hash[:10]))
 	// Отзыв прав и удаление сотрудника во время сверки вступают в силу
 	// до записи. Следующий сотрудник сверит тот же ключ у поставщика.
@@ -243,6 +244,16 @@ func (q Issuance) HandleCase(ctx context.Context, token [32]byte, key, id, actio
 		if !ok {
 			return model.ErrActionUnavailable
 		}
+		if result == "changed" {
+			refund, err = j.cancelBeforeFirstIssue(ctx, tx)
+			if err != nil {
+				return err
+			}
+			if refund.payment != "" {
+				return c.save(ctx, tx, user.AccountID, "failed")
+			}
+			result = "unknown"
+		}
 		if result == "confirmed" {
 			err = j.confirm(ctx, tx, number)
 		} else {
@@ -253,6 +264,9 @@ func (q Issuance) HandleCase(ctx context.Context, token [32]byte, key, id, actio
 		}
 		return c.save(ctx, tx, user.AccountID, result)
 	})
+	if err == nil && refund.payment != "" {
+		err = q.releaseCancelled(ctx, refund)
+	}
 	return c.outcome(err)
 }
 

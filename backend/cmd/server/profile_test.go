@@ -20,7 +20,7 @@ func TestProfileProjection(t *testing.T) {
 	if err := json.Unmarshal(raw, &query); err != nil {
 		t.Fatal(err)
 	}
-	s := model.Session{CatalogVersion: "demo-v1", State: model.InitialState()}
+	s := model.Session{CatalogVersion: a.Catalog.CurrentVersion(), State: model.InitialState()}
 	s.State, err = a.Search(t.Context(), s, query)
 	if err != nil || len(s.State.Selection.Envelopes) != 3 {
 		t.Fatalf("подбор: %v", err)

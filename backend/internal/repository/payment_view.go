@@ -100,6 +100,11 @@ func (p Profile) paymentView(o order, history []checkout.Event) (any, error) {
 		return nil, err
 	}
 	for _, note := range notes {
+		// В автономной репетиции посадку открывает сохраненное событие.
+		if note.Kind == "boarding" && o.Session.State.Stage == "revealed" && o.OrderStatus == "complete" &&
+			payment.Status == "confirmed" && payment.Version == o.Trip.Quote.Version && payment.Amount == o.Trip.Quote.TotalKopecks && view["gameSegmentId"] != "" {
+			view["readiness"] = map[string]any{"canStart": true, "boarding": "event", "reasons": []string{}}
+		}
 		// Уведомления выписки не заменяют последнюю запись статуса заказа.
 		if strings.HasPrefix(note.EventID, o.OrderID+"-") {
 			continue

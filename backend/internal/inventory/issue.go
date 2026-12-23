@@ -54,7 +54,7 @@ func (c *Reservations) IssueService(ctx context.Context, t model.Trip, bookingID
 	send := func(key, action string) (Booking, error) {
 		b, err := c.operation(ctx, t.RouteID, key, &bookingCommand{Action: action, BookingID: bookingID, ServiceID: ref.remote})
 		if errors.Is(err, model.ErrQuoteChanged) || errors.Is(err, ErrNotIssued) {
-			return Booking{}, ErrNotIssued
+			return Booking{}, err
 		}
 		if err != nil {
 			return Booking{}, ErrUnavailable
@@ -74,7 +74,7 @@ func (c *Reservations) IssueService(ctx context.Context, t model.Trip, bookingID
 			return "", ErrUnavailable
 		}
 		number, err := ref.inspect(b)
-		if mode == "check" || !errors.Is(err, ErrNotIssued) || !time.Now().Before(t.ExpiresAt) {
+		if mode == "check" || !errors.Is(err, ErrNotIssued) || !time.Now().Before(t.IssueDeadline()) {
 			return number, err
 		}
 		b, err = send(reminderKey, "remind")
@@ -86,7 +86,7 @@ func (c *Reservations) IssueService(ctx context.Context, t model.Trip, bookingID
 			return number, err
 		}
 	}
-	if !time.Now().Before(t.ExpiresAt) {
+	if !time.Now().Before(t.IssueDeadline()) {
 		return "", ErrNotIssued
 	}
 	b, err := send(operationKey, "issue")

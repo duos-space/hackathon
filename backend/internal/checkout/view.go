@@ -28,8 +28,8 @@ func (s Snapshot) View(tripID, status string, history []Event) map[string]any {
 	quote := Quote{Quote: t.Quote, Changes: s.Changes}
 	reservation := object{"status": "pending"}
 	if status == "reserved" || status == "paying" || status == "issuing" {
-		if time.Now().Before(t.ExpiresAt) {
-			quote.ValidUntil = &t.ExpiresAt
+		if deadline := t.IssueDeadline(); time.Now().Before(deadline) {
+			quote.ValidUntil = &deadline
 			reservation = object{"status": "held", "expiresAt": t.ExpiresAt}
 		} else {
 			reservation = object{"status": "expired"}

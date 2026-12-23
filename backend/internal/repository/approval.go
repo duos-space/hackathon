@@ -66,7 +66,7 @@ func (c Checkout) Approve(ctx context.Context, token [32]byte, key, id string, a
 				return check
 			}
 		}
-		if !time.Now().Before(current.Trip.ExpiresAt) {
+		if !time.Now().Before(current.Trip.IssueDeadline()) {
 			check = model.ErrQuoteChanged
 		}
 		if check != nil {
@@ -161,23 +161,13 @@ func (c Checkout) BeforeIssue(ctx context.Context, id string, paid checkout.Appr
 		}
 		check = err
 	}
-	if !time.Now().Before(current.Trip.ExpiresAt) {
+	if !time.Now().Before(current.Trip.IssueDeadline()) {
 		check = model.ErrQuoteChanged
 	}
 	if check != nil && !errors.Is(check, model.ErrQuoteChanged) {
 		return check
 	}
-	status := "issuing"
-	if check != nil {
-		status = "cancelled"
-		if _, err = tx.ExecContext(ctx, "UPDATE checkout_holds SET state='releasing' WHERE order_id=? AND state='held'", id); err != nil {
-			return err
-		}
-	}
-	if _, err = tx.ExecContext(ctx, "UPDATE services SET status=? WHERE order_id=?", status, id); err != nil {
-		return err
-	}
-	if _, err = tx.ExecContext(ctx, "UPDATE account_trips SET order_status=? WHERE order_id=?", status, id); err != nil {
+	if err = setIssueDecision(ctx, tx, id, check == nil); err != nil {
 		return err
 	}
 	if err = record(tx, current.Snapshot, check == nil); err != nil {
@@ -195,4 +185,21 @@ func (c Checkout) BeforeIssue(ctx context.Context, id string, paid checkout.Appr
 		_ = c.release(ctx, id)
 	}
 	return check
+}
+
+func setIssueDecision(ctx context.Context, tx *sql.Tx, id string, issue bool) error {
+	status := "issuing"
+	if !issue {
+		status = "cancelled"
+		if _, err := tx.ExecContext(ctx, "UPDATE checkout_holds SET state='releasing' WHERE order_id=? AND state='held'", id); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE services SET status=? WHERE order_id=?", status, id); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE account_trips SET order_status=? WHERE order_id=?", status, id); err != nil {
+		return err
+	}
+	return nil
 }

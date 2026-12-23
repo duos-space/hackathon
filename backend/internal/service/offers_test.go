@@ -40,7 +40,7 @@ func TestSearch(t *testing.T) {
 			s.VisitedCityIDs = []string{"vladimir"}
 		}, []int{6000}},
 		{"no offers", func(s *model.Search) { s.BudgetRub = 1 }, nil},
-		{"overlap", func(s *model.Search) { s.DateFrom = "2026-12-25"; s.DateTo = "2026-12-29" }, nil},
+		{"overlap", func(s *model.Search) { s.DateFrom = "2026-12-27"; s.DateTo = "2026-12-29" }, nil},
 		{"duration", func(s *model.Search) { s.DurationDays = 2 }, nil},
 		{"origin", func(s *model.Search) { s.OriginCityID = "tula" }, nil},
 		{"transport", func(s *model.Search) { s.Transport = "bus" }, nil},

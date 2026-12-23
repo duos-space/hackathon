@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/duos-space/hackathon/backend/internal/model"
 )
 
 func issueReply(b Booking, index int) {
@@ -46,6 +48,7 @@ func TestIssueService(t *testing.T) {
 		{"cancelled", "retry", "cancelled", []string{"issue", "hold-1"}, ErrUnavailable},
 		{"different passenger", "retry", "passenger", []string{"issue", "hold-1"}, ErrUnavailable},
 		{"refused reminder", "retry", "refuse", []string{"issue", "hold-1", "remind"}, ErrNotIssued},
+		{"changed before issue", "first", "changed", []string{"issue"}, model.ErrQuoteChanged},
 		{"first refused", "first", "refuse", []string{"issue"}, ErrNotIssued},
 		{"first", "first", "", []string{"issue"}, nil},
 		{"unknown mode", "other", "", nil, ErrUnavailable},
@@ -96,6 +99,11 @@ func TestIssueService(t *testing.T) {
 					if json.NewDecoder(r.Body).Decode(&cmd) != nil || cmd.Action != k || cmd.BookingID != b.ID || cmd.ServiceID != "ticket-a3" {
 						t.Error("команда поставщику")
 					}
+					if tc.scenario == "changed" {
+						w.WriteHeader(http.StatusConflict)
+						w.Write([]byte(`{"code":"quote_changed"}`))
+						return
+					}
 					if tc.scenario == "refuse" {
 						w.WriteHeader(503)
 						w.Write([]byte(`{"code":"refused"}`))
@@ -135,5 +143,30 @@ func TestIssueHotel(t *testing.T) {
 	b.Services[2].Nights[0].Room = "102"
 	if _, err := ref.inspect(b); err != ErrUnavailable {
 		t.Fatal("номер отеля изменился")
+	}
+}
+
+func TestUnissuedRequiresCompleteBooking(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*Booking)
+		want   bool
+	}{
+		{"reserved", func(*Booking) {}, true},
+		{"lost reply", func(b *Booking) { issueReply(*b, 1) }, false},
+		{"missing service", func(b *Booking) { b.Services = b.Services[:2] }, false},
+		{"missing segment", func(b *Booking) { b.Services[0].Segments = nil }, false},
+		{"issued segment", func(b *Booking) { b.Services[0].Segments[0].Status = "issued" }, false},
+		{"number", func(b *Booking) { b.Services[2].Number = "issued" }, false},
+		{"another version", func(b *Booking) { b.Version++ }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			trip, b := demoReservation(t, "rail-south")
+			trip.ExpiresAt = b.ExpiresAt
+			tc.change(&b)
+			if b.Unissued(trip) != tc.want {
+				t.Fatal("ошибка сверки перед возвратом")
+			}
+		})
 	}
 }

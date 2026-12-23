@@ -21,3 +21,21 @@ func TestRetryDeadline(t *testing.T) {
 		}
 	}
 }
+
+func TestRecoverFirstAttempt(t *testing.T) {
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		phase   string
+		seconds int
+		want    string
+	}{
+		{"ready", 0, "check"}, {"ready", 30, "first"},
+		// Прерванная попытка и пять повторов занимают 6*5 + 31 секунду.
+		{"running", 30, "check"}, {"running", 61, "check"}, {"running", 62, "retry"},
+	} {
+		j := issueJob{phase: tc.phase, deadline: now.Add(time.Duration(tc.seconds) * time.Second)}
+		if got := j.mode(now); got != tc.want {
+			t.Errorf("%+v: %s", tc, got)
+		}
+	}
+}

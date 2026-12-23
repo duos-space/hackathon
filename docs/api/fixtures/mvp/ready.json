@@ -82,8 +82,8 @@
             "transport": "train",
             "from": "Москва",
             "to": "Ярославль",
-            "departure": "2026-12-24T08:00:00+03:00",
-            "arrival": "2026-12-24T10:35:00+03:00",
+            "departure": "2026-12-26T08:00:00+03:00",
+            "arrival": "2026-12-26T10:35:00+03:00",
             "number": "Демо-1",
             "fromZone": "Europe/Moscow",
             "toZone": "Europe/Moscow",
@@ -95,8 +95,8 @@
             "transport": "train",
             "from": "Ярославль",
             "to": "Москва",
-            "departure": "2026-12-26T12:00:00+03:00",
-            "arrival": "2026-12-26T14:35:00+03:00",
+            "departure": "2026-12-28T12:00:00+03:00",
+            "arrival": "2026-12-28T14:35:00+03:00",
             "number": "Демо-2",
             "fromZone": "Europe/Moscow",
             "toZone": "Europe/Moscow",
@@ -110,10 +110,10 @@
       "status": "issued",
       "reservation": {"status":"consumed"},
       "verification": "valid",
-      "checkedAt": "2026-12-24T07:40:00+03:00",
+      "checkedAt": "2026-12-26T07:40:00+03:00",
       "retries": 0,
       "access": "early",
-      "requiredAt": "2026-12-24T07:30:00+03:00"
+      "requiredAt": "2026-12-26T07:30:00+03:00"
     },
     {
       "serviceId": "s2",
@@ -127,8 +127,8 @@
             "transport": "train",
             "from": "Москва",
             "to": "Ярославль",
-            "departure": "2026-12-24T08:00:00+03:00",
-            "arrival": "2026-12-24T10:35:00+03:00",
+            "departure": "2026-12-26T08:00:00+03:00",
+            "arrival": "2026-12-26T10:35:00+03:00",
             "number": "Демо-1",
             "fromZone": "Europe/Moscow",
             "toZone": "Europe/Moscow",
@@ -140,8 +140,8 @@
             "transport": "train",
             "from": "Ярославль",
             "to": "Москва",
-            "departure": "2026-12-26T12:00:00+03:00",
-            "arrival": "2026-12-26T14:35:00+03:00",
+            "departure": "2026-12-28T12:00:00+03:00",
+            "arrival": "2026-12-28T14:35:00+03:00",
             "number": "Демо-2",
             "fromZone": "Europe/Moscow",
             "toZone": "Europe/Moscow",
@@ -155,10 +155,10 @@
       "status": "issued",
       "reservation": {"status":"consumed"},
       "verification": "valid",
-      "checkedAt": "2026-12-24T07:40:00+03:00",
+      "checkedAt": "2026-12-26T07:40:00+03:00",
       "retries": 0,
       "access": "early",
-      "requiredAt": "2026-12-24T07:30:00+03:00"
+      "requiredAt": "2026-12-26T07:30:00+03:00"
     },
     {
       "serviceId": "s3",
@@ -172,8 +172,8 @@
             "transport": "train",
             "from": "Москва",
             "to": "Ярославль",
-            "departure": "2026-12-24T08:00:00+03:00",
-            "arrival": "2026-12-24T10:35:00+03:00",
+            "departure": "2026-12-26T08:00:00+03:00",
+            "arrival": "2026-12-26T10:35:00+03:00",
             "number": "Демо-1",
             "fromZone": "Europe/Moscow",
             "toZone": "Europe/Moscow",
@@ -185,8 +185,8 @@
             "transport": "train",
             "from": "Ярославль",
             "to": "Москва",
-            "departure": "2026-12-26T12:00:00+03:00",
-            "arrival": "2026-12-26T14:35:00+03:00",
+            "departure": "2026-12-28T12:00:00+03:00",
+            "arrival": "2026-12-28T14:35:00+03:00",
             "number": "Демо-2",
             "fromZone": "Europe/Moscow",
             "toZone": "Europe/Moscow",
@@ -200,17 +200,17 @@
       "status": "issued",
       "reservation": {"status":"consumed"},
       "verification": "valid",
-      "checkedAt": "2026-12-24T07:40:00+03:00",
+      "checkedAt": "2026-12-26T07:40:00+03:00",
       "retries": 0,
       "access": "early",
-      "requiredAt": "2026-12-24T07:30:00+03:00"
+      "requiredAt": "2026-12-26T07:30:00+03:00"
     },
     {
       "serviceId": "s4",
       "details": {
         "property": "Демо-отель",
         "guestIds": ["a1","a2","a3"],
-        "nights": [{"room":"101","date":"2026-12-24","rateKopecks":149500},{"room":"101","date":"2026-12-25","rateKopecks":149500}],
+        "nights": [{"room":"101","date":"2026-12-26","rateKopecks":149500},{"room":"101","date":"2026-12-27","rateKopecks":149500}],
         "bookingNumber": "DEMO-4"
       },
       "cancellationTerms": "Без штрафа до использования",
@@ -218,7 +218,7 @@
       "status": "booked",
       "reservation": {"status":"consumed"},
       "verification": "valid",
-      "checkedAt": "2026-12-24T07:40:00+03:00",
+      "checkedAt": "2026-12-26T07:40:00+03:00",
       "retries": 0,
       "access": "voucher"
     }
@@ -226,10 +226,10 @@
   "gameServiceId": "s1",
   "gameSegmentId": "leg-1",
   "documents": [
-    {"documentId":"d1","serviceId":"s1","passengerId":"a1","version":1,"kind":"receipt","checkedAt":"2026-12-24T07:40:00+03:00"},
-    {"documentId":"d2","serviceId":"s2","passengerId":"a2","version":1,"kind":"receipt","checkedAt":"2026-12-24T07:40:00+03:00"},
-    {"documentId":"d3","serviceId":"s3","passengerId":"a3","version":1,"kind":"receipt","checkedAt":"2026-12-24T07:40:00+03:00"},
-    {"documentId":"d4","serviceId":"s4","passengerId":"a1","version":1,"kind":"voucher","checkedAt":"2026-12-24T07:40:00+03:00"}
+    {"documentId":"d1","serviceId":"s1","passengerId":"a1","version":1,"kind":"receipt","checkedAt":"2026-12-26T07:40:00+03:00"},
+    {"documentId":"d2","serviceId":"s2","passengerId":"a2","version":1,"kind":"receipt","checkedAt":"2026-12-26T07:40:00+03:00"},
+    {"documentId":"d3","serviceId":"s3","passengerId":"a3","version":1,"kind":"receipt","checkedAt":"2026-12-26T07:40:00+03:00"},
+    {"documentId":"d4","serviceId":"s4","passengerId":"a1","version":1,"kind":"voucher","checkedAt":"2026-12-26T07:40:00+03:00"}
   ],
   "payment": {"paymentId":"payment-01","quoteVersion":2,"amountKopecks":900000,"currency":"RUB","status":"confirmed"},
   "refunds": [],
@@ -272,7 +272,7 @@
     },
     {
       "eventId": "event-2",
-      "occurredAt": "2026-12-24T07:40:00+03:00",
+      "occurredAt": "2026-12-26T07:40:00+03:00",
       "kind": "boarding",
       "status": "Посадка открыта",
       "action": "Открыть билет",

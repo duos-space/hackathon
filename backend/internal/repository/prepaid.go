@@ -25,7 +25,7 @@ func (p Profile) prepaid(t model.SavedTrip) (any, error) {
  AND t.state->>'$.chosen.search.originCityId'=? AND t.state->>'$.chosen.search.transport'=?
  AND t.state->>'$.chosen.search.dateFrom'=? AND t.state->>'$.chosen.search.dateTo'=?
  AND t.state->>'$.chosen.search.adults'=? AND t.state->>'$.chosen.search.children'=?
- AND t.order_status IN ('issuing','partial','complete')
+ AND t.order_status='complete'
  AND p.status='confirmed' AND p.provider_id<>'' AND p.verified_at IS NOT NULL
  AND p.amount_kopecks=q.total_kopecks AND q.total_kopecks>0 AND q.currency='RUB'
  AND NOT EXISTS (SELECT 1 FROM quotes newer WHERE newer.order_id=q.order_id AND newer.quote_version>q.quote_version)

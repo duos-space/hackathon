@@ -57,6 +57,37 @@ func reservationStatus(status string) error {
 	}
 }
 
+// Unissued подтверждает отсутствие выписки по всему исходному комплекту.
+// Просроченные резервы допустимы, неполный или противоречивый ответ - нет.
+func (b Booking) Unissued(t model.Trip) bool {
+	ids, err := supplierPassengers(t.Slots)
+	if err != nil || !b.Demo || b.RouteID != t.RouteID || b.Version != t.SupplierVersion ||
+		!b.ExpiresAt.Truncate(time.Microsecond).Equal(t.ExpiresAt.Truncate(time.Microsecond)) {
+		return false
+	}
+	expected := map[string]bool{"hotel": true}
+	for _, id := range ids {
+		expected["ticket-"+id] = true
+	}
+	if _, complete := b.pendingRelease(expected); !complete {
+		return false
+	}
+	for _, s := range b.Services {
+		if s.Number != "" || len(s.Documents) > 0 {
+			return false
+		}
+		if s.ID != "hotel" && len(s.Segments) != len(t.Segments) {
+			return false
+		}
+		for _, leg := range s.Segments {
+			if leg.Status != s.Status {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // Validate сверяет снимок с версией заказа до оплаты или первой выписки.
 // Актуальность условий маршрута проверяется отдельно по инвентарю #53.
 func (b Booking) Validate(t model.Trip, now time.Time) error {

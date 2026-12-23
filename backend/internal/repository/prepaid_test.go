@@ -6,6 +6,9 @@ import (
 	"errors"
 	"os"
 	"testing"
+	"time"
+
+	"github.com/duos-space/hackathon/backend/internal/notification"
 
 	"github.com/duos-space/hackathon/backend/internal/catalog"
 	"github.com/duos-space/hackathon/backend/internal/checkout"
@@ -15,7 +18,7 @@ import (
 	"github.com/go-sql-driver/mysql"
 )
 
-func prepaidDemo(t *testing.T) (Profile, []model.SavedTrip) {
+func prepaidDemo(t *testing.T) (Profile, []model.SavedTrip, service.Adventure) {
 	t.Helper()
 	cfg, err := config.Load()
 	if err != nil {
@@ -58,7 +61,7 @@ func prepaidDemo(t *testing.T) (Profile, []model.SavedTrip) {
 		}
 		trips = append(trips, model.SavedTrip{Session: model.Session{CatalogVersion: s.CatalogVersion, State: state}})
 	}
-	return Profile{ctx: t.Context(), tx: tx, games: Sessions{ValidState: game.ValidState}}, trips
+	return Profile{ctx: t.Context(), tx: tx, games: Sessions{ValidState: game.ValidState}}, trips, game
 }
 
 // Проверка стенда перед показом. Читает заказы одного владельца без записи и без сети провайдера.
@@ -70,7 +73,7 @@ func TestPreparedOrders(t *testing.T) {
 	if !validProfileID(owner) {
 		t.Fatal("неверный PREPAID_OWNER_ID")
 	}
-	p, trips := prepaidDemo(t)
+	p, trips, _ := prepaidDemo(t)
 	p.owner = owner
 	for _, trip := range trips {
 		if _, err := p.prepaid(trip); err != nil {
@@ -84,7 +87,7 @@ func TestMySQLPrepaid(t *testing.T) {
 	if os.Getenv("TEST_MYSQL_SCHEMA") != "ready" {
 		t.Skip("нужна изолированная MySQL с миграциями")
 	}
-	p, trips := prepaidDemo(t)
+	p, trips, game := prepaidDemo(t)
 	var err error
 	p.owner, err = (Accounts{}).CreateAccount(p.ctx, p.tx, newID(), []byte("demo"), "user")
 	if err != nil {
@@ -97,6 +100,9 @@ func TestMySQLPrepaid(t *testing.T) {
 		}
 	}
 	want := prepareThree(t, p, trips)
+	p.token = [32]byte([]byte(newID()))
+	exec(`INSERT INTO account_sessions(token_hash,account_id,offline_binding,expires_at,idle_expires_at)
+ VALUES (?,?,?,UTC_TIMESTAMP(6)+INTERVAL 1 HOUR,UTC_TIMESTAMP(6)+INTERVAL 1 HOUR)`, p.token[:], p.owner, newID())
 
 	missing := func(profile Profile, trip model.SavedTrip) {
 		t.Helper()
@@ -120,12 +126,19 @@ func TestMySQLPrepaid(t *testing.T) {
 			t.Fatalf("неверный ответ на другую версию маршрута: %v", err)
 		}
 		key := newID()
+		var view struct {
+			OrderID, TripID, Status string
+			Readiness               struct {
+				CanStart bool
+				Boarding string
+				Reasons  []string
+			}
+		}
 		for range 2 {
 			result, err := p.Agree(key, in)
 			if err != nil {
 				t.Fatal(err)
 			}
-			var view struct{ OrderID, TripID, Status string }
 			data, err := json.Marshal(result)
 			if err != nil {
 				t.Fatal(err)
@@ -133,11 +146,40 @@ func TestMySQLPrepaid(t *testing.T) {
 			if err = json.Unmarshal(data, &view); err != nil {
 				t.Fatal(err)
 			}
-			if view.OrderID != want[trip.Session.State.RouteID] || view.TripID == trip.ID || view.Status != "issuing" {
+			if view.OrderID != want[trip.Session.State.RouteID] || view.TripID == trip.ID || view.Status != "complete" || !view.Readiness.CanStart || view.Readiness.Boarding != "event" || len(view.Readiness.Reasons) != 0 {
 				t.Fatal("изменена привязка или выбран другой заказ")
 			}
 		}
+		// Восстанавливаем исходную поездку на новой сессии и запускаем игру
+		// внутри откатываемой транзакции, без вызовов провайдера и поставщика.
+		guest := [32]byte([]byte(newID()))
+		initial, err := json.Marshal(model.InitialState())
+		if err != nil {
+			t.Fatal(err)
+		}
+		exec(`INSERT INTO adventures(session_hash,schema_version,catalog_version,state)
+ VALUES (?,1,?,?)`, guest[:], trip.Session.CatalogVersion, initial)
+		req := SelectionRequest{TripID: view.TripID, ExpectedAccountID: p.owner, Generation: newID()}
+		if _, err := p.SelectTrip(newID(), guest, req, game); err != nil {
+			t.Fatal(err)
+		}
+		resumed, err := p.games.read(p.ctx, p.tx, guest, p.token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if id, err := lockedTrip(p.ctx, p.tx, guest, p.token); err != nil || id != view.TripID {
+			t.Fatalf("не восстановлена привязка поездки %s: %v", view.TripID, err)
+		}
+		started, err := service.Start(resumed)
+		if err != nil || started.Stage != "travelling" || started.RouteID != trip.Session.State.RouteID || !game.ValidState(resumed.CatalogVersion, started) {
+			t.Fatalf("не удалось начать поездку %s: %v", trip.Session.State.RouteID, err)
+		}
 		orderID := want[trip.Session.State.RouteID]
+		for _, status := range []string{"issuing", "partial"} {
+			exec("UPDATE account_trips SET order_status=? WHERE order_id=?", status, orderID)
+			missing(p, trip)
+		}
+		exec("UPDATE account_trips SET order_status='complete' WHERE order_id=?", orderID)
 		exec("UPDATE payments SET status='refund_pending' WHERE order_id=?", orderID)
 		if _, err := p.Agree(key, in); !errors.Is(err, ErrDemoMissing) {
 			t.Fatalf("повтор вернул заказ после начала возврата: %v", err)
@@ -228,14 +270,33 @@ func prepareThree(t *testing.T, p Profile, trips []model.SavedTrip) map[string]s
 		if err = p.appendSnapshot(snapshot); err != nil {
 			t.Fatal(err)
 		}
-		exec("UPDATE account_trips SET order_status='issuing' WHERE id=?", id)
-		exec("UPDATE services SET status='issuing' WHERE order_id=?", ticket.OrderID)
+		if err = setIssueDecision(p.ctx, p.tx, ticket.OrderID, true); err != nil {
+			t.Fatal(err)
+		}
 		paymentID := newID()
 		exec(`INSERT INTO payments(payment_id,provider_id,order_id,quote_version,amount_kopecks,status,verified_at,next_check)
  VALUES (?,?,?,2,?,'confirmed',UTC_TIMESTAMP(6),NULL)`, paymentID, "fixture-"+newID(), ticket.OrderID, ticket.Quote.TotalKopecks)
 		op := operation{payment: paymentID}
 		op.Key = paymentID
 		if err = event(p.ctx, p.tx, op, "payment", "confirmed", "open_order"); err != nil {
+			t.Fatal(err)
+		}
+		// Все задания завершаются до фиксации фикстур. Внешних броней нет.
+		if err = enqueueIssuance(p.ctx, p.tx, snapshot); err != nil {
+			t.Fatal(err)
+		}
+		for _, line := range ticket.Quote.Lines {
+			var job issueJob
+			if err = job.scan(p.tx.QueryRowContext(p.ctx, jobFields+"WHERE order_id=? AND service_id=?", ticket.OrderID, line.ServiceID)); err != nil {
+				t.Fatal(err)
+			}
+			exec(`INSERT INTO issuance_attempts(job_id,attempt,occurred_at,result)
+ VALUES (?,0,UTC_TIMESTAMP(6),'confirmed')`, job.id)
+			if err = job.confirm(p.ctx, p.tx, "DEMO-"+job.id); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err = notification.Record(p.ctx, p.tx, notification.Event{OrderID: ticket.OrderID, RecipientID: p.owner, EventID: ticket.OrderID + "-boarding", Type: "boarding", OccurredAt: time.Now().UTC()}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -258,7 +319,7 @@ func TestPrepareOfflineFixtures(t *testing.T) {
 		!service.ValidCredentials("offline-demo", password) {
 		t.Fatal("нужна отдельная локальная база hackathon_prepaid_test без ключа магазина")
 	}
-	p, trips := prepaidDemo(t)
+	p, trips, _ := prepaidDemo(t)
 	var hash []byte
 	err := p.tx.QueryRowContext(p.ctx, "SELECT id,password_hash FROM accounts WHERE login=? AND role='user' AND deleted_at IS NULL FOR UPDATE", "offline-demo").Scan(&p.owner, &hash)
 	if errors.Is(err, sql.ErrNoRows) {

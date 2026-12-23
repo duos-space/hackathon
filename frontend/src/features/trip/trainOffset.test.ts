@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { routes } from '../../../../backend/internal/catalog/data/demo-v1.json'
+import { routes } from '../../../../backend/internal/catalog/data/demo-v2.json'
 import { trainOffset } from './trainOffset'
 
 it.each([320, 360, 390])('оставляет открытыми все кнопки на маршрутах демокаталога при ширине %i', viewport => {

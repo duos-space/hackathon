@@ -39,7 +39,7 @@ func TestBundledOffers(t *testing.T) {
 		{"calm", "Владимир", "v1", 12000},
 	} {
 		t.Run(tc.mood, func(t *testing.T) {
-			s := model.Session{CatalogVersion: "demo-v1", State: model.InitialState()}
+			s := model.Session{CatalogVersion: game.Catalog.CurrentVersion(), State: model.InitialState()}
 			query := search
 			query.Mood = tc.mood
 			offers, err := game.Search(t.Context(), s, query)

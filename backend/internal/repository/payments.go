@@ -70,6 +70,7 @@ func (b Billing) Start(ctx context.Context, token [32]byte, key, id string, a ch
 }
 
 const paymentFields = `SELECT payment_id,quote_version,amount_kopecks,status,IF(status='pending'
+ AND NOT EXISTS(SELECT 1 FROM segments s WHERE s.order_id=payments.order_id AND s.departure_utc<=UTC_TIMESTAMP(6))
  AND NOT EXISTS(SELECT 1 FROM quotes q WHERE q.order_id=payments.order_id AND q.quote_version>payments.quote_version)
  AND EXISTS(SELECT 1 FROM checkout_holds h JOIN checkout_versions v USING(order_id)
  WHERE v.order_id=payments.order_id AND v.quote_version=payments.quote_version
@@ -209,10 +210,7 @@ func (b Billing) decide(ctx context.Context, op operation) error {
 		if issue {
 			return nil
 		}
-		if e = event(ctx, tx, op, "cancellation", "reservation_changed", "new_search"); e != nil {
-			return e
-		}
-		return QueueRefund(ctx, tx, op.payment, nil)
+		return refundChangedOrder(ctx, tx, op)
 	})
 	if errors.Is(err, model.ErrQuoteChanged) {
 		// BeforeIssue уже попытался освободить резерв. Сбой или перезапуск
@@ -220,6 +218,13 @@ func (b Billing) decide(ctx context.Context, op operation) error {
 		return b.checkRelease(ctx, op)
 	}
 	return err
+}
+
+func refundChangedOrder(ctx context.Context, tx *sql.Tx, op operation) error {
+	if err := event(ctx, tx, op, "cancellation", "reservation_changed", "new_search"); err != nil {
+		return err
+	}
+	return QueueRefund(ctx, tx, op.payment, nil)
 }
 
 func (b Billing) releaseOrRefer(ctx context.Context, op operation) error {

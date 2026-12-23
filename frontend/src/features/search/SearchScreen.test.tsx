@@ -213,7 +213,7 @@ it('после 503 сохраняет черновик при той же рев
 })
 
 it('после смены каталога в новой сессии не оставляет выбор из прежнего каталога', async () => {
-  const dictionaries = { ...form.dictionaries, catalogVersion: 'demo-v2',
+  const dictionaries = { ...form.dictionaries, catalogVersion: 'next',
     cities: [{ id: 'moscow', label: 'Москва' }] }
   mockServer().mockResolvedValueOnce(new Response(null, { status: 401 }))
     .mockResolvedValueOnce(readResponse({ ...form, dictionaries }))

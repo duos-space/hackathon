@@ -77,7 +77,7 @@ func TestMySQLPayments(t *testing.T) {
 	if os.Getenv("TEST_MYSQL_SCHEMA") != "ready" {
 		t.Skip("нужна изолированная MySQL")
 	}
-	for _, outcome := range []string{"issue", "failed", "late", "changed", "version", "unknown", "window"} {
+	for _, outcome := range []string{"issue", "failed", "late", "changed", "changed-at-issue", "version", "unknown", "window"} {
 		t.Run(outcome, func(t *testing.T) { checkCheckout(t, "payment-"+outcome) })
 	}
 }
@@ -244,7 +244,6 @@ func checkPayment(t *testing.T, b repository.Billing, provider *testProvider, ho
 		}
 		if outcome == "payment-unknown" {
 			checkJobCount(t, db, id, 4)
-			exec("UPDATE issuance_jobs SET deadline=UTC_TIMESTAMP(6)+INTERVAL 5 MINUTE WHERE order_id=?", id)
 			queue := repository.Issuance{Accounts: b.Accounts, Supplier: holds}
 			for range 4 {
 				if done, err := queue.ProcessOne(ctx); !done || err != nil {
@@ -298,7 +297,20 @@ func checkPayment(t *testing.T, b repository.Billing, provider *testProvider, ho
 		replayAgreement()
 		return
 	}
-	checkJobCount(t, db, id, 0)
+	if outcome == "payment-changed-at-issue" {
+		checkJobCount(t, db, id, 4)
+		holds.scenario = "changed-at-issue"
+		queue := repository.Issuance{Accounts: b.Accounts, Supplier: holds}
+		if done, err := queue.ProcessOne(ctx); !done || err != nil {
+			t.Fatal("отмена до первой выписки", err)
+		}
+		if done, err := queue.ProcessOne(ctx); done || err != nil {
+			t.Fatal("остались активные задания после отмены", err)
+		}
+		o = read()
+	} else {
+		checkJobCount(t, db, id, 0)
+	}
 	if o.Status != "cancelled" || o.Services[0].Status != "cancelled" || holds.held || o.Payment.Status != "refund_pending" || len(o.Refunds) != 1 || o.Refunds[0].AmountKopecks != total || len(o.Refunds[0].ServiceIDs) != 4 {
 		t.Fatal("компенсация", o)
 	}

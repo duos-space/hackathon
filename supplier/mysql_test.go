@@ -83,6 +83,8 @@ func (c client) send(key, fault string, cmd *Command, status int) Booking {
 
 type demoOffer struct {
 	RouteID  string `json:"routeId"`
+	DateFrom string `json:"dateFrom"`
+	DateTo   string `json:"dateTo"`
 	AdultRub int    `json:"adultPriceRub"`
 	ChildRub int    `json:"childPriceRub"`
 }
@@ -93,7 +95,7 @@ func (o demoOffer) groupKopecks(adults, children int) int {
 
 func demoOffers(t *testing.T) map[string]demoOffer {
 	t.Helper()
-	data, err := os.ReadFile("../backend/internal/catalog/data/demo-v1.json")
+	data, err := os.ReadFile("../backend/internal/catalog/data/demo-v2.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +108,7 @@ func demoOffers(t *testing.T) map[string]demoOffer {
 	byRoute := make(map[string]demoOffer, len(catalog.Offers))
 	for _, offer := range catalog.Offers {
 		if _, exists := byRoute[offer.RouteID]; exists || offer.RouteID == "" || offer.AdultRub <= 0 || offer.ChildRub <= 0 {
-			t.Fatalf("некорректный или повторный тариф demo-v1 для %q", offer.RouteID)
+			t.Fatalf("некорректный или повторный тариф demo-v2 для %q", offer.RouteID)
 		}
 		byRoute[offer.RouteID] = offer
 	}
@@ -143,7 +145,7 @@ func TestMySQL(t *testing.T) {
 			}
 			offer, ok := offers[tc.id]
 			if !ok {
-				t.Fatalf("нет предложения demo-v1 для %s", tc.id)
+				t.Fatalf("нет предложения demo-v2 для %s", tc.id)
 			}
 			checkCatalogPrices(t, c.url, base, offer)
 			price := c.inventory("price")
@@ -335,7 +337,7 @@ func TestMySQL(t *testing.T) {
 	})
 }
 
-// Сравниваем итог по тарифам demo-v1 с предложением и фактическим резервом.
+// Сравниваем итог по тарифам demo-v2 с предложением и фактическим резервом.
 func checkCatalogPrices(t *testing.T, url string, inv Inventory, offer demoOffer) {
 	t.Helper()
 	for _, group := range []struct {
