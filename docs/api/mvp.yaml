@@ -70,7 +70,7 @@ paths:
       security: [{}, { guest: [] }, { guest: [], account: [] }]
       responses:
         '200':
-          description: Без обеих сессий владельца привязанная игра недоступна. Новый гость получает пустую форму.
+          description: Для привязанной игры нужны гостевая cookie и действующая сессия привязки. Вход без выбора после выхода не восстанавливает прежнюю игру. Новый гость получает пустую форму.
           headers:
             X-Adventure-Generation:
               required: true
@@ -743,7 +743,7 @@ paths:
   /api/v1/staff/managers/{managerId}/permissions:
     put:
       operationId: setPermissions
-      description: Атомарно заменить права и увеличить permissionsVersion. Устаревшая версия дает 409 revision_conflict.
+      description: Атомарно заменить права и увеличить permissionsVersion. При расширении прав все сессии менеджера отзываются. При сокращении прав запрет действует сразу. Устаревшая версия дает 409 revision_conflict. Точный повтор возвращает тот же конфликт, изменение команды с тем же ключом дает 409 key_conflict.
       summary: Заменить права менеджера от имени супервайзера
       parameters:
         - { name: managerId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }

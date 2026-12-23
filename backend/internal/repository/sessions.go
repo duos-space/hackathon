@@ -38,9 +38,11 @@ const selectSession = `SELECT revision, schema_version, catalog_version, state
 
 func (s Sessions) Read(ctx context.Context, key, token [32]byte) (model.Session, error) {
 	return s.scan(s.DB.QueryRowContext(ctx, selectSession+` AND (
- NOT EXISTS (SELECT 1 FROM account_trips WHERE session_hash=?)
- OR EXISTS (SELECT 1 FROM account_trips t JOIN account_sessions a ON a.account_id=t.account_id
- WHERE t.session_hash=? AND a.token_hash=? AND a.expires_at>UTC_TIMESTAMP(6) AND a.idle_expires_at>UTC_TIMESTAMP(6)))`, key[:], key[:], key[:], token[:]))
+		NOT EXISTS (SELECT 1 FROM account_trips WHERE session_hash=adventures.session_hash)
+		OR EXISTS (SELECT 1 FROM account_trips t JOIN account_sessions a
+			ON a.account_id=t.account_id AND a.trip_id=t.id
+			WHERE t.session_hash=adventures.session_hash AND a.token_hash=?
+			AND a.expires_at>UTC_TIMESTAMP(6) AND a.idle_expires_at>UTC_TIMESTAMP(6)))`, key[:], token[:]))
 }
 
 func (s Sessions) scan(row *sql.Row) (model.Session, error) {
@@ -110,6 +112,9 @@ func (s Sessions) Change(ctx context.Context, key, token [32]byte, revision uint
 	}
 	if tripID != "" {
 		if next.Stage == "form" {
+			if _, err = tx.ExecContext(ctx, "UPDATE account_sessions SET trip_id=NULL WHERE token_hash=? AND trip_id=?", token[:], tripID); err != nil {
+				return model.Session{}, err
+			}
 			_, err = tx.ExecContext(ctx, "UPDATE account_trips SET session_hash=NULL WHERE id=?", tripID)
 		} else {
 			_, err = tx.ExecContext(ctx, "UPDATE account_trips SET revision=?,state=? WHERE id=?", revision+1, data, tripID)

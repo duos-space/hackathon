@@ -63,18 +63,31 @@ func validManagerID(id string) bool {
 
 func (a Accounts) Managers(ctx context.Context, token [32]byte, cursor string) (Managers, error) {
 	var page Managers
-	_, err := a.WithSession(ctx, token, func(tx *sql.Tx, s *model.AccountSession) error {
-		if s.Role != "supervisor" {
-			return model.ErrForbidden
+	actor, err := a.WithSession(ctx, token, func(tx *sql.Tx, s *model.AccountSession) error {
+		result := "forbidden"
+		if s.Role == "supervisor" {
+			if cursor != "" && !validManagerID(cursor) {
+				return model.ErrInvalidInput
+			}
+			var err error
+			page, err = listManagers(ctx, tx, cursor)
+			if err != nil {
+				return err
+			}
+			result = "ok"
 		}
-		if cursor != "" && !validManagerID(cursor) {
-			return model.ErrInvalidInput
-		}
-		var err error
-		page, err = listManagers(ctx, tx, cursor)
+		_, err := tx.ExecContext(ctx, `INSERT INTO manager_audit(actor_id,action,result)
+			VALUES (?, 'list', ?)`, s.AccountID, result)
 		return err
 	})
-	return page, err
+	if err != nil {
+		return Managers{}, err
+	}
+	// Отказ возвращаем после фиксации журнала, без чтения списка.
+	if actor.Role != "supervisor" {
+		return Managers{}, model.ErrForbidden
+	}
+	return page, nil
 }
 
 func listManagers(ctx context.Context, tx *sql.Tx, cursor string) (Managers, error) {
@@ -135,7 +148,7 @@ func (a Accounts) ChangeManager(ctx context.Context, token [32]byte, key string,
 		return m, false, err
 	}
 
-	// При бизнес-отказе до первой записи фиксируем только причину отказа.
+	// Аудит и результат команды с ключом фиксируются вместе.
 	// Ошибка хранения всегда откатывает транзакцию целиком.
 	result := "ok"
 	id := c.ID
@@ -186,9 +199,20 @@ func (a Accounts) manage(ctx context.Context, tx *sql.Tx, actor, key string, c M
 		if !bytes.Equal(stored, fingerprint[:]) {
 			return Manager{}, false, model.ErrKeyConflict
 		}
-		if err = json.Unmarshal(data, &m); err != nil {
+		var saved struct {
+			Manager
+			Code string `json:"code"`
+		}
+		if err = json.Unmarshal(data, &saved); err != nil {
 			return Manager{}, false, err
 		}
+		if saved.Code == "revision_conflict" {
+			return Manager{}, true, model.ErrRevisionConflict
+		}
+		if saved.Code != "" || !validManagerID(saved.ID) {
+			return Manager{}, false, model.ErrInvalidState
+		}
+		m = saved.Manager
 		if c.Action == "create" {
 			var hash []byte
 			if err := tx.QueryRowContext(ctx, `SELECT password_hash FROM accounts WHERE id=?`, m.ID).Scan(&hash); err != nil {
@@ -203,17 +227,25 @@ func (a Accounts) manage(ctx context.Context, tx *sql.Tx, actor, key string, c M
 	if !errors.Is(err, sql.ErrNoRows) {
 		return Manager{}, false, err
 	}
-	m, err = a.applyManagerChange(ctx, tx, c)
-	if err != nil {
-		return Manager{}, false, err
-	}
-	response, err := json.Marshal(m)
-	if err != nil {
-		return Manager{}, false, err
+	m, changeErr := a.applyManagerChange(ctx, tx, c)
+	var response []byte
+	switch {
+	case changeErr == nil:
+		response, err = json.Marshal(m)
+		if err != nil {
+			return Manager{}, false, err
+		}
+	case errors.Is(changeErr, model.ErrRevisionConflict):
+		response = []byte(`{"code":"revision_conflict"}`)
+	default:
+		return Manager{}, false, changeErr
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO manager_operations(actor_id,key_hash,fingerprint,response)
         VALUES (?,?,?,?)`, actor, keyHash[:], fingerprint[:], response)
-	return m, false, err
+	if err != nil {
+		return Manager{}, false, err
+	}
+	return m, false, changeErr
 }
 
 func (a Accounts) applyManagerChange(ctx context.Context, tx *sql.Tx, c ManagerChange) (Manager, error) {
@@ -227,8 +259,9 @@ func (a Accounts) applyManagerChange(ctx context.Context, tx *sql.Tx, c ManagerC
 	}
 
 	m := Manager{ID: c.ID}
-	err := tx.QueryRowContext(ctx, `SELECT login,permissions_version FROM accounts
-        WHERE id=? AND role='manager' AND deleted_at IS NULL FOR UPDATE`, c.ID).Scan(&m.Login, &m.Version)
+	var previous []byte
+	err := tx.QueryRowContext(ctx, `SELECT login,permissions_version,permissions FROM accounts
+        WHERE id=? AND role='manager' AND deleted_at IS NULL FOR UPDATE`, c.ID).Scan(&m.Login, &m.Version, &previous)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Manager{}, model.ErrForbidden
 	}
@@ -242,6 +275,19 @@ func (a Accounts) applyManagerChange(ctx context.Context, tx *sql.Tx, c ManagerC
 		}
 		if m.Version != c.Version || m.Version == 1<<53-1 {
 			return Manager{}, model.ErrRevisionConflict
+		}
+		if json.Unmarshal(previous, &m.Permissions) != nil || !m.Valid() {
+			return Manager{}, model.ErrInvalidState
+		}
+		// Новые права доступны только после нового входа. При чистом отзыве
+		// сессии продолжают работать с уменьшенным набором разрешений.
+		for _, permission := range c.Permissions {
+			if !slices.Contains(m.Permissions, permission) {
+				if _, err = tx.ExecContext(ctx, `DELETE FROM account_sessions WHERE account_id=?`, c.ID); err != nil {
+					return Manager{}, err
+				}
+				break
+			}
 		}
 		m.Permissions = c.Permissions
 		m.Version++
