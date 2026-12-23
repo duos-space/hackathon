@@ -11,6 +11,39 @@ permissions:
   contents: read
 
 jobs:
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      PORT: "18222"
+      COMPOSE_PROFILES: demo
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and check local image
+        run: |
+          sh scripts/init-env.sh
+          docker compose build app
+          docker compose up -d --wait --wait-timeout 180 db
+          docker compose run --rm migrate
+          docker compose up -d app
+          test "$(docker inspect -f '{{.Config.User}}' "$(docker compose ps -q app)")" = "65532:65532"
+          base="http://127.0.0.1:$PORT"
+          ready() {
+            curl -fsS --retry 8 --retry-connrefused --retry-delay 1 "$base/health" | jq -e '.status == "ok"'
+          }
+          ready
+          script=$(curl -fsS "$base/?search" | grep -oE '/assets/[^"]+\.js')
+          curl -fsS -o /dev/null -w '%{content_type}' "$base$script" | grep -E '^(text|application)/javascript(;|$)'
+          curl -fsS "$base/postcards/p1.svg" | grep -q '<svg'
+          curl -fsS "$base/api/v1/adventure" | jq -e '.stage == "form"'
+          test "$(curl -sS -o /dev/null -w '%{http_code}' "$base/api/v1/missing")" = 404
+          docker compose stop db
+          test "$(curl -sS -o /dev/null -w '%{http_code}' "$base/health")" = 503
+          docker compose up -d --wait --wait-timeout 180 db
+          ready
+
   verify:
     runs-on: ubuntu-latest
     timeout-minutes: 12
@@ -26,14 +59,27 @@ jobs:
           sh scripts/init-env.sh
           docker compose --profile tools config --quiet
           python3 scripts/check-docs.py
+
+      - name: Check demo routes and postcard files
+        run: |
           python3 tests/test_demo_catalog.py
+          python3 tests/test_postcard_files.py
 
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
 
+      - name: Check pilot economics and analytics
+        run: node --test tests/pilot-model.test.cjs tests/pilot-analytics.test.cjs
+
       - name: Validate OpenAPI
-        run: npx --yes --ignore-scripts @redocly/cli@2.12.0 lint docs/api/openapi.yaml --extends=minimal
+        run: npx --yes --ignore-scripts @redocly/cli@2.12.0 lint docs/api/openapi.yaml docs/api/mvp.yaml --extends=minimal
+
+      - name: Check shared API fixtures
+        run: |
+          python3 -m venv "$RUNNER_TEMP/contract"
+          "$RUNNER_TEMP/contract/bin/pip" install uv==0.13.10
+          "$RUNNER_TEMP/contract/bin/uv" run docs/api/check_fixtures.py
 
       - uses: actions/setup-go@v5
         with:
@@ -49,7 +95,8 @@ jobs:
             cd backend
             TEST_MYSQL_SCHEMA="$1" go test -count=1 -v -run '^TestMySQLHealth$' ./cmd/server
             if [ "${2:-}" = sessions ]; then
-              TEST_MYSQL_SCHEMA=ready go test -race -count=1 -v -run '^TestMySQL(Sessions|Offers|Answer)$' ./cmd/server
+              TEST_MYSQL_SCHEMA=ready go test -race -count=1 -v -run '^TestMySQL(Sessions|Offers|Answer|Order|Accounts|Managers|Profile|TripEvents|Checkout)$' ./cmd/server ./internal/repository
+              TEST_MYSQL_SCHEMA=ready go test -race -count=1 -v ./internal/notification
             fi
           )
           trap 'docker compose down -v' EXIT
@@ -58,17 +105,29 @@ jobs:
           docker compose run --rm migrate
           docker compose run --rm migrate
           health ready sessions
+          sh scripts/check-order-access.sh
           query() {
             docker compose exec -T db sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" mysql --protocol=TCP -h 127.0.0.1 -u "$MYSQL_USER" "$MYSQL_DATABASE" -BN'
           }
+          # На одноразовой БД проверяем обе части схемы по отдельности.
+          query <<< 'RENAME TABLE checkout_holds TO paused_holds'
+          health missing-order-table
+          query <<< 'RENAME TABLE paused_holds TO checkout_holds, notification_deliveries TO paused_deliveries'
+          health missing-order-table
+          query <<< 'RENAME TABLE paused_deliveries TO notification_deliveries'
+          health ready
           # Режим меняет администратор внутри тестового контейнера.
           # Сервер и тест готовности используют только права приложения.
           admin() {
-            docker compose exec -T db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql --protocol=SOCKET -u root'
+            docker compose exec -T db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql --protocol=SOCKET -u root "$MYSQL_DATABASE"'
           }
           admin <<< 'SET GLOBAL read_only = ON'
           health read-only
           admin <<< 'SET GLOBAL read_only = OFF'
+          health ready
+          admin <<< 'ALTER DATABASE READ ONLY = 1'
+          health schema-read-only
+          admin <<< 'ALTER DATABASE READ ONLY = 0'
           health ready
           query <<'SQL'
           ALTER TABLE adventures MODIFY COLUMN catalog_version VARCHAR(64)
@@ -94,7 +153,9 @@ jobs:
           SQL
           )
           test "$result" = $'0\t1\t1'
-          docker compose run --rm migrate down
+          # Откат всех миграций только на одноразовой БД CI.
+          docker compose run --rm migrate down-to 0
+          health absent
           docker compose run --rm migrate
           # Только на пустой одноразовой БД CI после повторной миграции.
           query <<< 'ALTER TABLE adventures DROP PRIMARY KEY'
@@ -133,3 +194,49 @@ jobs:
           npm run lint
           npm test
           npm run build
+          diff -r public/postcards dist/postcards
+
+  supplier:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: supplier
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: supplier/go.mod
+          cache-dependency-path: supplier/go.sum
+      - name: Check supplier checkout with core.autocrlf
+        working-directory: .
+        run: |
+          checkout=$(mktemp -d)
+          git ls-files -z -- supplier | git -c core.autocrlf=true checkout-index --prefix="$checkout/" -z --stdin
+          cd "$checkout/supplier"
+          if grep -r --include='*.sh' --include='.env.example' -q $'\r' .; then
+            echo 'Use LF for supplier scripts and .env.example'
+            exit 1
+          fi
+          sh init-env.sh
+          awk -F= '/^SUPPLIER_.*(PASSWORD|TOKEN)=/ && length($2) == 48 { count++ } END { exit count != 5 }' .env
+          docker compose --profile tools config --quiet
+      - name: Check supplier and isolated MySQL
+        run: |
+          test -z "$(gofmt -l .)"
+          go vet ./...
+          go build ./...
+          sh init-env.sh
+          docker compose --profile tools config --quiet
+          docker compose up -d --wait --wait-timeout 180 db
+          docker compose run --rm migrate
+          docker compose run --rm migrate
+          sh check-access.sh
+          . ./.env
+          export SUPPLIER_DB_PASSWORD SUPPLIER_INTEGRATION=1
+          go test -race -count=1 ./...
+          docker compose run --rm migrate down-to 0
+          docker compose run --rm migrate
+          sh check-access.sh

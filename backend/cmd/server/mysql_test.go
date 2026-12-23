@@ -20,36 +20,15 @@ import (
 	"github.com/go-sql-driver/mysql"
 )
 
-func testDatabase(t *testing.T) (*sql.DB, *atomic.Bool) {
-	t.Helper()
-	cfg, err := config.Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var offline atomic.Bool
-	cfg.MySQL.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
-		if offline.Load() {
-			return nil, errors.New("нет соединения")
-		}
-		return (&net.Dialer{}).DialContext(ctx, network, addr)
-	}
-	db, err := openDB(cfg.MySQL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { db.Close() })
-	return db, &offline
-}
-
 // Только для изолированной MySQL. Тест не изменяет схему и данные.
 func TestMySQLHealth(t *testing.T) {
 	phase := os.Getenv("TEST_MYSQL_SCHEMA")
 	switch phase {
 	case "":
 		t.Skip("нужна изолированная MySQL")
-	case "absent", "missing-key", "required-column", "read-only", "generated-column", "ready":
+	case "absent", "missing-order-table", "missing-key", "required-column", "read-only", "schema-read-only", "generated-column", "ready":
 	default:
-		t.Fatal("TEST_MYSQL_SCHEMA должен быть absent, missing-key, required-column, read-only, generated-column или ready")
+		t.Fatal("TEST_MYSQL_SCHEMA должен быть absent, missing-order-table, missing-key, required-column, read-only, schema-read-only, generated-column или ready")
 	}
 	db, offline := testDatabase(t)
 	var zone, user string
@@ -94,10 +73,32 @@ func TestMySQLHealth(t *testing.T) {
 			t.Error("число сессий должно остаться прежним")
 		}
 	}()
+	if phase == "missing-order-table" {
+		var present int
+		err := db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM information_schema.tables
+ WHERE table_schema=DATABASE() AND table_name IN ('checkout_holds','notification_deliveries')`).Scan(&present)
+		if err != nil || present != 1 {
+			t.Fatal("ожидалось отсутствие одной из таблиц резервов или уведомлений")
+		}
+		check(503)
+		return
+	}
 	if phase == "read-only" {
 		var readOnly bool
 		if err := db.QueryRowContext(t.Context(), "SELECT @@GLOBAL.read_only").Scan(&readOnly); err != nil || !readOnly {
 			t.Fatal("ожидался режим read_only")
+		}
+		check(503)
+		return
+	}
+	if phase == "schema-read-only" {
+		var options string
+		var otherReadOnly bool
+		err := db.QueryRowContext(t.Context(), `SELECT options,
+            @@GLOBAL.read_only OR @@GLOBAL.innodb_read_only OR @@SESSION.transaction_read_only
+            FROM information_schema.schemata_extensions WHERE schema_name = DATABASE()`).Scan(&options, &otherReadOnly)
+		if err != nil || otherReadOnly || !strings.Contains(options, "READ ONLY=1") {
+			t.Fatal("ожидался запрет записи только для текущей базы")
 		}
 		check(503)
 		return
@@ -227,4 +228,25 @@ func TestMySQLTCPReset(t *testing.T) {
 	if err := <-done; err != nil || w.Code != 503 || strings.Contains(w.Body.String(), "127.0.0.1") {
 		t.Fatal("ожидался обрыв TCP и ответ 503 без адреса")
 	}
+}
+
+func testDatabase(t *testing.T) (*sql.DB, *atomic.Bool) {
+	t.Helper()
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var offline atomic.Bool
+	cfg.MySQL.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if offline.Load() {
+			return nil, errors.New("нет соединения")
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, addr)
+	}
+	db, err := openDB(cfg.MySQL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	return db, &offline
 }

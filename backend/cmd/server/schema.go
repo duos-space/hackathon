@@ -10,7 +10,7 @@ import (
 )
 
 var (
-	errSchema   = errors.New("схема adventures несовместима с миграцией")
+	errSchema   = errors.New("схема приложения несовместима с миграцией")
 	errReadOnly = errors.New("MySQL работает только на чтение")
 )
 
@@ -18,9 +18,34 @@ var (
 // В MySQL 8.4 CHECK_CLAUSE содержит нормализованное выражение с кавычками.
 const schemaQuery = `
 SELECT
-    @@GLOBAL.read_only OR @@GLOBAL.innodb_read_only OR @@SESSION.transaction_read_only,
+    @@GLOBAL.read_only OR @@GLOBAL.innodb_read_only OR @@SESSION.transaction_read_only
+    OR EXISTS (SELECT 1 FROM information_schema.schemata_extensions
+        WHERE schema_name = DATABASE() AND options LIKE '%READ ONLY=1%'),
     EXISTS (SELECT 1 FROM information_schema.tables
         WHERE table_schema = DATABASE() AND table_name = 'adventures' AND engine = 'InnoDB')
+    AND EXISTS (SELECT 1 FROM information_schema.tables
+        WHERE table_schema = DATABASE() AND table_name = 'trip_connections' AND engine = 'InnoDB')
+    AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE()
+        AND table_name='trip_connections' AND column_name='closing' AND is_nullable='NO' AND column_default='0')
+    AND (SELECT COUNT(*) = 8 FROM information_schema.tables
+        WHERE table_schema = DATABASE() AND engine = 'InnoDB' AND table_name IN (
+            'accounts', 'account_sessions', 'account_trips', 'manager_operations', 'manager_audit', 'manager_case_assignments',
+            'travellers', 'profile_operations'))
+    AND (SELECT COUNT(*) = 4 FROM information_schema.columns WHERE table_schema=DATABASE()
+        AND ((table_name='account_trips' AND column_name IN ('order_id','order_status','past'))
+          OR (table_name='passengers' AND column_name='display_name')))
+    AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE()
+        AND table_name='account_sessions' AND column_name='trip_id' AND column_type='char(32)' AND is_nullable='YES')
+    AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE()
+        AND table_name='manager_audit' AND column_name='action' AND column_type LIKE '%''list''%')
+    AND (SELECT COUNT(*) = 23 FROM information_schema.tables
+        WHERE table_schema = DATABASE() AND engine = 'InnoDB' AND table_name IN (
+            'order_notifications', 'notification_deliveries',
+            'checkout_events', 'checkout_versions', 'checkout_holds', 'orders', 'quotes', 'passengers', 'services', 'order_slots', 'service_slots', 'tickets',
+            'segments', 'flight_segments', 'rail_segments', 'ticket_segments', 'hotel_stays',
+            'room_nights', 'fare_lines', 'fees', 'discounts', 'fee_allocations', 'discount_allocations'))
+    AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE()
+        AND table_name='room_nights' AND column_name='quote_version' AND is_nullable='NO')
     AND (SELECT COUNT(*) = 1 AND MIN(column_name) = 'session_hash' AND COUNT(sub_part) = 0
         FROM information_schema.statistics
         WHERE table_schema = DATABASE() AND table_name = 'adventures' AND index_name = 'PRIMARY')
@@ -89,7 +114,7 @@ func logDatabaseFailure(err error) {
 	case errors.Is(err, errReadOnly):
 		log.Print("Готовность: MySQL работает только на чтение")
 	case errors.Is(err, errSchema):
-		log.Print("Готовность: несовместимая схема adventures")
+		log.Print("Готовность: несовместимая схема приложения")
 	case errors.Is(err, context.DeadlineExceeded):
 		log.Print("Готовность: истекло время проверки MySQL")
 	case errors.As(err, &serverErr):

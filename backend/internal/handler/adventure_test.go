@@ -19,11 +19,12 @@ import (
 )
 
 type testStore struct {
-	key     [32]byte
-	creates int
-	changes int
-	state   model.State
-	err     error
+	key      [32]byte
+	creates  int
+	changes  int
+	revision uint64
+	state    model.State
+	err      error
 }
 
 func (s *testStore) Create(_ context.Context, key [32]byte) (model.Session, error) {
@@ -32,14 +33,14 @@ func (s *testStore) Create(_ context.Context, key [32]byte) (model.Session, erro
 	return model.Session{CatalogVersion: "demo-v1", State: model.InitialState()}, s.err
 }
 
-func (s *testStore) Read(_ context.Context, key [32]byte) (model.Session, error) {
+func (s *testStore) Read(_ context.Context, key [32]byte, _ [32]byte) (model.Session, error) {
 	if key != s.key {
 		return model.Session{}, model.ErrSessionRequired
 	}
-	return model.Session{CatalogVersion: "demo-v1", State: model.InitialState(), Revision: 7}, s.err
+	return model.Session{CatalogVersion: "demo-v1", State: s.state, Revision: s.revision}, s.err
 }
 
-func (s *testStore) Change(_ context.Context, key [32]byte, rev uint64, apply model.Command) (model.Session, error) {
+func (s *testStore) Change(_ context.Context, key [32]byte, _ [32]byte, rev uint64, apply model.Command) (model.Session, error) {
 	s.changes++
 	if key != s.key {
 		return model.Session{}, model.ErrSessionRequired
@@ -50,6 +51,7 @@ func (s *testStore) Change(_ context.Context, key [32]byte, rev uint64, apply mo
 	next, err := apply(model.Session{CatalogVersion: "demo-v1", State: s.state})
 	if err == nil {
 		s.state = next
+		s.revision = rev + 1
 	}
 	return model.Session{CatalogVersion: "demo-v1", State: next, Revision: rev + 1}, err
 }
@@ -116,7 +118,7 @@ func TestSessionCookie(t *testing.T) {
 		{"https://demo.test", "", true},
 		{"http://demo.test", "https", true},
 	} {
-		store := &testStore{}
+		store := &testStore{revision: 7, state: model.InitialState()}
 		h := testAdventure(t, store)
 		r := httptest.NewRequest("GET", tc.url+path, nil)
 		r.Header.Set("X-Forwarded-Proto", tc.forwarded)
@@ -143,7 +145,7 @@ func TestSessionCookie(t *testing.T) {
 }
 
 func TestSessionDuplicateCookies(t *testing.T) {
-	store := &testStore{}
+	store := &testStore{revision: 7, state: model.InitialState()}
 	h := testAdventure(t, store)
 	const endpoint = "https://demo.test" + path
 	u, _ := url.Parse(endpoint)
@@ -170,6 +172,132 @@ func TestSessionDuplicateCookies(t *testing.T) {
 		if store.key != key || !strings.Contains(restored.Body.String(), `"revision":7`) {
 			t.Fatal("после удаления лишней cookie потерян прогресс")
 		}
+	}
+}
+
+func TestOfferDuplicateCookies(t *testing.T) {
+	for _, tc := range []struct{ method, command string }{{"PUT", "/search"}, {"POST", "/reveal"}} {
+		t.Run(tc.command, func(t *testing.T) {
+			store := &testStore{}
+			h := testAdventure(t, store)
+			for _, source := range []string{"https://other.test", "https://demo.test"} {
+				r := httptest.NewRequest(tc.method, "https://demo.test"+path+tc.command, nil)
+				r.Header.Set("Origin", source)
+				r.AddCookie(&http.Cookie{Name: sessionCookie, Value: strings.Repeat("A", 43)})
+				r.AddCookie(&http.Cookie{Name: sessionCookie, Value: strings.Repeat("B", 43)})
+				w := send(t, h, r, 401, "")
+				cleared := map[string]bool{}
+				for _, cookie := range w.Result().Cookies() {
+					cleared[cookie.Path] = cookie.MaxAge < 0
+				}
+				if source == "https://other.test" {
+					if len(cleared) != 0 {
+						t.Fatal("чужой источник изменил cookie")
+					}
+				} else if !cleared[path+"/"] || !cleared[path+tc.command] || cleared["/api/v1"] {
+					t.Fatal("не очищены дубликаты на путях команды или удалена основная cookie")
+				}
+				if store.changes != 0 {
+					t.Fatal("команда с дубликатом cookie дошла до записи")
+				}
+			}
+		})
+	}
+}
+
+func TestRestartDuplicateCookies(t *testing.T) {
+	trip := model.State{Stage: "travelling", RouteID: "rail-south", Position: 2}
+	checkCommandDuplicateCookies(t, "POST", "/restart", `{"revision":7}`, trip, "form", 0)
+}
+
+func demoSearchBody(t *testing.T, revision int) string {
+	t.Helper()
+	d, _ := testdata.Fixture(t)
+	body, err := json.Marshal(struct {
+		Revision int `json:"revision"`
+		model.Search
+	}{revision, d.Demo})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(body)
+}
+
+func TestSearchDuplicateCookies(t *testing.T) {
+	checkCommandDuplicateCookies(t, "PUT", "/search", demoSearchBody(t, 7), model.InitialState(), "offers", 0)
+}
+
+func TestAdvanceDuplicateCookies(t *testing.T) {
+	trip := model.State{Stage: "travelling", RouteID: "rail-south", Position: 2}
+	checkCommandDuplicateCookies(t, "POST", "/advance", `{"revision":7}`, trip, "travelling", 3)
+}
+
+func checkCommandDuplicateCookies(t *testing.T, method, action, body string, initial model.State, stage string, position int) {
+	t.Helper()
+	const origin = "https://demo.test"
+	for _, extra := range []string{path + "/", path + action} {
+		t.Run(extra, func(t *testing.T) {
+			store := &testStore{state: initial, revision: 7}
+			h := testAdventure(t, store)
+			jar, _ := cookiejar.New(nil)
+			var generation string
+			request := func(r *http.Request, status int, code string) *httptest.ResponseRecorder {
+				t.Helper()
+				for _, cookie := range jar.Cookies(r.URL) {
+					r.AddCookie(cookie)
+				}
+				w := send(t, h, r, status, code)
+				jar.SetCookies(r.URL, w.Result().Cookies())
+				return w
+			}
+			read := func() service.View {
+				t.Helper()
+				w := request(httptest.NewRequest("GET", origin+path, nil), 200, "")
+				generation = w.Header().Get(generationHeader)
+				var view service.View
+				if generation == "" || json.Unmarshal(w.Body.Bytes(), &view) != nil {
+					t.Fatal("не получены метка и состояние сессии")
+				}
+				return view
+			}
+			command := func(source string, status int, code string) *httptest.ResponseRecorder {
+				t.Helper()
+				r := httptest.NewRequest(method, origin+path+action, strings.NewReader(body))
+				if source != "" {
+					r.Header.Set("Origin", source)
+				}
+				r.Header.Set("Content-Type", "application/json")
+				r.Header.Set(generationHeader, generation)
+				return request(r, status, code)
+			}
+			read()
+			key, original := store.key, generation
+			before := read()
+			if before.Revision != 7 || before.Stage != initial.Stage || before.Position != initial.Position {
+				t.Fatal("не получено исходное состояние перед командой")
+			}
+			u, _ := url.Parse(origin + path + action)
+			jar.SetCookies(u, []*http.Cookie{{Name: sessionCookie, Value: strings.Repeat("A", 43), Path: extra}})
+			command("", 401, "session_required")
+			command("https://other.test", 401, "session_required")
+			rejected := command(origin, 401, "")
+			var failure apiError
+			if json.Unmarshal(rejected.Body.Bytes(), &failure) != nil || failure.Code != "session_required" ||
+				store.changes != 0 || len(jar.Cookies(u)) != 1 {
+				t.Fatal("ожидался отказ без записи с удалением лишней cookie")
+			}
+			restored := read()
+			if store.creates != 1 || store.key != key || generation != original || restored.Revision != before.Revision ||
+				restored.Stage != before.Stage || restored.Position != before.Position {
+				t.Fatal("не восстановлена исходная сессия")
+			}
+			retried := command(origin, 200, "")
+			var after service.View
+			if store.changes != 1 || json.Unmarshal(retried.Body.Bytes(), &after) != nil ||
+				after.Revision != 8 || after.Stage != stage || after.Position != position {
+				t.Fatal("повторное действие должно выполнить команду ровно один раз")
+			}
+		})
 	}
 }
 
@@ -215,6 +343,21 @@ func TestRestartValidation(t *testing.T) {
 	if store.changes != 0 {
 		t.Fatal("невалидная команда попала в транзакцию")
 	}
+	tag := first.Header().Get("X-Adventure-Generation")
+	if len(tag) != 43 || tag == cookie.Value {
+		t.Fatal("некорректная метка сессии")
+	}
+	for _, values := range [][]string{nil, {""}, {"other"}, {tag, tag}} {
+		stale := request(valid)
+		stale.Header.Del("X-Adventure-Generation")
+		for _, value := range values {
+			stale.Header.Add("X-Adventure-Generation", value)
+		}
+		send(t, h, stale, 409, "revision_conflict")
+		if store.state.Stage != "travelling" {
+			t.Fatal("перезапуск с неверной меткой изменил поездку")
+		}
+	}
 	r.Header.Set("Sec-Fetch-Site", "same-origin")
 	send(t, h, r, 200, "")
 	w := send(t, h, request(valid+strings.Repeat(" ", maxCommandBytes-len(valid))), 200, "")
@@ -225,45 +368,49 @@ func TestRestartValidation(t *testing.T) {
 	send(t, h, request(valid), 409, "action_unavailable")
 }
 
-func TestCommandDuplicateCookies(t *testing.T) {
-	for _, extra := range []string{path + "/", path + "/restart"} {
-		t.Run(extra, func(t *testing.T) {
+func (s *testStore) ReadTrip(ctx context.Context, key, token [32]byte) (model.SavedTrip, error) {
+	session, err := s.Read(ctx, key, token)
+	return model.SavedTrip{Session: session}, err
+}
+
+func TestSessionReplacementFailure(t *testing.T) {
+	store := &testStore{err: errors.New("private")}
+	get := httptest.NewRequest("GET", path, nil)
+	get.AddCookie(&http.Cookie{Name: sessionCookie, Value: strings.Repeat("A", 43)})
+	send(t, testAdventure(t, store), get, 503, "unavailable")
+	if store.creates != 1 {
+		t.Fatal("ожидалась попытка заменить отсутствующую сессию")
+	}
+}
+
+func TestFirstSearchAfterSessionReplacement(t *testing.T) {
+	const origin = "https://demo.test"
+	for _, oldPath := range []string{"/", "/api", "/api/", "/api/v1", "/api/v1/", path} {
+		t.Run(oldPath, func(t *testing.T) {
 			store := &testStore{state: model.InitialState()}
 			h := testAdventure(t, store)
-			const endpoint = "https://demo.test" + path
 			jar, _ := cookiejar.New(nil)
-			request := func(method, suffix string) *http.Request {
-				r := httptest.NewRequest(method, endpoint+suffix, strings.NewReader(`{"revision":7}`))
-				for _, c := range jar.Cookies(r.URL) {
-					r.AddCookie(c)
-				}
-				return r
+			get := httptest.NewRequest("GET", origin+path, nil)
+			jar.SetCookies(get.URL, []*http.Cookie{{Name: sessionCookie, Value: strings.Repeat("A", 43), Path: oldPath}})
+			for _, c := range jar.Cookies(get.URL) {
+				get.AddCookie(c)
 			}
-			initial := request("GET", "")
-			first := send(t, h, initial, 200, "")
-			jar.SetCookies(initial.URL, first.Result().Cookies())
-			jar.SetCookies(initial.URL, []*http.Cookie{{Name: sessionCookie, Value: strings.Repeat("A", 43), Path: extra}})
-			generation := first.Header().Get(generationHeader)
-			restart := func() *http.Request {
-				r := request("POST", "/restart")
-				r.Header.Set("Origin", "https://demo.test")
-				r.Header.Set("Content-Type", "application/json")
-				r.Header.Set(generationHeader, generation)
-				return r
+			if _, ok := sessionKey(get); !ok {
+				t.Fatal("ожидалась одна корректная cookie отсутствующей сессии")
 			}
-			send(t, h, request("GET", ""), 200, "")
-			r := restart()
-			w := send(t, h, r, 401, "")
-			var problem apiError
-			if json.Unmarshal(w.Body.Bytes(), &problem) != nil || problem.Code != "session_required" || store.changes != 0 {
-				t.Fatal("при дубликате команда должна вернуть session_required без записи")
+			restored := send(t, h, get, 200, "")
+			jar.SetCookies(get.URL, restored.Result().Cookies())
+			search := httptest.NewRequest("PUT", origin+path+"/search", strings.NewReader(demoSearchBody(t, 0)))
+			search.Header.Set("Origin", origin)
+			search.Header.Set("Content-Type", "application/json")
+			search.Header.Set(generationHeader, restored.Header().Get(generationHeader))
+			for _, c := range jar.Cookies(search.URL) {
+				search.AddCookie(c)
 			}
-			jar.SetCookies(r.URL, w.Result().Cookies())
-			restored := send(t, h, request("GET", ""), 200, "")
-			if store.creates != 1 || restored.Header().Get(generationHeader) != generation {
-				t.Fatal("потеряна исходная сессия")
+			send(t, h, search, 200, "")
+			if store.creates != 1 || store.changes != 1 || store.state.Stage != "offers" || store.revision != 1 {
+				t.Fatal("первый поиск должен сохранить анкету в новой сессии")
 			}
-			send(t, h, restart(), 200, "")
 		})
 	}
 }

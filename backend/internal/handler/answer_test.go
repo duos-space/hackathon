@@ -12,7 +12,7 @@ import (
 )
 
 func TestAnswer(t *testing.T) {
-	store := &testStore{state: model.State{Stage: "travelling", RouteID: "route-tula", Position: 3}}
+	store := &testStore{state: model.State{Stage: "travelling", RouteID: "rail-south", Position: 3}}
 	h := testAdventure(t, store)
 	first := send(t, h, httptest.NewRequest("GET", path, nil), 200, "")
 	cookie := first.Result().Cookies()[0]
@@ -109,7 +109,7 @@ func TestAnswer(t *testing.T) {
 }
 
 func TestAnswerFromPreviousSession(t *testing.T) {
-	store := &testStore{state: model.State{Stage: "travelling", RouteID: "route-tula", Position: 1}}
+	store := &testStore{state: model.State{Stage: "travelling", RouteID: "rail-south", Position: 1}}
 	h := testAdventure(t, store)
 	old := send(t, h, httptest.NewRequest("GET", path, nil), 200, "")
 	current := send(t, h, httptest.NewRequest("GET", path, nil), 200, "")

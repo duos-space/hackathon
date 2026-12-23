@@ -40,8 +40,8 @@ func TestMySQLAnswer(t *testing.T) {
 	})
 	game := service.Adventure{Catalog: versions}
 	store := repository.Sessions{DB: db, CatalogVersion: versions.CurrentVersion(), ValidState: game.ValidState}
-	_, err := store.Change(t.Context(), key, 0, func(model.Session) (model.State, error) {
-		return model.State{Stage: "travelling", RouteID: "route-tula", Position: 3}, nil
+	_, err := store.Change(t.Context(), key, [32]byte{}, 0, func(model.Session) (model.State, error) {
+		return model.State{Stage: "travelling", RouteID: "rail-south", Position: 3}, nil
 	})
 	if err != nil {
 		t.Fatal(err)
