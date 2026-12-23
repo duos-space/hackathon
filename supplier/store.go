@@ -124,6 +124,7 @@ func loadBooking(ctx context.Context, tx *sql.Tx, id, key string, now time.Time)
 // той же брони, включая отмену, даже если инвентарь уже изменился.
 func (s store) operation(ctx context.Context, id, key string, c *Command, refuse bool) (Booking, error) {
 	var b Booking
+	var rejection error
 	err := s.locked(ctx, id, func(tx *sql.Tx, r Route, now time.Time) error {
 		var original []byte
 		var bookingID string
@@ -165,7 +166,18 @@ func (s store) operation(ctx context.Context, id, key string, c *Command, refuse
 				return err
 			}
 			if err = b.apply(*c, now, r.Version); err != nil {
-				return err
+				if c.Action != "issue" || !errors.Is(err, errChanged) {
+					return err
+				}
+				// checkFirstIssue сообщает о смене версии только до выдачи
+				// первого номера. Снимаем весь комплект под той же блокировкой.
+				// Повтор GET увидит снятие даже при потере ответа 409.
+				for i := range b.Services {
+					if b.Services[i].Status == "reserved" {
+						b.Services[i].status("cancelled")
+					}
+				}
+				rejection = err
 			}
 		}
 		snapshot, err := json.Marshal(b)
@@ -180,9 +192,15 @@ func (s store) operation(ctx context.Context, id, key string, c *Command, refuse
 		if err != nil {
 			return err
 		}
+		if rejection != nil {
+			return nil
+		}
 		_, err = tx.ExecContext(ctx, `INSERT INTO operations(route_id,operation_key,booking_id,request_body)
             VALUES(?,?,?,?)`, id, key, b.ID, body)
 		return err
 	})
+	if err == nil && rejection != nil {
+		return Booking{}, rejection
+	}
 	return b, err
 }

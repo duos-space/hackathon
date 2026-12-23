@@ -27,9 +27,13 @@ func maskStaffOrder(view map[string]any) {
 		delete(details, "ticketNumber")
 		delete(details, "bookingNumber")
 	}
-	if payment, ok := view["payment"].(map[string]any); ok {
+	switch payment := view["payment"].(type) {
+	case Payment:
+		payment.URL = ""
+		view["payment"] = payment
+	case map[string]any:
 		delete(payment, "checkoutUrl")
-	} else {
+	default:
 		delete(view, "payment")
 	}
 	// Идентификатор уведомления о готовности содержит ID оригинала.

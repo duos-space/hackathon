@@ -27,20 +27,29 @@ type template struct {
 
 // Never forward free-form text or details from a supplier to a passenger.
 var templates = map[string]template{
-	"paid":             {"payment", "Оплачено", "Проверить заказ", false},
-	"payment_failed":   {"payment", "Оплата отклонена", "Проверить заказ", false},
-	"issued":           {"issue", "Услуга оформлена", "Проверить услуги", false},
-	"waiting":          {"waiting", "Услуга в ожидании", "Следить за статусом", false},
-	"support":          {"support", "Передано менеджеру", "Открыть обращение", false},
-	"document":         {"document", "Документы готовы", "Открыть документы", false},
-	"boarding":         {"boarding", "Посадка открыта", "Открыть билет", false},
-	"cancelled":        {"cancellation", "Услуга отменена", "Проверить заказ", false},
-	"refunded":         {"refund", "Возврат подтвержден", "Проверить заказ", false},
-	"delay":            {"delay", "Риск опоздания", "Проверить время отправления в заказе", true},
-	"rescheduled":      {"change", "Рейс перенесен", "Проверить изменения в заказе", true},
-	"flight_cancelled": {"cancellation", "Рейс отменен", "Связаться с поддержкой", true},
-	"ticket_problem":   {"document", "Требуется проверка билета", "Связаться с поддержкой", true},
-	"reply_required":   {"support", "Менеджер ждет ответа", "Ответить менеджеру в заказе", true},
+	"reservation_changed": {"cancellation", "Оформление отменено. Срок брони истек или условия изменились", "Подобрать поездку заново", false},
+	"refund_pending":      {"refund", "Возврат в обработке", "Проверить заказ", false},
+	"release_unknown":     {"support", "Поддержка проверяет снятие брони", "Проверить заказ", false},
+	"refund_unconfirmed":  {"support", "Поддержка проверяет возврат", "Проверить заказ", false},
+	"payment_unconfirmed": {"support", "Поддержка проверяет оплату", "Проверить заказ", false},
+	"unknown_operation":   {"support", "Поддержка проверяет операцию", "Проверить заказ", false},
+	"paid":                {"payment", "Оплачено", "Проверить заказ", false},
+	"payment_failed":      {"payment", "Оплата отклонена", "Проверить заказ", false},
+	"issued":              {"issue", "Услуга оформлена", "Проверить услуги", false},
+	"waiting":             {"waiting", "Услуга в ожидании", "Следить за статусом", false},
+	"support":             {"support", "Передано менеджеру", "Открыть обращение", false},
+	"document":            {"document", "Документы готовы", "Открыть документы", false},
+	"boarding":            {"boarding", "Посадка открыта", "Открыть билет", false},
+	"cancelling":          {"cancellation", "Отмена в обработке", "Проверить заказ", false},
+	"partially_used":      {"cancellation", "Часть билета использована. Остальные участки действуют", "Проверить заказ", false},
+	"used":                {"cancellation", "Услуга уже использована, отмена недоступна", "Проверить заказ", false},
+	"cancelled":           {"cancellation", "Услуга отменена", "Проверить заказ", false},
+	"refunded":            {"refund", "Возврат подтвержден", "Проверить заказ", false},
+	"delay":               {"delay", "Риск опоздания", "Проверить время отправления в заказе", true},
+	"rescheduled":         {"change", "Рейс перенесен", "Проверить изменения в заказе", true},
+	"flight_cancelled":    {"cancellation", "Рейс отменен", "Связаться с поддержкой", true},
+	"ticket_problem":      {"document", "Требуется проверка билета", "Связаться с поддержкой", true},
+	"reply_required":      {"support", "Менеджер ждет ответа", "Ответить менеджеру в заказе", true},
 }
 
 type Notification struct {
@@ -83,6 +92,18 @@ func (e Event) valid() bool {
 // Record participates in the caller's order transaction. Roll it back on error.
 // EventID identifies a business transition and must be stable across retries.
 func Record(ctx context.Context, tx *sql.Tx, e Event) error {
+	return recordEvent(ctx, tx, e, false)
+}
+
+// ManagerCall ставит только звонок по явному действию сотрудника.
+func ManagerCall(ctx context.Context, tx *sql.Tx, e Event) error {
+	if e.Type != "reply_required" || !e.Verified || !mobile.MatchString(e.Phone) {
+		return ErrInvalid
+	}
+	return recordEvent(ctx, tx, e, true)
+}
+
+func recordEvent(ctx context.Context, tx *sql.Tx, e Event, call bool) error {
 	if !e.valid() {
 		return ErrInvalid
 	}
@@ -118,6 +139,12 @@ func Record(ctx context.Context, tx *sql.Tx, e Event) error {
 	key, err := result.LastInsertId()
 	if err != nil {
 		return err
+	}
+	if call {
+		if _, err = tx.ExecContext(ctx, "UPDATE order_notifications SET manager_at=UTC_TIMESTAMP(6) WHERE id=?", key); err != nil {
+			return err
+		}
+		return RequestCall(ctx, tx, key)
 	}
 	status, due := "created", e.OccurredAt
 	if phone == "" {

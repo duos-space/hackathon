@@ -262,6 +262,36 @@ func TestMySQL(t *testing.T) {
 			t.Fatal("выписан неполный комплект")
 		}
 	})
+	t.Run("paid-cancel-during-issue", func(t *testing.T) {
+		const route = "rail-south"
+		c := client{t, server.URL + "/v1/routes/" + route}
+		prefix := fmt.Sprintf("paid-%d-", time.Now().UnixNano())
+		cmd := Command{Action: "reserve", Version: c.inventory("").Version, Passengers: []string{"a1"}, Hotel: true}
+		b := c.send(prefix+"reserve", "", &cmd, 200)
+		for _, item := range b.Services {
+			defer c.send(prefix+"cleanup-"+item.ID, "", &Command{Action: "cancel", BookingID: b.ID, ServiceID: item.ID}, 200)
+		}
+		issue := Command{Action: "issue", BookingID: b.ID, ServiceID: "hotel"}
+		cancel := Command{Action: "cancelPaid", Version: b.Version, BookingID: b.ID, ServiceID: "hotel"}
+		result := make(chan error, 1)
+		go func() {
+			_, err := s.operation(t.Context(), route, prefix+"issue", &issue, false)
+			result <- err
+		}()
+		c.send(prefix+"cancel", "lost", &cancel, 0)
+		if err := <-result; err != nil && err != errState {
+			t.Fatal(err)
+		}
+		replay := c.send(prefix+"cancel", "", &cancel, 200)
+		if replay.Services[1].Status != "cancelled" || len(replay.Services[1].Documents) > 0 || !replay.Services[1].PaidCancellation {
+			t.Fatal("не подтвержден отзыв ваучера")
+		}
+		c.send(prefix+"late", "", &issue, 409)
+		ticket := c.send(prefix+"ticket", "", &Command{Action: "issue", BookingID: b.ID, ServiceID: "ticket-a1"}, 200)
+		if ticket.Services[0].Status != "issued" || ticket.Services[1].Status != "cancelled" {
+			t.Fatal("отмена отеля заблокировала билет")
+		}
+	})
 	t.Run("delay", func(t *testing.T) {
 		c := client{t, server.URL + "/v1/routes/rail-south"}
 		start := time.Now()
@@ -282,6 +312,12 @@ func TestMySQL(t *testing.T) {
 		c.request("POST", "/operations/"+prefix+"issue", "", issue, &result, 409)
 		if result.Code != "quote_changed" {
 			t.Fatal(result.Code)
+		}
+		after := c.send(prefix+"reserve", "", nil, 200)
+		for _, service := range after.Services {
+			if service.Status != "cancelled" || service.Number != "" || len(service.Documents) > 0 {
+				t.Fatal("сохранен резерв измененного заказа")
+			}
 		}
 		cancel := Command{Action: "cancel", BookingID: b.ID, ServiceID: "ticket-a1"}
 		c.send(prefix+"cancel", "", &cancel, 200)

@@ -37,9 +37,10 @@ type Check struct {
 }
 
 // У демоперевозчика посадка начинается за 20 минут до отправления.
-// Событие симулятора позволяет начать ее раньше.
+// VerifiedServices уже отсеял будущие события симулятора по реальным
+// часам. Расписание может быть остановлено раньше события для показа.
 func boarding(leg inventory.ReservedSegment, now time.Time) string {
-	if leg.BoardingAt != nil && !leg.BoardingAt.After(now) {
+	if leg.BoardingAt != nil && !leg.BoardingAt.IsZero() {
 		return "event"
 	}
 	if !leg.Departure.IsZero() && !now.Before(leg.Departure.Add(-20*time.Minute)) {
@@ -113,8 +114,6 @@ func (r Inspection) Apply(view map[string]any) {
 	view["readiness"] = r.Readiness
 	view["documents"] = r.Documents
 	view["acceptedVersion"] = view["quote"].(Quote).Version
-	view["paidKopecks"] = view["quote"].(Quote).TotalKopecks
-	view["balanceKopecks"] = view["paidKopecks"]
 	for _, item := range view["services"].([]object) {
 		c := r.Services[item["serviceId"].(string)]
 		if c.Status == "" {
@@ -123,8 +122,15 @@ func (r Inspection) Apply(view map[string]any) {
 		item["status"] = c.Status
 		// Допуск к выписке сам по себе не расходует резерв услуги.
 		switch c.Status {
-		case "issued", "booked", "used", "cancelling", "cancelled":
+		case "issued", "booked", "used":
 			item["reservation"] = object{"status": "consumed"}
+		case "cancelled":
+			item["reservation"] = object{"status": "released"}
+			c.Verification = "invalid"
+		case "cancelling":
+			item["reservation"] = object{"status": "releasing"}
+		case "waiting":
+			continue
 		}
 		item["verification"] = c.Verification
 		if c.Verification != "pending" {

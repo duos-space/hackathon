@@ -1,3 +1,4 @@
+import { z } from 'zod'
 import { isText, parseAdventure, type Journey } from '@/api/adventure'
 import type { StaffContext } from './StaffAccess'
 import { findInPages, page, pathId, request } from './staffApi'
@@ -19,10 +20,28 @@ export type Service = {
     passengerId: string; carrier: string; ticketNumber?: string; segments: { from: string; to: string }[]
   }
 }
-export type SupportCase = {
-  caseId: string; orderId: string; serviceId: string; deadline: string
-  status: keyof typeof cases; attempts: unknown[]
+const id = z.string().min(1)
+const caseFields = {
+  caseId: id, orderId: id, status: z.enum(['open', 'in_progress', 'closed']),
+  attempts: z.array(z.unknown()), replacements: z.array(z.unknown()),
 }
+const serviceCase = z.strictObject({ ...caseFields, serviceId: id, deadline: z.iso.datetime({ offset: true }) })
+const paymentCase = z.strictObject({
+  ...caseFields,
+  payment: z.strictObject({
+    paymentId: id, reason: z.enum(['release_unknown', 'unknown_operation', 'payment_unconfirmed']),
+  }),
+})
+const supportCase = z.union([serviceCase, paymentCase, z.strictObject({
+  ...caseFields,
+  refund: z.strictObject({
+    refundId: id, paymentId: id, amountKopecks: z.int().nonnegative(),
+    serviceIds: z.array(id).min(1).refine(ids => new Set(ids).size === ids.length),
+    status: z.enum(['pending', 'checking', 'failed', 'confirmed']),
+  }),
+})])
+export type SupportCase = z.infer<typeof serviceCase>
+export type QueueItem = z.infer<typeof supportCase>
 export type Original = { documentId: string; serviceId: string; version: number }
 type Order = {
   orderId: string; tripId: string; status: keyof typeof orders
@@ -102,9 +121,15 @@ export async function readCard(access: StaffContext, tripId: string, response?: 
   } }
 }
 
-export function findCase(access: StaffContext, orderId: string, service: Service) {
-  return findInPages<SupportCase>(access, '/staff/cases', item =>
-    isText(item?.caseId) && isText(item.serviceId) && isText(item.orderId) && Array.isArray(item.attempts) &&
-    Object.hasOwn(cases, item.status) && isText(item.deadline) && Number.isFinite(Date.parse(item.deadline)),
-  item => item.caseId === service.caseId && item.orderId === orderId && item.serviceId === service.serviceId)
+const validCase = (item: QueueItem) => supportCase.safeParse(item).success
+
+export function readCases(access: StaffContext, cursor?: string) {
+  return page(access, '/staff/cases' + (cursor ? '?' + new URLSearchParams({ cursor }) : ''), validCase)
+}
+
+export async function findCase(access: StaffContext, orderId: string, service: Service) {
+  const match = await findInPages(access, '/staff/cases', validCase,
+    item => 'serviceId' in item && item.caseId === service.caseId &&
+      item.orderId === orderId && item.serviceId === service.serviceId)
+  if (match && 'serviceId' in match) return match
 }
