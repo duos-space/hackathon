@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import userEvent from '@testing-library/user-event'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { App } from '@/App'
-import { empty, form, newSessionResponse, offer } from '@/test/adventure'
+import { empty, form, generation, newSessionResponse, offer, readResponse } from '@/test/adventure'
 import initialForm from '../../../../docs/api/fixtures/form.json'
 import demoRequest from '../../../../docs/api/fixtures/search.json'
 import demoResult from '../../../../docs/api/fixtures/offers-3.json'
@@ -18,7 +18,7 @@ const budget = () => screen.getByLabelText('Бюджет на всех, ₽')
 const duration = () => screen.getByLabelText('Длительность, дней')
 
 function mockServer(state: object = form) {
-  const request = vi.fn().mockResolvedValueOnce(Response.json(state))
+  const request = vi.fn().mockResolvedValueOnce(readResponse(state))
   vi.stubGlobal('fetch', request)
   return request
 }
@@ -78,7 +78,7 @@ it('исправляет несколько полей и отправляет �
   const [url, options] = request.mock.calls[1]!
   expect(url).toBe('/api/v1/adventure/search')
   expect(options).toMatchObject({
-    method: 'PUT', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+    method: 'PUT', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-Adventure-Generation': generation },
   })
   expect(JSON.parse(options.body)).toEqual(demoRequest)
   expect(demoResult.dictionaries.catalogVersion).toBe(initialForm.dictionaries.catalogVersion)
@@ -156,7 +156,7 @@ it.each([0, 1, 2])('после перезагрузки с %i вариантам
 
 it('при потере ответа восстанавливает состояние чтением без повтора записи', async () => {
   const request = mockServer().mockRejectedValueOnce(new TypeError('offline'))
-    .mockResolvedValueOnce(Response.json(empty))
+    .mockResolvedValueOnce(readResponse(empty))
   const user = await openDemo()
   await user.click(searchButton())
   expect(searchButton()).toBeDisabled()
@@ -174,7 +174,7 @@ it.each([
   { ...empty, search: { ...empty.search, durationDays: 4 } },
 ])('дает перечитать данные после некорректного ответа $stage, случай №%#', async state => {
   const user = userEvent.setup()
-  mockServer(state).mockResolvedValueOnce(Response.json(form))
+  mockServer(state).mockResolvedValueOnce(readResponse(form))
   render(<App />)
   await screen.findByRole('alert')
   await user.click(screen.getByRole('button', { name: 'Обновить данные' }))
@@ -184,7 +184,7 @@ it.each([
 it('не подтверждает поиск при пропуске ревизии и сохраняет ввод после чтения исходной версии', async () => {
   const request = mockServer()
     .mockResolvedValueOnce(Response.json({ ...empty, revision: 2 }))
-    .mockResolvedValueOnce(Response.json(form))
+    .mockResolvedValueOnce(readResponse(form))
   const user = await openDemo()
   await user.click(searchButton())
   expect(await screen.findByRole('alert')).toHaveTextContent('Не удалось подтвердить поиск')
@@ -197,7 +197,7 @@ it('не подтверждает поиск при пропуске ревиз�
 it('после 503 сохраняет черновик при той же ревизии и очищает его при замене сессии', async () => {
   const request = mockServer()
     .mockResolvedValueOnce(new Response(null, { status: 503 }))
-    .mockResolvedValueOnce(Response.json(form))
+    .mockResolvedValueOnce(readResponse(form))
     .mockResolvedValueOnce(new Response(null, { status: 503 }))
     .mockResolvedValueOnce(newSessionResponse())
   const user = await openDemo()
@@ -216,12 +216,12 @@ it('после смены каталога в новой сессии не ос�
   const dictionaries = { ...form.dictionaries, catalogVersion: 'demo-v2',
     cities: [{ id: 'moscow', label: 'Москва' }] }
   mockServer().mockResolvedValueOnce(new Response(null, { status: 401 }))
-    .mockResolvedValueOnce(Response.json({ ...form, dictionaries }))
+    .mockResolvedValueOnce(readResponse({ ...form, dictionaries }))
   const user = await openDemo()
   const excluded = () => screen.getByText('Исключить города', { selector: 'summary' })
   expect(excluded()).toHaveTextContent('1')
   await user.click(searchButton())
-  expect(await screen.findByRole('alert')).toHaveTextContent('Сессия завершилась')
+  expect(await screen.findByRole('alert')).toHaveTextContent('Не удалось подтвердить сессию. Обновите данные.')
   await user.click(screen.getByRole('button', { name: 'Обновить данные' }))
   await waitFor(() => expect(searchButton()).toBeEnabled())
   expect(excluded()).not.toHaveTextContent('1')
@@ -231,7 +231,7 @@ it('после смены каталога в новой сессии не ос�
 it('при конфликте загружает новые условия и не повторяет поиск автоматически', async () => {
   const request = mockServer(empty)
     .mockResolvedValueOnce(new Response(null, { status: 409 }))
-    .mockResolvedValueOnce(Response.json({ ...empty, revision: 2, offers: [offer(1)],
+    .mockResolvedValueOnce(readResponse({ ...empty, revision: 2, offers: [offer(1)],
       search: { ...demoSearch, budgetRub: 6000 } }))
   const user = userEvent.setup()
   render(<App />)

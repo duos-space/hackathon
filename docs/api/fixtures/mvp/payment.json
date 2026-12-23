@@ -1,0 +1,8 @@
+{
+  "paymentId": "payment-01",
+  "quoteVersion": 2,
+  "amountKopecks": 900000,
+  "currency": "RUB",
+  "status": "pending",
+  "checkoutUrl": "https://payments.example.invalid/demo/01"
+}

@@ -1,5 +1,7 @@
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
+import { App } from '@/App'
+import { form, journey, readResponse } from '@/test/adventure'
 import { WinterBackground } from './WinterBackground'
 
 function start(reduced = false) {
@@ -109,4 +111,40 @@ it('при сокращении движения загружает только
   expect(current()).toContain('winter-airplane')
   expect(images()).toHaveLength(1)
   expect(screen.queryByRole('button')).toBeNull()
+})
+
+it('сохраняет фокус, бюджет и состояние анкеты при смене фона', async () => {
+  vi.useFakeTimers()
+  const request = vi.fn().mockResolvedValueOnce(readResponse(form))
+  vi.stubGlobal('fetch', request)
+  window.history.replaceState(null, '', '/?search')
+  try {
+    await act(async () => { render(<App />) })
+    const budget = screen.getByLabelText('Бюджет на всех, ₽')
+    fireEvent.change(budget, { target: { value: '45678' } })
+    budget.focus()
+    const images = document.querySelectorAll('.winter-background img')
+    expect(images).toHaveLength(3)
+    images.forEach(image => fireEvent.load(image))
+    await act(() => vi.advanceTimersByTimeAsync(8000))
+    expect(images[1]).toHaveClass('is-current')
+    expect(budget).toHaveFocus()
+    expect(budget).toHaveDisplayValue('45678')
+    expect(request).toHaveBeenCalledTimes(1)
+  } finally {
+    window.history.replaceState(null, '', '/')
+  }
+})
+
+it.each(['travelling', 'finished'] as const)('оставляет статичный фон на этапе %s', async stage => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(readResponse(journey(stage, 5))))
+  window.history.replaceState(null, '', '/?search')
+  try {
+    await act(async () => { render(<App />) })
+    expect(document.querySelector('.journey')).toBeInTheDocument()
+    expect(document.querySelector('.winter-background')).toBeNull()
+    expect(screen.queryByRole('button', { name: /смену фона/ })).toBeNull()
+  } finally {
+    window.history.replaceState(null, '', '/')
+  }
 })

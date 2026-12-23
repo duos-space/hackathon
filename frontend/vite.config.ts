@@ -12,7 +12,10 @@ export default defineConfig({
   },
   envPrefix: [],
   server: {
-    proxy: { '/api': backend, '/health': backend },
+    proxy: {
+      '/api': { target: backend, changeOrigin: false, ws: true },
+      '/health': backend,
+    },
   },
   build: { license: true },
   test: {

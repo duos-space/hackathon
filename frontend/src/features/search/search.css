@@ -3,6 +3,18 @@
   padding: 0 5vw 3rem;
 }
 
+.trip-screen::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: url("../../styles/winter-railway.webp") 65% center / cover;
+}
+
+#root:has(.winter-background) .trip-screen::before {
+  content: none;
+}
+
 #root:has(.trip-screen) .winter-background {
   mask-image: none;
 }
@@ -268,6 +280,7 @@
 }
 
 @media (width >= 64rem) {
+  .trip-screen::before,
   #root:has(.trip-screen) .winter-background {
     position: fixed;
   }

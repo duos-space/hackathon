@@ -1,17 +1,22 @@
 # /// script
 # requires-python = ">=3.10"
-# dependencies = ["PyYAML==6.0.3", "jsonschema==4.25.1"]
+# dependencies = ["PyYAML==6.0.3", "jsonschema==4.25.1", "rfc3339-validator==0.1.4"]
 # ///
 """Проверка общих данных без запуска Go, React и MySQL."""
 
+from collections import Counter
 from copy import deepcopy
-from datetime import date
+from datetime import date, datetime
 import json
 from pathlib import Path
+from decimal import Decimal
 import unittest
 
 from jsonschema import Draft4Validator, FormatChecker, ValidationError
+from referencing import Registry
+from referencing.jsonschema import DRAFT4
 import yaml
+from jsonschema.validators import extend
 
 
 ROOT = Path(__file__).resolve().parent
@@ -34,10 +39,20 @@ def fixture(body, name):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def exact_multiple(validator, divisor, value, schema):
+    # Деление float на 0.01 может давать дробный остаток у целого числа копеек.
+    if validator.is_type(value, "number"):
+        yield from Draft4Validator.VALIDATORS["multipleOf"](
+            validator, Decimal(str(divisor)), Decimal(str(value)), schema)
+
+
+ContractValidator = extend(Draft4Validator, {"multipleOf": exact_multiple})
+
+
 def validate(body, value):
     # Используемые ограничения OpenAPI 3.0 совместимы с JSON Schema Draft 4.
     schema = {"components": SPEC["components"], **media(body)["schema"]}
-    Draft4Validator(schema, format_checker=FormatChecker()).validate(value)
+    ContractValidator(schema, format_checker=FormatChecker()).validate(value)
 
 
 def state(name):
@@ -50,6 +65,9 @@ def check_state(value):
         cities = value["dictionaries"]["cities"]
         forbidden = {city[key].casefold() for city in cities for key in ("id", "label")}
         for offer in value["offers"]:
+            price = offer["priceRub"]
+            if isinstance(price, str) and not "70368744177664.00" <= price <= "90071992547409.91":
+                raise ValueError("Строковая цена вне диапазона точных сумм")
             for text in (offer["offerId"], offer["atmosphere"], *offer["hints"]):
                 if any(token in text.casefold() for token in forbidden):
                     raise ValueError("Код или название города в конверте")
@@ -79,6 +97,21 @@ def check_state(value):
 
 
 class Contract(unittest.TestCase):
+    def test_generation(self):
+        header = GET["responses"]["200"]["headers"]["X-Adventure-Generation"]
+        parameter = SPEC["components"]["parameters"]["Generation"]
+        self.assertTrue(header["required"])
+        self.assertEqual(parameter["name"], "X-Adventure-Generation")
+        self.assertEqual(parameter["in"], "header")
+        self.assertTrue(parameter["required"])
+        self.assertEqual(parameter["schema"], header["schema"])
+        for path, operations in SPEC["paths"].items():
+            for method in ("put", "post"):
+                if method in operations:
+                    with self.subTest(path=path):
+                        self.assertIn({"$ref": "#/components/parameters/Generation"}, operations[method]["parameters"])
+                        self.assertIn("409", operations[method]["responses"])
+
     def test_states(self):
         for name, command in [
             ("form", "restart"), ("revealed", "reveal"),
@@ -130,6 +163,13 @@ class Contract(unittest.TestCase):
         cities, moods, transports = ids("cities"), ids("moods"), ids("transports")
         self.assertLessEqual(set(dictionaries["originCityIds"]), cities)
         demo = fixture(PUT["requestBody"], "search")
+        for field in ("dateFrom", "dateTo"):
+            with self.assertRaises(ValidationError):
+                validate(PUT["requestBody"], {**demo, field: "0000-12-24"})
+        for field in ("durationDays", "budgetRub", "adults", "children", "maxTravelMinutes"):
+            validate(PUT["requestBody"], {**demo, field: 2**53 - 1})
+            with self.assertRaises(ValidationError):
+                validate(PUT["requestBody"], {**demo, field: 2**53})
         self.assertEqual(demo, dict(state("offers-3")["search"], revision=form["revision"]))
         self.assertEqual(state("offers-3")["revision"], demo["revision"] + 1)
         for count in range(4):
@@ -148,8 +188,19 @@ class Contract(unittest.TestCase):
             self.assertEqual(len(offers), count)
             self.assertEqual(len({o["offerId"] for o in offers}), count)
             for offer in offers:
-                self.assertLessEqual(offer["priceRub"], search["budgetRub"])
+                self.assertLessEqual(Decimal(str(offer["priceRub"])), search["budgetRub"])
                 self.assertLessEqual(offer["travelMinutes"], search["maxTravelMinutes"])
+
+    def test_exact_prices(self):
+        page = state("offers-1")
+        page["search"]["budgetRub"] = 90071992547410
+        for price in [0.01, 2.55, 35184372088832.02, "70368744177664.00", "90071992547409.90", "90071992547409.91"]:
+            page["offers"][0]["priceRub"] = price
+            check_state(page)
+        for price in [-1, 0, 0.001, 1.005, 2**46, "5999", "70368744177663.99", "90071992547409.92"]:
+            page["offers"][0]["priceRub"] = price
+            with self.subTest(price=price), self.assertRaises((ValueError, ValidationError)):
+                check_state(page)
 
     def test_restore_empty_offers(self):
         restored = state("offers-0")
@@ -222,6 +273,694 @@ class Contract(unittest.TestCase):
         ]:
             with self.subTest(stage=bad["stage"]), self.assertRaises(ValidationError):
                 check_state(bad)
+
+
+MVP = yaml.safe_load((ROOT / "mvp.yaml").read_text(encoding="utf-8"))
+PATHS = MVP["paths"]
+ORDER = "/api/v1/orders/{orderId}"
+MESSAGES = MVP["x-websocket"]["messages"]
+# Разрешаем ссылки на игру локально, без загрузки схем из сети.
+GAME_SCHEMAS = Registry().with_resource("./openapi.yaml", DRAFT4.create_resource(SPEC))
+
+
+def sample(name):
+    return json.loads((ROOT / "fixtures" / "mvp" / f"{name}.json").read_text(encoding="utf-8"))
+
+
+def check_mvp(schema, value):
+    root = {"components": MVP["components"], **schema}
+    Draft4Validator(root, registry=GAME_SCHEMAS, format_checker=FormatChecker()).validate(value)
+
+
+def check_payment(payment, approval):
+    if (payment["quoteVersion"] != approval["quoteVersion"]
+            or payment["amountKopecks"] != approval["totalKopecks"]
+            or payment["currency"] != approval["currency"]):
+        raise ValueError("Платеж не соответствует подтвержденному расчету")
+
+
+def allocate(amount, bases):
+    """Наибольшие остатки с точным сравнением без дробных копеек."""
+    weights = bases if sum(bases.values()) else dict.fromkeys(bases, 1)
+    denominator = sum(weights.values())
+    parts = {sid: divmod(amount * weight, denominator) for sid, weight in weights.items()}
+    shares = {sid: whole for sid, (whole, _) in parts.items()}
+    priority = sorted(parts, key=lambda sid: (-parts[sid][1], sid))
+    for sid in priority[:amount - sum(shares.values())]:
+        shares[sid] += 1
+    return shares
+
+
+def allocate_discount(amount, bases, totals):
+    """Доли общей скидки за все раунды, включая нули для исчерпанных услуг."""
+    shares = dict.fromkeys(bases, 0)
+    while amount > 0:
+        active = {sid: base for sid, base in bases.items() if totals[sid] > shares[sid]}
+        if not active:
+            raise ValueError("Общая скидка превышает остаток стоимости услуг")
+        for sid, part in allocate(amount, active).items():
+            applied = min(part, totals[sid] - shares[sid])
+            shares[sid] += applied
+            amount -= applied
+    return shares
+
+
+def check_quote(quote):
+    bases = {line["serviceId"]: line["baseKopecks"] for line in quote["lines"]}
+    if len(bases) != len(quote["lines"]):
+        raise ValueError("Повтор строки расчета")
+    totals = bases.copy()
+    adjustments = quote["adjustments"]
+    if len({fee["id"] for fee in adjustments}) != len(adjustments):
+        raise ValueError("Повтор идентификатора начисления")
+
+    def priority(fee):
+        # Сначала все сборы, затем индивидуальные скидки, затем общие по ID.
+        return fee["kind"] == "discount", "serviceId" not in fee, fee["id"]
+
+    for fee in sorted(adjustments, key=priority):
+        discount = fee["kind"] == "discount"
+        if "serviceId" in fee and (fee["shares"] or fee["serviceId"] not in bases):
+            raise ValueError("Некорректное начисление услуги")
+        if fee["included"]:
+            if discount or fee["shares"]:
+                raise ValueError("Включенное начисление не допускает скидку или доли")
+            continue
+        if "serviceId" in fee:
+            shares = {fee["serviceId"]: fee["amountKopecks"]}
+        else:
+            shares = (allocate_discount(fee["amountKopecks"], bases, totals) if discount
+                      else allocate(fee["amountKopecks"], bases))
+            actual = {s["serviceId"]: s["amountKopecks"] for s in fee["shares"]}
+            if len(actual) != len(fee["shares"]) or actual != shares:
+                raise ValueError("Неверные доли общего начисления")
+        for sid, amount in shares.items():
+            totals[sid] += -amount if discount else amount
+            if totals[sid] < 0:
+                raise ValueError("Индивидуальная скидка превышает стоимость услуги")
+    if (totals != {line["serviceId"]: line["totalKopecks"] for line in quote["lines"]}
+            or sum(totals.values()) != quote["totalKopecks"]):
+        raise ValueError("Итоги строк не соответствуют начислениям")
+    if quote["totalKopecks"] < 1:
+        raise ValueError("Итог заказа меньше одной копейки")
+    return totals
+
+
+def check_settlement(order, paid_quote):
+    quote, payment = order["quote"], order["payment"]
+    totals = check_quote(quote)
+    if quote != paid_quote or order["acceptedVersion"] != paid_quote["version"]:
+        raise ValueError("Изменился оплаченный расчет")
+    approval = sample("approve")
+    check_payment(payment, approval)
+    if (payment["paymentId"] != sample("payment")["paymentId"]
+            or payment["quoteVersion"] != quote["version"]
+            or payment["currency"] != quote["currency"]
+            or payment["amountKopecks"] != quote["totalKopecks"]
+            or order["paidKopecks"] != payment["amountKopecks"]):
+        raise ValueError("Оплата не соответствует заказу")
+    if {s["serviceId"] for s in order["services"]} != totals.keys():
+        raise ValueError("Набор услуг не соответствует расчету")
+    refunded = set()
+    for refund in order["refunds"]:
+        ids = refund["serviceIds"]
+        if (refund["paymentId"] != payment["paymentId"] or refund["status"] != "confirmed"
+                or not refunded.isdisjoint(ids) or not set(ids) <= totals.keys()
+                or refund["amountKopecks"] != sum(totals[i] for i in ids)):
+            raise ValueError("Возврат не соответствует оплаченным строкам")
+        refunded.update(ids)
+    if (order["refundedKopecks"] != sum(totals[i] for i in refunded)
+            or order["balanceKopecks"] != order["paidKopecks"] - order["refundedKopecks"]):
+        raise ValueError("Остаток не соответствует возвратам")
+
+
+def check_consents(order):
+    expected = sample("consents")["consents"]
+    records = order["consents"]
+    fields = ("travellerId", "demoProfileId", "policyVersion", "authority")
+    owner = sample("session")["accountId"]
+    for key in ("travellerId", "demoProfileId"):
+        if len({c[key] for c in records}) != len(records):
+            raise ValueError("Повтор пассажира в согласиях")
+    for record, request, passenger in zip(records, expected, order["passengers"], strict=True):
+        if (record["grantedBy"] != owner or record["passengerId"] != passenger["passengerId"]
+                or any(record[key] != request[key] for key in fields)):
+            raise ValueError("Согласие не соответствует запросу или пассажиру")
+
+
+def check_notifications(order):
+    # В общих данных выписка билетов и открытие документов дают по одному событию на группу.
+    # После отмены или успешного повтора услуга уже не в waiting, но событие сохраняется.
+    waited = {s["serviceId"] for s in order["services"] if s["status"] == "waiting" or s["retries"] > 0}
+    recorded = [h.get("serviceId") for h in order["history"] if h["status"] == "waiting"]
+    if Counter(recorded) != Counter(waited):
+        raise ValueError("Неполная или неверная история ожидания услуг")
+    expected = Counter(["payment", "issue", "document", "boarding"])
+    if any(s.get("caseId") for s in order["services"]):
+        expected["support"] = 1
+    if order["refunds"]:
+        expected.update(("cancellation", "refund"))
+    events = order["notifications"]
+    notified = Counter(e.get("serviceId") for e in events if e["kind"] == "waiting")
+    if (len({e["eventId"] for e in events}) != len(events)
+            or notified != Counter(waited)
+            or Counter(e["kind"] for e in events if e["kind"] != "waiting") != expected):
+        raise ValueError("Неполная история уведомлений или повтор события")
+
+
+def check_paid_order(order):
+    """Согласованность трех оплаченных снимков до старта, после сверки возвратов."""
+    passengers = {p["passengerId"] for p in order["passengers"]}
+    services = {s["serviceId"]: s for s in order["services"]}
+    if len(services) != len(order["services"]) or len(passengers) != len(order["passengers"]):
+        raise ValueError("Повтор услуги или пассажира")
+    check_consents(order)
+    check_settlement(order, sample("ready")["quote"])
+    base = {line["serviceId"]: line["baseKopecks"] for line in order["quote"]["lines"]}
+    participants = {}
+    for sid, service in services.items():
+        details = service["details"]
+        if "nights" in details:
+            nights = details["nights"]
+            if len({(n["room"], n["date"]) for n in nights}) != len(nights):
+                raise ValueError("Повтор ночи одного номера")
+            if sum(n["rateKopecks"] for n in nights) != base[sid]:
+                raise ValueError("Стоимость ночей не совпадает с тарифом")
+            participants[sid] = set(details["guestIds"])
+        else:
+            participants[sid] = {details["passengerId"]}
+        if not participants[sid] <= passengers:
+            raise ValueError("Услуга для неизвестного пассажира")
+
+    for doc in order["documents"]:
+        if doc["passengerId"] not in participants.get(doc["serviceId"], set()):
+            raise ValueError("Документ не принадлежит пассажиру услуги")
+        if services[doc["serviceId"]]["status"] not in ("issued", "booked"):
+            raise ValueError("Документ неподтвержденной услуги")
+
+    cancelled = {sid for sid, s in services.items() if s["status"] == "cancelled"}
+    refunded = {sid for r in order["refunds"] if r["status"] == "confirmed" for sid in r["serviceIds"]}
+    if cancelled != refunded:
+        raise ValueError("Возврат не соответствует отмененным услугам")
+    expected_payment = "partially_refunded" if refunded else "confirmed"
+    if order["payment"]["status"] != expected_payment:
+        raise ValueError("Статус платежа не соответствует оплате и возвратам")
+
+    game = services[order["gameServiceId"]]
+    legs = [seg for seg in game["details"].get("segments", [])
+            if seg["segmentId"] == order["gameSegmentId"]]
+    outbound = sample("itinerary")["legs"][0]
+    if (game["status"] != "issued" or len(legs) != 1
+            or any(legs[0][key] != value for key, value in outbound.items())
+            or legs[0]["transport"] != "train" or legs[0]["status"] != "issued"):
+        raise ValueError("Отсутствует действующий билет на игровой поезд")
+    active = [s for s in services.values() if s["status"] != "cancelled"]
+    complete = all(s["status"] == ("booked" if "nights" in s["details"] else "issued")
+                   for s in active)
+    statuses = [h["status"] for h in order["history"] if "serviceId" not in h]
+    expected_status = "complete" if complete else "partial"
+    if order["status"] != expected_status or statuses[-1:] != [expected_status]:
+        raise ValueError("Статус заказа не соответствует услугам или истории")
+    check_notifications(order)
+    ready = complete and all(s["verification"] == "valid" for s in active)
+    gate = order["readiness"]
+    can_start = ready and gate["boarding"] in ("event", "schedule")
+    if gate["canStart"] != can_start or (not gate["reasons"]) != can_start:
+        raise ValueError("Готовность к старту не соответствует услугам или посадке")
+
+
+class MVPContract(unittest.TestCase):
+    def test_shared_examples(self):
+        examples = set()
+
+        def walk(node):
+            if not isinstance(node, dict):
+                return
+            if "examples" in node:
+                for name, link in node["examples"].items():
+                    with self.subTest(name=name):
+                        self.assertEqual(link["externalValue"], f"./fixtures/mvp/{name}.json")
+                        check_mvp(node["schema"], sample(name))
+                        examples.add(name)
+            for child in node.values():
+                walk(child)
+
+        walk(MVP)
+        self.assertEqual(examples, {p.stem for p in (ROOT / "fixtures/mvp").glob("*.json")})
+
+    def test_account_boundary(self):
+        self.assertEqual(MVP["security"], [{"account": []}])
+        for path, methods in PATHS.items():
+            for method, op in methods.items():
+                if op["operationId"] in ("registerAccount", "login"):
+                    continue
+                with self.subTest(path=path, method=method):
+                    security = op.get("security", MVP["security"])
+                    self.assertTrue(security)
+                    self.assertIn("401", op["responses"])
+                    if path == API:
+                        self.assertEqual(security, [{}, {"guest": []}, {"guest": [], "account": []}])
+                        continue
+                    if path in (API + "/search", API + "/reveal"):
+                        self.assertEqual(security, [{"guest": []}])
+                        continue
+                    if path in (API + "/restart", API + "/itinerary"):
+                        self.assertEqual(security, [{"guest": []}, {"guest": [], "account": []}])
+                        if path == API + "/restart":
+                            continue
+                    elif path in (API + "/start", API + "/advance", API + "/answer", API + "/finish"):
+                        self.assertEqual(security, [{"guest": [], "account": []}])
+                        continue
+                    else:
+                        self.assertTrue(all("account" in option for option in security))
+                    self.assertEqual(op["responses"]["403"]["$ref"], "#/components/responses/Forbidden")
+        forbidden = MVP["components"]["responses"]["Forbidden"]["content"]["application/json"]
+        for leak in [dict(sample("forbidden"), orderId="other"), dict(sample("session"), token="test"),
+                     dict(sample("ready"), account_session="test")]:
+            schema = forbidden["schema"] if "code" in leak else {
+                "$ref": "#/components/schemas/" + ("Session" if "role" in leak else "Order")
+            }
+            with self.assertRaises(ValidationError):
+                check_mvp(schema, leak)
+        self.assertEqual(GET["responses"]["200"]["headers"]["X-Adventure-Session-Created"]
+                         ["schema"]["enum"], ["true"])
+        self.assertEqual(state("form")["revision"], 0)
+
+    def test_generation(self):
+        response = PATHS[API]["get"]["responses"]["200"]
+        for name in GET["responses"]["200"]["content"]["application/json"]["examples"]:
+            with self.subTest(example=name):
+                check_mvp(media(response)["schema"], state(name))
+        check_mvp(media(PATHS[API + "/start"]["post"]["responses"]["200"])["schema"],
+                  fixture(START, "started"))
+        header = response["headers"]["X-Adventure-Generation"]
+        self.assertTrue(header["required"])
+        parameters = MVP["components"]["parameters"]
+        generation = parameters["Generation"]
+        self.assertEqual(generation["name"], "X-Adventure-Generation")
+        self.assertEqual(generation["in"], "header")
+        self.assertTrue(generation["required"])
+        self.assertEqual(generation["schema"], header["schema"])
+        check_mvp(header["schema"], "A" * 43)
+        for bad in ["", "A" * 42, "A" * 43 + "=", "A" * 42 + "/"]:
+            with self.assertRaises(ValidationError):
+                check_mvp(header["schema"], bad)
+
+        for path, methods in SPEC["paths"].items():
+            for method in methods.keys() & {"put", "post"}:
+                self.assertIn(method, PATHS[path])
+        for path, methods in PATHS.items():
+            for method, op in methods.items():
+                if not path.startswith(API + "/") and op["operationId"] not in ("bindSelection", "resumeTrip"):
+                    continue
+                with self.subTest(path=path, method=method):
+                    ref = {"$ref": "#/components/parameters/Generation"}
+                    self.assertEqual(op["parameters"].count(ref), 1)
+                    self.assertIn("409", op["responses"])
+                    self.assertTrue(all("guest" in option for option in op["security"]))
+        for path in ("/api/v1/accounts", "/api/v1/session"):
+            op = PATHS[path]["post"]
+            self.assertIn({"$ref": "#/components/parameters/LoginGeneration"}, op["parameters"])
+            self.assertEqual(parameters["LoginGeneration"]["schema"], header["schema"])
+            check_mvp(media(op["requestBody"])["schema"],
+                      dict(login="demo", password="test", guestRevision=2))
+
+    def test_selection_and_group_before_checkout(self):
+        search = fixture(PUT["requestBody"], "search")
+        self.assertEqual(PATHS[API + "/search"]["put"]["requestBody"]["$ref"],
+                         "./openapi.yaml#/paths/~1api~1v1~1adventure~1search/put/requestBody")
+        trips = "/api/v1/trips"
+        revealed = state("revealed")
+        selection = dict(revision=revealed["revision"], expectedAccountId=sample("session")["accountId"])
+        for path in (trips, trips + "/{tripId}/resume"):
+            op = PATHS[path]["post"]
+            self.assertIn("409", op["responses"])
+            schema = media(op["requestBody"])["schema"]
+            check_mvp(schema, selection)
+            for bad in ({"revision": selection["revision"]}, dict(selection, expectedAccountId="")):
+                with self.assertRaises(ValidationError):
+                    check_mvp(schema, bad)
+
+        trip = dict(sample("trip"), adventure=revealed, updatedAt="2026-12-23T10:05:00+03:00")
+        motion = {k: trip[k] for k in ("tripId", "routeVersion", "sequence", "updatedAt", "map")}
+        motion["revision"] = revealed["revision"]
+        position = media(PATHS[trips + "/{tripId}/position"]["get"]["responses"]["200"])["schema"]
+        check_mvp(position, motion)
+        for bad in (dict(motion, sequence=6), dict(motion, adventure=revealed)):
+            with self.assertRaises(ValidationError):
+                check_mvp(position, bad)
+        schema = media(PATHS[trips + "/{tripId}"]["get"]["responses"]["200"])["schema"]
+        check_mvp(schema, trip)
+        legacy = trip.copy()
+        del legacy["itinerary"]
+        del legacy["orderId"]
+        for path, method in [(trips, "post"), (trips + "/{tripId}", "get"), (trips + "/{tripId}/resume", "post")]:
+            response = media(PATHS[path][method]["responses"]["200"])["schema"]
+            check_mvp(response, legacy)
+            for bad in (dict(legacy, itinerary=None), dict(legacy, orderId=trip["orderId"])):
+                with self.assertRaises(ValidationError):
+                    check_mvp(response, bad)
+        del trip["orderId"]
+        check_mvp(schema, trip)
+        self.assertNotIn("search", revealed)
+        for field, category, invalid in [("adults", "adult", 0), ("children", "child", -1)]:
+            self.assertEqual(trip["itinerary"][field], search[field])
+            self.assertEqual(sum(p["category"] == category for p in sample("ready")["passengers"]),
+                             search[field])
+            missing = trip["itinerary"].copy()
+            del missing[field]
+            for bad in (missing, {**missing, field: invalid}):
+                with self.assertRaises(ValidationError):
+                    check_mvp(schema, dict(trip, itinerary=bad))
+
+    def test_staff_access_channel(self):
+        channel = MVP["x-staff-websocket"]
+        self.assertEqual(channel["path"], "/api/v1/staff/access-events")
+        self.assertEqual(channel["security"], [{"account": []}])
+        self.assertLess(0, channel["heartbeatSeconds"])
+        self.assertLess(channel["heartbeatSeconds"], channel["timeoutSeconds"])
+        for frame in (dict(type="active", accountId="manager-01", offlineBinding="staff-01"),
+                      dict(type="revoked")):
+            schema = channel["messages"][frame["type"]]["schema"]
+            check_mvp(schema, frame)
+            for invalid in (dict(frame, tripId="trip-01"), dict(frame, token="test"), {}):
+                with self.assertRaises(ValidationError):
+                    check_mvp(schema, invalid)
+
+    def test_concurrent_updates(self):
+        grants = PATHS["/api/v1/staff/managers/{managerId}/permissions"]["put"]
+        edit = PATHS["/api/v1/staff/trips/{tripId}"]["patch"]
+        manager = sample("manager")
+        self.assertEqual(manager["permissionsVersion"], sample("grants")["permissionsVersion"] + 1)
+        self.assertEqual(manager["permissions"], sample("grants")["permissions"])
+        self.assertIn("permissionsVersion", MVP["components"]["schemas"]["Manager"]["required"])
+        conflict = media(MVP["components"]["responses"]["Conflict"])["schema"]
+        for op, name, key, code in [(grants, "grants", "permissionsVersion", "revision_conflict"),
+                                    (edit, "edit", "quoteVersion", "quote_changed")]:
+            with self.subTest(operation=name):
+                self.assertEqual(op["responses"]["409"]["$ref"], "#/components/responses/Conflict")
+                check_mvp(conflict, dict(code=code, message="Обновите данные."))
+                schema = media(op["requestBody"])["schema"]
+                old = sample(name)
+                old.pop(key)
+                for invalid in (old, {**old, key: 0}, {**old, key: None}):
+                    with self.assertRaises(ValidationError):
+                        check_mvp(schema, invalid)
+
+    def test_explicit_activity(self):
+        op = PATHS["/api/v1/session/activity"]["post"]
+        self.assertNotIn("requestBody", op)
+        self.assertIn("401", op["responses"])
+        self.assertEqual(media(op["responses"]["200"])["schema"],
+                         media(PATHS["/api/v1/session"]["get"]["responses"]["200"])["schema"])
+        before, after = sample("session"), sample("activity")
+        self.assertEqual(after, dict(before, idleExpiresAt=after["idleExpiresAt"]))
+        updated = datetime.fromisoformat(after["idleExpiresAt"])
+        self.assertLess(datetime.fromisoformat(before["idleExpiresAt"]), updated)
+        self.assertLessEqual(updated, datetime.fromisoformat(after["expiresAt"]))
+
+    def test_case_replacement(self):
+        command = PATHS["/api/v1/staff/cases/{caseId}/actions"]["post"]
+        schema = media(command["requestBody"])["schema"]
+        self.assertIn("409", command["responses"])
+        case = sample("cases")["items"][0]
+        partial = sample("partial")
+        pending = next(s for s in partial["services"] if s["status"] == "waiting")
+        self.assertEqual((case["caseId"], case["orderId"], case["serviceId"]),
+                         (pending["caseId"], partial["orderId"], pending["serviceId"]))
+        self.assertEqual([a["number"] for a in case["attempts"]], list(range(pending["retries"] + 1)))
+        replacement = case["replacements"][0]
+        self.assertEqual(sample("replace"), dict(action="replace", replacementId=replacement["replacementId"]))
+        self.assertLess(datetime.fromisoformat(case["attempts"][-1]["occurredAt"]),
+                        datetime.fromisoformat(replacement["validUntil"]))
+        for bad in ({"action": "replace"}, dict(sample("replace"), action="close")):
+            with self.assertRaises(ValidationError):
+                check_mvp(schema, bad)
+
+    def test_consent_and_single_payment(self):
+        payment = PATHS[ORDER + "/payments"]["post"]
+        self.assertIn({"$ref": "#/components/parameters/Key"}, payment["parameters"])
+        self.assertTrue(MVP["components"]["parameters"]["Key"]["required"])
+        self.assertEqual(sample("payment"), sample("retry"))
+        approval = sample("approve")
+        for invalid in [dict(approval, totalKopecks=1.5), dict(approval, currency="USD"),
+                        dict(approval, status="confirmed"), dict(approval, quoteVersion=None)]:
+            with self.assertRaises(ValidationError):
+                check_mvp(media(payment["requestBody"])["schema"], invalid)
+        for name in ("payment", "retry"):
+            check_payment(sample(name), approval)
+        consent = sample("consents")
+        consent["consents"][0]["accepted"] = False
+        with self.assertRaises(ValidationError):
+            check_mvp(media(PATHS[ORDER + "/refresh"]["post"]["requestBody"])["schema"], consent)
+
+    def test_consent_profile_and_authority(self):
+        schema = media(PATHS[ORDER + "/refresh"]["post"]["requestBody"])["schema"]
+        consent = sample("consents")
+        del consent["consents"][0]["demoProfileId"]
+        with self.assertRaises(ValidationError):
+            check_mvp(schema, consent)
+        record = sample("ready")["consents"][0]
+        del record["demoProfileId"]
+        with self.assertRaises(ValidationError):
+            check_mvp({"$ref": "#/components/schemas/ConsentRecord"}, record)
+        for field, value in [("demoProfileId", "other"), ("authority", "representative"),
+                             ("policyVersion", 2), ("passengerId", "a2")]:
+            order = sample("ready")
+            order["consents"][0][field] = value
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "Согласие"):
+                check_consents(order)
+
+    def test_payment_and_refund_mismatch(self):
+        for change in (dict(amountKopecks=900001), dict(quoteVersion=3), dict(currency="USD")):
+            for name in ("payment", "retry"):
+                with self.subTest(name=name, change=change), self.assertRaisesRegex(ValueError, "Платеж"):
+                    check_payment(dict(sample(name), **change), sample("approve"))
+        paid = sample("ready")["quote"]
+        order = sample("cancelled")
+        order["refunds"][0]["amountKopecks"] -= 1
+        order["refundedKopecks"] -= 1
+        order["balanceKopecks"] += 1
+        with self.assertRaisesRegex(ValueError, "Возврат"):
+            check_settlement(order, paid)
+        quote = order["quote"]
+        for index, delta in [(0, 1), (-1, -1)]:
+            quote["adjustments"][0]["shares"][index]["amountKopecks"] += delta
+            quote["lines"][index]["totalKopecks"] += delta
+        with self.assertRaisesRegex(ValueError, "доли"):
+            check_settlement(order, paid)
+        changed = sample("cancelled")
+        # Общая сумма и округленные доли прежние, но тарифы билетов после оплаты изменены.
+        for line, delta in zip(changed["quote"]["lines"][:2], (1, -1)):
+            line["baseKopecks"] += delta
+            line["totalKopecks"] += delta
+        with self.assertRaisesRegex(ValueError, "оплаченный расчет"):
+            check_settlement(changed, paid)
+
+    def test_rounding(self):
+        self.assertEqual(allocate(2, {"c": 0, "b": 0, "a": 0}), {"a": 1, "b": 1, "c": 0})
+        self.assertEqual(allocate(1, {"b": 2, "a": 2}), {"a": 1, "b": 0})
+        self.assertEqual(allocate(1, {"a": 1, "b": 2}), {"a": 0, "b": 1})
+        self.assertEqual(allocate_discount(3, {"a": 2, "b": 0, "c": 0}, {"a": 0, "b": 1, "c": 4}),
+                         {"a": 0, "b": 1, "c": 2})
+
+    def test_invalid_adjustments(self):
+        quote = sample("ready")["quote"]
+        fee, tax = quote["adjustments"]
+        for change in (dict(kind="discount"), dict(id=fee["id"]), dict(shares=fee["shares"])):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                check_quote(dict(quote, adjustments=[fee, dict(tax, **change)]))
+
+    def test_discount_rounds(self):
+        # TC-11.1. После индивидуальных скидок остаются 1, 27, 35 и 100 копеек.
+        # Первая общая скидка исчерпывает три услуги за четыре раунда.
+        def discount(key, amount, shares=(), **fields):
+            return dict(id=key, kind="discount", amountKopecks=amount, included=False,
+                        recipient="Сервис", shares=[dict(serviceId=s, amountKopecks=n)
+                                                   for s, n in zip("abcd", shares)], **fields)
+
+        totals = dict(a=0, b=0, c=0, d=53)
+        quote = dict(version=1, currency="RUB", totalKopecks=53, changes=[],
+                     lines=[dict(serviceId=s, baseKopecks=100, totalKopecks=n)
+                            for s, n in totals.items()],
+                     adjustments=[discount("2", 10, (0, 0, 0, 10)),
+                                  discount("a", 99, serviceId="a"),
+                                  discount("b", 73, serviceId="b"),
+                                  discount("c", 65, serviceId="c"),
+                                  discount("1", 100, (1, 27, 35, 37))])
+        check_mvp({"$ref": "#/components/schemas/Quote"}, quote)
+        self.assertEqual(check_quote(quote), totals)
+        quote["adjustments"].reverse()
+        self.assertEqual(check_quote(quote), totals)
+        # Сохранить сумму каждой скидки и итог каждой услуги, подменив доли.
+        for adjustment, delta in [(quote["adjustments"][0], -1), (quote["adjustments"][-1], 1)]:
+            adjustment["shares"][2]["amountKopecks"] += delta
+            adjustment["shares"][3]["amountKopecks"] -= delta
+        with self.assertRaisesRegex(ValueError, "доли"):
+            check_quote(quote)
+
+    def test_excess_discount(self):
+        # TC-11.2. К первой услуге относится сбор 2 копейки сверх тарифа.
+        quote = dict(version=1, currency="RUB", totalKopecks=0, changes=[],
+                     lines=[dict(serviceId=s, baseKopecks=10, totalKopecks=0) for s in "ab"])
+        fee = dict(id="fee", kind="fee", serviceId="a", amountKopecks=2,
+                   recipient="Сервис", included=False, shares=[])
+        individual = dict(fee, id="sale", kind="discount", amountKopecks=12)
+        common = dict(id="all", kind="discount", amountKopecks=10, included=False,
+                      recipient="Сервис", shares=[dict(serviceId="a", amountKopecks=0),
+                                                 dict(serviceId="b", amountKopecks=10)])
+        quote["adjustments"] = [common, individual, fee]
+        # TC-11.3. Ровно вся стоимость после индивидуальной скидки.
+        with self.assertRaisesRegex(ValueError, "копейки"):
+            check_quote(quote)
+        with self.assertRaises(ValidationError):
+            check_mvp({"$ref": "#/components/schemas/Quote"}, quote)
+        for adjustment, error in [(individual, "Индивидуальная скидка"), (common, "Общая скидка")]:
+            adjustment["amountKopecks"] += 1
+            with self.subTest(discount=adjustment["id"]), self.assertRaisesRegex(ValueError, error):
+                check_quote(quote)
+            adjustment["amountKopecks"] -= 1
+
+        common["amountKopecks"] -= 1
+        common["shares"][1]["amountKopecks"] -= 1
+        quote["lines"][1]["totalKopecks"] = quote["totalKopecks"] = 1
+        self.assertEqual(check_quote(quote), {"a": 0, "b": 1})
+        check_mvp({"$ref": "#/components/schemas/Quote"}, quote)
+
+    def test_minimum_order_amount(self):
+        for schema, fixture_name, field in [
+            ("Itinerary", "itinerary", "totalKopecks"), ("Approval", "approve", "totalKopecks"),
+            ("Payment", "payment", "amountKopecks"),
+        ]:
+            with self.subTest(schema=schema):
+                ref = {"$ref": f"#/components/schemas/{schema}"}
+                value = sample(fixture_name)
+                value[field] = 1
+                check_mvp(ref, value)
+                value[field] = 0
+                with self.assertRaises(ValidationError):
+                    check_mvp(ref, value)
+
+    def test_paid_orders(self):
+        for name in ["ready", "partial", "cancelled"]:
+            with self.subTest(name=name):
+                order = sample(name)
+                self.assertEqual(order["tripId"], sample("trip")["tripId"])
+                self.assertEqual(order["orderId"], sample("trip")["orderId"])
+                check_paid_order(order)
+                self.assertEqual(order["readiness"]["canStart"], name != "partial")
+        pending = [s for s in sample("partial")["services"] if s["status"] == "waiting"]
+        self.assertEqual(len(pending), 1)
+        self.assertEqual(pending[0]["retries"], 5)
+        self.assertIn("caseId", pending[0])
+        self.assertNotIn("nextRetryAt", pending[0])
+        self.assertEqual(sample("cancelled")["refunds"][0]["serviceIds"], [pending[0]["serviceId"]])
+
+    def test_missing_waiting_history(self):
+        for name in ("partial", "cancelled"):
+            order = sample(name)
+            history = [h for h in order["history"] if h["status"] != "waiting"]
+            notifications = [e for e in order["notifications"] if e["kind"] != "waiting"]
+            for events in (notifications, order["notifications"]):
+                with self.subTest(name=name, remaining=len(events)), self.assertRaisesRegex(
+                        ValueError, "история ожидания"):
+                    check_paid_order(dict(order, history=history, notifications=events))
+
+        first_failure = sample("partial")
+        waiting = next(s for s in first_failure["services"] if s["status"] == "waiting")
+        waiting["retries"] = 0
+        del waiting["caseId"]
+        waiting["nextRetryAt"] = "2026-12-23T10:13:01+03:00"
+        first_failure["notifications"] = [e for e in first_failure["notifications"] if e["kind"] != "support"]
+        check_notifications(first_failure)
+        change = next(h for h in first_failure["history"] if h["status"] == "waiting")
+        change["serviceId"] = "s1"
+        with self.assertRaisesRegex(ValueError, "история ожидания"):
+            check_notifications(first_failure)
+
+    def test_waiting_per_service(self):
+        order = sample("partial")
+        hotel_event = next(e for e in order["notifications"] if e["kind"] == "waiting")
+        ticket = order["services"][0]
+        # Билет уже выписан после повтора. Отель все еще в ожидании.
+        ticket["retries"] = 1
+        order["history"].insert(2, dict(status="waiting", serviceId=ticket["serviceId"],
+                                        occurredAt="2026-12-23T10:12:10+03:00"))
+        ticket_event = dict(hotel_event, eventId="waiting-ticket", serviceId=ticket["serviceId"],
+                            occurredAt="2026-12-23T10:12:10+03:00", status="Билет в ожидании")
+        order["notifications"].insert(1, ticket_event)
+        check_mvp({"$ref": "#/components/schemas/Order"}, order)
+        check_paid_order(order)
+
+        for service_id in (hotel_event["serviceId"], "unknown"):
+            ticket_event["serviceId"] = service_id
+            with self.subTest(service_id=service_id), self.assertRaisesRegex(ValueError, "уведомлений"):
+                check_paid_order(order)
+        del ticket_event["serviceId"]
+        with self.assertRaisesRegex(ValueError, "уведомлений"):
+            check_notifications(order)
+        with self.assertRaises(ValidationError):
+            check_mvp({"$ref": "#/components/schemas/Notification"}, ticket_event)
+        with self.assertRaises(ValidationError):
+            check_mvp({"$ref": "#/components/schemas/Notification"}, dict(hotel_event, kind="payment"))
+
+    def test_missing_notifications(self):
+        for name in ("ready", "partial", "cancelled"):
+            order = sample(name)
+            events = order["notifications"]
+            with self.assertRaisesRegex(ValueError, "уведомлений"):
+                check_paid_order(dict(order, notifications=[]))
+            for event in events:
+                remaining = [e for e in events if e != event]
+                with self.subTest(name=name, missing=event["kind"]), self.assertRaises(ValueError):
+                    check_notifications(dict(order, notifications=remaining))
+
+    def test_inconsistent_paid_orders(self):
+        outbound = sample("ready")
+        outbound["services"][0]["details"]["segments"][0]["status"] = "cancelled"
+        closed = sample("ready")
+        closed["readiness"].update(boarding="closed", reasons=["boarding_closed"])
+        failed = sample("ready")
+        failed["payment"]["status"] = "failed"
+        foreign = sample("ready")
+        foreign["documents"][0]["passengerId"] = "unknown"
+        wrong_ticket = sample("ready")
+        wrong_ticket["documents"][0]["passengerId"] = "a2"
+        booked = sample("cancelled")
+        booked["services"][-1]["status"] = "booked"
+        price = sample("ready")
+        price["services"][-1]["details"]["nights"][0]["rateKopecks"] += 100
+        pending = dict(sample("partial"), status="complete")
+        pending["history"][-1]["status"] = "complete"
+        inbound = dict(sample("ready"), gameSegmentId="leg-2")
+        for order, reason in [(pending, "Статус заказа"), (inbound, "игровой поезд"),
+                              (outbound, "игровой поезд"),
+                              (closed, "Готовность"), (failed, "Статус платежа"),
+                              (foreign, "Документ"), (wrong_ticket, "Документ"),
+                              (booked, "Возврат"), (price, "Стоимость ночей")]:
+            with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, reason):
+                check_paid_order(order)
+
+    def test_resume_and_movement(self):
+        trip, request, event = map(sample, ["trip", "subscribe", "position"])
+        self.assertEqual(trip["adventure"], fixture(START, "started"))
+        self.assertEqual(trip["itinerary"], sample("itinerary"))
+        self.assertEqual(request["tripId"], trip["tripId"])
+        self.assertEqual(request["after"], trip["sequence"])
+        self.assertEqual(event["tripId"], request["tripId"])
+        self.assertEqual(event["sequence"], request["after"] + 1)
+        self.assertEqual(event["position"], trip["adventure"]["position"] + 1)
+        self.assertEqual(event["revision"], trip["adventure"]["revision"] + 1)
+        points = trip["map"]["points"]
+        self.assertEqual([p["pointId"] for p in points],
+                         [p["pointId"] for p in trip["adventure"]["route"]["points"]])
+        self.assertEqual(points[0], dict(event["coordinates"], pointId=event["pointId"]))
+        self.assertIn("date-time", FormatChecker().checkers)
+        for invalid in [dict(event, occurredAt="invalid"), dict(event, occurredAt="2026-12-24T08:01:00"),
+                        dict(event, position=6), dict(event, sequence=0),
+                        dict(event, coordinates={"lat": 91, "lon": 0}), dict(event, story="закрыто")]:
+            with self.assertRaises(ValidationError):
+                check_mvp(MESSAGES["position"]["schema"], invalid)
 
 
 if __name__ == "__main__":
