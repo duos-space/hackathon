@@ -325,6 +325,13 @@ func checkCheckout(t *testing.T, outcome string) {
 	}
 	request("POST", path+"/payments", fmt.Sprintf(`{"quoteVersion":1,"totalKopecks":%d,"currency":"RUB"}`, plan.Total), "pay", 409, nil)
 	body := fmt.Sprintf(`{"quoteVersion":2,"totalKopecks":%d,"currency":"RUB"}`, order.Quote.TotalKopecks)
+	if strings.HasPrefix(outcome, "payment-") {
+		provider := &testProvider{}
+		var b repository.Billing
+		api, b = billingRoutes(db, versions, holds.source, config.DefaultLimits(), holds, provider, make(chan struct{}, 1))
+		checkPayment(t, b, provider, holds, token, id, order.Quote.TotalKopecks, outcome, request)
+		return
+	}
 	request("POST", path+"/payments", body, "pay", 503, nil)
 	if !holds.held {
 		t.Fatal("собственные места исключены")

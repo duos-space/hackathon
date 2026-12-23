@@ -1,6 +1,8 @@
 package handler
 
 import (
+	"encoding/json"
+	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -69,6 +71,9 @@ func (a Accounts) orderCommand(w http.ResponseWriter, r *http.Request) (any, err
 			result, e = p.Order(id)
 			return e
 		})
+		if err == nil {
+			a.wakeBilling()
+		}
 		return result, err
 	}
 	key, err := operationKey(r)
@@ -96,7 +101,7 @@ func (a Accounts) orderCommand(w http.ResponseWriter, r *http.Request) (any, err
 		if in.Version == 0 || in.Version > 1<<53-1 || in.Total <= 0 || in.Total > 1<<53-1 || in.Currency != "RUB" {
 			return nil, model.ErrInvalidInput
 		}
-		return c.Approve(ctx, token, key, id, in, a.Payment)
+		return (repository.Billing{Checkout: c, Provider: a.Provider}).Start(ctx, token, key, id, in)
 	}
 	in := repository.Refresh{OrderID: id}
 	if err = decodeAccount(w, r, parameters{"quoteVersion": &in.Version, "consents": &in.Consents}); err != nil {
@@ -106,4 +111,26 @@ func (a Accounts) orderCommand(w http.ResponseWriter, r *http.Request) (any, err
 		return nil, model.ErrInvalidInput
 	}
 	return c.Refresh(ctx, token, key, in)
+}
+
+// Недоверенное уведомление может только разбудить обработчик уже созревших
+// операций. ID, суммы и статусы в нем никогда не используются как доказательство.
+func (a Accounts) paymentNotification(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<10))
+	var in struct{ Type, Event string }
+	if err != nil || json.Unmarshal(raw, &in) != nil || in.Type != "notification" ||
+		(in.Event != "payment.succeeded" && in.Event != "payment.canceled" && in.Event != "refund.succeeded") {
+		accountError(w, model.ErrInvalidInput)
+		return
+	}
+	a.wakeBilling()
+	w.WriteHeader(http.StatusOK)
+}
+
+func (a Accounts) wakeBilling() {
+	select {
+	case a.Wake <- struct{}{}:
+	default:
+	}
 }

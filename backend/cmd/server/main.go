@@ -18,6 +18,7 @@ import (
 	"github.com/duos-space/hackathon/backend/internal/handler"
 	"github.com/duos-space/hackathon/backend/internal/inventory"
 	"github.com/duos-space/hackathon/backend/internal/notification"
+	"github.com/duos-space/hackathon/backend/internal/payments"
 	"github.com/duos-space/hackathon/backend/internal/repository"
 	"github.com/duos-space/hackathon/backend/internal/service"
 	"github.com/go-sql-driver/mysql"
@@ -66,7 +67,12 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	h := routesWithLimits(db, routesCatalog, source, limits, supplier)
+	provider, err := payments.New(os.Getenv("YOOKASSA_SHOP_ID"), os.Getenv("YOOKASSA_SECRET_KEY"), os.Getenv("YOOKASSA_RETURN_URL"))
+	if err != nil {
+		return err
+	}
+	wake := make(chan struct{}, 1)
+	h, billing := billingRoutes(db, routesCatalog, source, limits, supplier, provider, wake)
 	dist, err := os.OpenRoot("../frontend/dist")
 	if err == nil {
 		defer dist.Close()
@@ -76,6 +82,9 @@ func run() error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if provider != nil {
+		go billing.Run(ctx, wake)
+	}
 	if os.Getenv("SUPPLIER_URL") != "" {
 		cleanup := repository.Checkout{Accounts: repository.Accounts{DB: db}, Supplier: supplier}
 		go cleanup.RunCleanup(ctx)
@@ -126,6 +135,11 @@ func routesWithInventory(db *sql.DB, versions *catalog.Catalog, source inventory
 }
 
 func routesWithLimits(db *sql.DB, versions *catalog.Catalog, source inventory.Source, limits config.SessionLimits, supplier checkout.Supplier) http.Handler {
+	h, _ := billingRoutes(db, versions, source, limits, supplier, nil, nil)
+	return h
+}
+
+func billingRoutes(db *sql.DB, versions *catalog.Catalog, source inventory.Source, limits config.SessionLimits, supplier checkout.Supplier, provider payments.Provider, wake chan<- struct{}) (http.Handler, repository.Billing) {
 	if versions == nil {
 		versions = &catalog.Catalog{}
 	}
@@ -140,11 +154,11 @@ func routesWithLimits(db *sql.DB, versions *catalog.Catalog, source inventory.So
 	mux.Handle("GET /health", handler.Health(checkSchema, versions.Ready))
 	game := service.Adventure{Catalog: versions, Inventory: source}
 	sessions := repository.Sessions{DB: db, CatalogVersion: versions.CurrentVersion(), ValidState: game.ValidState}
-	accounts := handler.Accounts{Supplier: supplier, Game: game, Store: repository.Accounts{DB: db, Limits: limits, Games: sessions}, Events: &handler.AccessEvents{}}
+	accounts := handler.Accounts{Provider: provider, Wake: wake, Supplier: supplier, Game: game, Store: repository.Accounts{DB: db, Limits: limits, Games: sessions}, Events: &handler.AccessEvents{}}
 	accounts.Register(mux)
 	adventure := handler.Adventure{Store: sessions, Game: game}
 	mux.Handle("/api/v1/", adventure.Handler())
-	return mux
+	return mux, repository.Billing{Checkout: repository.Checkout{Accounts: accounts.Store, Game: game, Supplier: supplier}, Provider: provider}
 }
 
 func serve(ctx context.Context, listener net.Listener, h http.Handler) error {
