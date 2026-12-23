@@ -1,8 +1,14 @@
 import { useEffect, useState } from 'react'
 import { AppShell } from '@/components/AppShell'
 import { ConnectionStatus, type ConnectionState } from '@/components/ConnectionStatus'
+import { SearchScreen } from '@/features/search/SearchScreen'
 
 export function App() {
+  const search = new URLSearchParams(window.location.search).has('search')
+  return <AppShell>{search ? <SearchScreen /> : <HealthCheck />}</AppShell>
+}
+
+function HealthCheck() {
   const [state, setState] = useState<ConnectionState>({ status: 'loading' })
 
   useEffect(() => {
@@ -34,9 +40,5 @@ export function App() {
     }
   }, [state.status])
 
-  return (
-    <AppShell>
-      <ConnectionStatus state={state} onRetry={() => setState({ status: 'loading' })} />
-    </AppShell>
-  )
+  return <ConnectionStatus state={state} onRetry={() => setState({ status: 'loading' })} />
 }

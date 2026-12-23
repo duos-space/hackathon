@@ -52,7 +52,14 @@ export function ConnectionStatus({ state, onRetry }: ConnectionStatusProps) {
         <h1 className="text-balance font-[750] tracking-[-0.035em]">{title}</h1>
         <p className="mx-auto mt-[min(2svh,1rem)] max-w-[26em] text-balance">{description}</p>
       </div>
+      {state.status === 'ready' && (
+        <Button asChild className="mt-5">
+          <a href="?search">Заполнить анкету</a>
+        </Button>
+      )}
       <Button
+        variant={state.status === 'ready' ? 'outline' : 'default'}
+        size={state.status === 'ready' ? 'sm' : 'default'}
         className="mt-[min(3.5svh,1.75rem)] px-5 text-base shadow-lg shadow-blue-950/25 sm:px-8 sm:text-lg"
         aria-disabled={pending}
         onClick={pending ? undefined : onRetry}
