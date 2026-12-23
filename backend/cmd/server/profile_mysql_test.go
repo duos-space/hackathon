@@ -279,7 +279,7 @@ func TestMySQLProfile(t *testing.T) {
 	if fresh.Stage != "form" || fresh.Route != nil || abandoned.Header().Get("X-Adventure-Session-Created") != "true" {
 		t.Fatal("прежний браузер получил личную игру")
 	}
-	newHash := sha256.Sum256([]byte(abandoned.Result().Cookies()[0].Value))
+	newHash := sha256.Sum256([]byte(replacementCookie(t, abandoned).Value))
 	t.Cleanup(func() { exec("DELETE FROM adventures WHERE session_hash=?", newHash[:]) })
 	rev := int(again.Adventure.Revision)
 	for range 4 {

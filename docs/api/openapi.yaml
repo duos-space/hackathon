@@ -2,7 +2,7 @@ openapi: 3.0.3
 info:
   title: Туту Приключение
   version: 0.4.0
-  description: Реализованы проверка готовности, чтение сессии, подбор конвертов, раскрытие маршрута, старт, продвижение, завершение и перезапуск. Для приема ответов описан проект контракта MVP.
+  description: Реализованы проверка готовности, чтение сессии, подбор конвертов, раскрытие маршрута, старт, продвижение, проверка ответов, завершение и перезапуск.
 servers:
   - url: /
 paths:
@@ -47,7 +47,7 @@ paths:
               description: Только при создании новой гостевой сессии, включая замену потерянной сессии без промежуточного 401.
               schema: { type: string, enum: ['true'] }
             Set-Cookie:
-              description: adventure_session с HttpOnly, SameSite=Lax, Path=/api/v1 и Secure при HTTPS
+              description: adventure_session с HttpOnly, SameSite=Lax, Path=/api/v1 и Secure при HTTPS. При замене старой cookie дополнительные заголовки Set-Cookie удаляют ее на перекрывающих путях своего хоста.
               schema: { type: string }
           content:
             application/json:
