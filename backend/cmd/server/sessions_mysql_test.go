@@ -41,6 +41,32 @@ func TestBundledCatalog(t *testing.T) {
 	}
 }
 
+// Сохраняем реальный каталог начальной сессии, даже если его справочники
+// отличаются от синтетических данных в testVersions.
+func withNextVersion(t *testing.T, pinned string) *catalog.Catalog {
+	t.Helper()
+	raw, err := os.ReadFile("internal/catalog/data/" + pinned + ".json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var d testdata.Dataset
+	if err := json.Unmarshal(raw, &d); err != nil {
+		t.Fatal(err)
+	}
+	old := testdata.Files(t, d)
+	d.Dictionaries.CatalogVersion = "test-next"
+	if pinned == d.Dictionaries.CatalogVersion {
+		d.Dictionaries.CatalogVersion = "test-alternate"
+	}
+	files := testdata.Files(t, d)
+	files[pinned+".json"] = old[pinned+".json"]
+	versions, err := catalog.Load(files, os.DirFS("../frontend/public"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return versions
+}
+
 // Только на отдельной тестовой MySQL с примененной миграцией.
 // Все записи этого теста ограничены созданным им случайным ключом.
 func TestMySQLSessions(t *testing.T) {
@@ -49,7 +75,8 @@ func TestMySQLSessions(t *testing.T) {
 	}
 	db, offline := testDatabase(t)
 	versions := bundledCatalog(t)
-	demo, err := versions.Dictionaries("demo-v1")
+	pinned := versions.CurrentVersion()
+	demo, err := versions.Dictionaries(pinned)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,12 +86,14 @@ func TestMySQLSessions(t *testing.T) {
 	if ready.Code != http.StatusOK {
 		t.Fatalf("с каталогом сборки GET /health вернул %d", ready.Code)
 	}
+	var generation string
 	request := func(cookie *http.Cookie, body string) *httptest.ResponseRecorder {
 		const url = "https://demo.test/api/v1/adventure"
 		r := httptest.NewRequest("GET", url, nil)
 		if body != "" {
 			r = httptest.NewRequest("POST", url+"/restart", strings.NewReader(body))
 			r.Header.Set("Origin", "https://demo.test")
+			r.Header.Set("X-Adventure-Generation", generation)
 			r.Header.Set("Content-Type", "application/json")
 		}
 		if cookie != nil {
@@ -100,8 +129,9 @@ func TestMySQLSessions(t *testing.T) {
 
 	first := request(nil, "")
 	check(first, 200, "", 0)
+	generation = first.Header().Get("X-Adventure-Generation")
 	cookies := first.Result().Cookies()
-	if len(cookies) != 1 || first.Header().Get("X-Adventure-Session-Created") != "true" {
+	if generation == "" || len(cookies) != 1 || first.Header().Get("X-Adventure-Session-Created") != "true" {
 		t.Fatal("нет сессионной cookie или признака создания сессии")
 	}
 	cookie := cookies[0]
@@ -115,7 +145,7 @@ func TestMySQLSessions(t *testing.T) {
 			t.Error("не удалось убрать тестовую сессию")
 		}
 	})
-	versions = testVersions(t, "demo-v2", "demo-v1")
+	versions = withNextVersion(t, pinned)
 	h = routes(db, versions)
 	again := request(cookie, "")
 	check(again, 200, "", 0)
@@ -156,7 +186,7 @@ func TestMySQLSessions(t *testing.T) {
 	store := repository.Sessions{
 		DB: db, CatalogVersion: versions.CurrentVersion(),
 		ValidState: func(id string, state model.State) bool {
-			return id == "demo-v1" && (reflect.DeepEqual(state, model.InitialState()) || reflect.DeepEqual(state, trip))
+			return id == pinned && (reflect.DeepEqual(state, model.InitialState()) || reflect.DeepEqual(state, trip))
 		},
 	}
 	_, err = store.Change(ctx, key, 1, func(model.Session) (model.State, error) { return trip, nil })
@@ -177,16 +207,16 @@ func TestMySQLSessions(t *testing.T) {
 		t.Fatal("отмена запроса не остановила запись")
 	}
 	saved, err := store.Read(ctx, key)
-	if err != nil || saved.CatalogVersion != "demo-v1" || !reflect.DeepEqual(saved.State, trip) || saved.Revision != 2 {
+	if err != nil || saved.CatalogVersion != pinned || !reflect.DeepEqual(saved.State, trip) || saved.Revision != 2 {
 		t.Fatal("откат не сохранил поездку")
 	}
 	reset, err := store.Change(ctx, key, 2, model.Restart)
-	if err != nil || reset.CatalogVersion != "demo-v1" || !reflect.DeepEqual(reset.State, model.InitialState()) || reset.Revision != 3 {
+	if err != nil || reset.CatalogVersion != pinned || !reflect.DeepEqual(reset.State, model.InitialState()) || reset.Revision != 3 {
 		t.Fatal("поездка не очищена")
 	}
 	check(request(cookie, ""), 200, "", 3)
 
-	h = routes(db, testVersions(t, "demo-v2"))
+	h = routes(db, testVersions(t, versions.CurrentVersion()))
 	check(request(cookie, ""), 503, "unavailable", 0)
 	check(request(cookie, `{"revision":3}`), 503, "unavailable", 0)
 	h = routes(db, versions)
@@ -196,11 +226,11 @@ func TestMySQLSessions(t *testing.T) {
 		schema         int
 		catalog, state string
 	}{
-		{2, "demo-v1", `{"stage":"form","position":0}`},
+		{2, pinned, `{"stage":"form","position":0}`},
 		{1, "unknown", `{"stage":"form","position":0}`},
-		{1, "demo-v1", `{"stage":"form","position":null}`},
-		{1, "demo-v1", `{"stage":"form","position":0,"unknown":true}`},
-		{1, "demo-v1", `{"stage":"form","position":4}`},
+		{1, pinned, `{"stage":"form","position":null}`},
+		{1, pinned, `{"stage":"form","position":0,"unknown":true}`},
+		{1, pinned, `{"stage":"form","position":4}`},
 	} {
 		_, err = db.ExecContext(ctx, `UPDATE adventures SET schema_version=?, catalog_version=?, state=? WHERE session_hash=?`, tc.schema, tc.catalog, tc.state, key[:])
 		if err != nil {

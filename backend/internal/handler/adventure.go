@@ -16,6 +16,14 @@ import (
 )
 
 const sessionCookie = "adventure_session"
+const generationHeader = "X-Adventure-Generation"
+
+// Публичная метка стабильна для всех вкладок и экземпляров сервера.
+// Метка не раскрывает клиентскому коду значение HttpOnly cookie и ключ строки MySQL.
+func generation(key [32]byte) string {
+	digest := sha256.Sum256(key[:])
+	return base64.RawURLEncoding.EncodeToString(digest[:])
+}
 
 type SessionStore interface {
 	Create(context.Context, [32]byte) (model.Session, error)
@@ -86,6 +94,9 @@ func (a Adventure) get(w http.ResponseWriter, r *http.Request) {
 	if key, ok := sessionKey(r); ok {
 		session, err := a.Store.Read(r.Context(), key)
 		if !errors.Is(err, model.ErrSessionRequired) {
+			if err == nil {
+				w.Header().Set(generationHeader, generation(key))
+			}
 			a.respond(w, session, err)
 			return
 		}
@@ -93,8 +104,10 @@ func (a Adventure) get(w http.ResponseWriter, r *http.Request) {
 	var random [32]byte
 	rand.Read(random[:])
 	token := base64.RawURLEncoding.EncodeToString(random[:])
-	session, err := a.Store.Create(r.Context(), sha256.Sum256([]byte(token)))
+	key := sha256.Sum256([]byte(token))
+	session, err := a.Store.Create(r.Context(), key)
 	if err == nil {
+		w.Header().Set(generationHeader, generation(key))
 		w.Header().Set("X-Adventure-Session-Created", "true")
 		http.SetCookie(w, &http.Cookie{
 			Name: sessionCookie, Value: token, Path: "/api/v1",

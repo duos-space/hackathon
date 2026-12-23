@@ -13,7 +13,7 @@ it('передает перезапуск через Vite с исходными 
       return
     }
     res.end(JSON.stringify({
-      host, origin, cookie, method: req.method, path: req.url, body: await text(req),
+      host, origin, cookie, generation: req.headers['x-adventure-generation'], method: req.method, path: req.url, body: await text(req),
     }))
   })
   backend.listen(0, '127.0.0.1')
@@ -44,12 +44,13 @@ it('передает перезапуск через Vite с исходными 
   const { host, origin } = new URL(url)
   const path = '/api/v1/adventure/restart'
   const cookie = 'adventure_session=test'
+  const generation = 'a'.repeat(43)
   const body = JSON.stringify({ revision: 0 })
   const response = await fetch(origin + path, {
     method: 'POST',
-    headers: { origin, cookie, 'Content-Type': 'application/json', 'Sec-Fetch-Site': 'same-origin' },
+    headers: { origin, cookie, 'X-Adventure-Generation': generation, 'Content-Type': 'application/json', 'Sec-Fetch-Site': 'same-origin' },
     body,
   })
   expect(response.status).toBe(200)
-  expect(await response.json()).toEqual({ host, origin, cookie, method: 'POST', path, body })
+  expect(await response.json()).toEqual({ host, origin, cookie, generation, method: 'POST', path, body })
 })

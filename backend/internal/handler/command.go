@@ -122,7 +122,15 @@ func (a Adventure) command(prepare func(parameters) model.Command) http.HandlerF
 			a.respond(w, model.Session{}, problems)
 			return
 		}
-		session, err := a.Store.Change(r.Context(), key, revision, apply)
+		// После смены общей cookie ревизии двух разных поездок могут совпасть.
+		// Проверяем метку под блокировкой после проверки существования сессии.
+		values := r.Header.Values(generationHeader)
+		session, err := a.Store.Change(r.Context(), key, revision, func(s model.Session) (model.State, error) {
+			if len(values) != 1 || values[0] != generation(key) {
+				return model.State{}, model.ErrRevisionConflict
+			}
+			return apply(s)
+		})
 		a.respond(w, session, err)
 	}
 }
