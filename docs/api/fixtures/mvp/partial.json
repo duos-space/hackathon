@@ -221,6 +221,7 @@
     }
   ],
   "gameServiceId": "s1",
+  "gameSegmentId": "leg-1",
   "documents": [
     {"documentId":"d1","serviceId":"s1","passengerId":"a1","version":1,"kind":"receipt","checkedAt":"2026-12-24T07:40:00+03:00"},
     {"documentId":"d2","serviceId":"s2","passengerId":"a2","version":1,"kind":"receipt","checkedAt":"2026-12-24T07:40:00+03:00"},

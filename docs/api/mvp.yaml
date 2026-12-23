@@ -39,12 +39,123 @@ x-websocket:
           pointId: { $ref: '#/components/schemas/Id' }
           coordinates: { $ref: '#/components/schemas/Coordinate' }
 paths:
+  /api/v1/adventure:
+    get:
+      operationId: getAdventure
+      summary: Прочитать игру и поколение сессии этой вкладки
+      security: [{}, { guest: [] }, { guest: [], account: [] }]
+      responses:
+        '200':
+          description: Без обеих сессий владельца привязанная игра недоступна. Новый гость получает пустую форму.
+          headers:
+            X-Adventure-Generation:
+              required: true
+              description: Сохранить вместе со снимком до следующего успешного чтения.
+              schema: { $ref: '#/components/schemas/Generation' }
+            X-Adventure-Session-Created:
+              description: Только при создании гостевой сессии, включая замену без 401.
+              schema: { type: string, enum: ['true'] }
+            Set-Cookie:
+              description: При создании гостевой сессии выдается adventure_session.
+              schema: { type: string }
+          content:
+            application/json:
+              schema: { $ref: './openapi.yaml#/components/schemas/Adventure' }
+        '401': { $ref: './openapi.yaml#/components/responses/Unauthorized' }
+        '503': { $ref: './openapi.yaml#/components/responses/Unavailable' }
+  /api/v1/adventure/search:
+    put:
+      operationId: searchDestinations
+      summary: Подобрать направления
+      security: [{ guest: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/Generation' }
+      requestBody: { $ref: './openapi.yaml#/paths/~1api~1v1~1adventure~1search/put/requestBody' }
+      responses:
+        '200': { $ref: './openapi.yaml#/paths/~1api~1v1~1adventure~1search/put/responses/200' }
+        '401': { $ref: './openapi.yaml#/components/responses/Unauthorized' }
+        '409': { $ref: './openapi.yaml#/components/responses/Conflict' }
+        '422': { $ref: './openapi.yaml#/components/responses/Invalid' }
+        '503': { $ref: './openapi.yaml#/components/responses/Unavailable' }
+  /api/v1/adventure/reveal:
+    post:
+      operationId: revealDestination
+      summary: Раскрыть конверт
+      security: [{ guest: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/Generation' }
+      requestBody: { $ref: './openapi.yaml#/paths/~1api~1v1~1adventure~1reveal/post/requestBody' }
+      responses:
+        '200': { $ref: './openapi.yaml#/paths/~1api~1v1~1adventure~1reveal/post/responses/200' }
+        '401': { $ref: './openapi.yaml#/components/responses/Unauthorized' }
+        '409': { $ref: './openapi.yaml#/components/responses/Conflict' }
+        '422': { $ref: './openapi.yaml#/components/responses/Invalid' }
+        '503': { $ref: './openapi.yaml#/components/responses/Unavailable' }
+  /api/v1/adventure/advance:
+    post:
+      operationId: advanceTrip
+      summary: Открыть следующую точку
+      security: [{ guest: [], account: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/Generation' }
+      requestBody: { $ref: './openapi.yaml#/components/requestBodies/Command' }
+      responses:
+        '200': { $ref: './openapi.yaml#/components/responses/InTransit' }
+        '401': { $ref: './openapi.yaml#/components/responses/Unauthorized' }
+        '409': { $ref: './openapi.yaml#/components/responses/Conflict' }
+        '422': { $ref: './openapi.yaml#/components/responses/Invalid' }
+        '503': { $ref: './openapi.yaml#/components/responses/Unavailable' }
+  /api/v1/adventure/answer:
+    post:
+      operationId: submitAnswer
+      summary: Ответить на задание
+      security: [{ guest: [], account: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/Generation' }
+      requestBody: { $ref: './openapi.yaml#/paths/~1api~1v1~1adventure~1answer/post/requestBody' }
+      responses:
+        '200': { $ref: './openapi.yaml#/components/responses/InTransit' }
+        '401': { $ref: './openapi.yaml#/components/responses/Unauthorized' }
+        '409': { $ref: './openapi.yaml#/components/responses/Conflict' }
+        '422': { $ref: './openapi.yaml#/components/responses/Invalid' }
+        '503': { $ref: './openapi.yaml#/components/responses/Unavailable' }
+  /api/v1/adventure/finish:
+    post:
+      operationId: finishTrip
+      summary: Завершить поездку
+      security: [{ guest: [], account: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/Generation' }
+      requestBody: { $ref: './openapi.yaml#/components/requestBodies/Command' }
+      responses:
+        '200': { $ref: './openapi.yaml#/paths/~1api~1v1~1adventure~1finish/post/responses/200' }
+        '401': { $ref: './openapi.yaml#/components/responses/Unauthorized' }
+        '409': { $ref: './openapi.yaml#/components/responses/Conflict' }
+        '422': { $ref: './openapi.yaml#/components/responses/Invalid' }
+        '503': { $ref: './openapi.yaml#/components/responses/Unavailable' }
+  /api/v1/adventure/restart:
+    post:
+      operationId: restartAdventure
+      summary: Перезапустить игру. После привязки нужны обе сессии владельца
+      security: [{ guest: [] }, { guest: [], account: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/Generation' }
+      requestBody: { $ref: './openapi.yaml#/components/requestBodies/Command' }
+      responses:
+        '200': { $ref: './openapi.yaml#/paths/~1api~1v1~1adventure~1restart/post/responses/200' }
+        '401': { $ref: './openapi.yaml#/components/responses/Unauthorized' }
+        '409': { $ref: './openapi.yaml#/components/responses/Conflict' }
+        '422': { $ref: './openapi.yaml#/components/responses/Invalid' }
+        '503': { $ref: './openapi.yaml#/components/responses/Unavailable' }
   /api/v1/adventure/itinerary:
     get:
       operationId: getItinerary
       summary: Показать условия раскрытого маршрута до согласования
       description: Только для revealed. Доступ по гостевой cookie допустим только до привязки. Затем нужны обе сессии владельца.
       security: [{ guest: [] }, { guest: [], account: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/Generation' }
+        - { name: revision, in: query, required: true, schema: { $ref: '#/components/schemas/Revision' } }
       responses:
         '200':
           description: Условия без персональных данных и идентификаторов заказа
@@ -62,6 +173,8 @@ paths:
       operationId: startBookedTrip
       summary: Проверить владельца, активные услуги, игровой билет и начало посадки
       security: [{ guest: [], account: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/Generation' }
       requestBody: { $ref: './openapi.yaml#/components/requestBodies/Command' }
       responses:
         '200':
@@ -78,11 +191,13 @@ paths:
       operationId: registerAccount
       summary: Создать тестовый аккаунт путешественника и войти
       security: [{}, { guest: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/LoginGeneration' }
       requestBody:
         required: true
         content:
           application/json:
-            schema: { $ref: '#/components/schemas/Credentials' }
+            schema: { $ref: '#/components/schemas/Login' }
       responses:
         '200':
           description: Вход выполнен
@@ -101,11 +216,13 @@ paths:
       operationId: login
       summary: Войти и однократно закрепить текущий выбор гостя
       security: [{}, { guest: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/LoginGeneration' }
       requestBody:
         required: true
         content:
           application/json:
-            schema: { $ref: '#/components/schemas/Credentials' }
+            schema: { $ref: '#/components/schemas/Login' }
       responses:
         '200':
           description: Вход выполнен
@@ -142,6 +259,22 @@ paths:
           description: Действие выполнено
           headers:
             Set-Cookie: { description: Истечение account_session, schema: { type: string } }
+        '401': { $ref: '#/components/responses/Authentication' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '503': { $ref: './openapi.yaml#/components/responses/Unavailable' }
+  /api/v1/session/activity:
+    post:
+      operationId: recordActivity
+      summary: Отметить явное действие пользователя в открытой вкладке
+      description: Только для действующей сессии. Сервер использует свое время. Фоновый опрос и повторы запрещены.
+      responses:
+        '200':
+          description: Текущие права и сроки после проверки сессии
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Session' }
+              examples:
+                activity: { externalValue: ./fixtures/mvp/activity.json }
         '401': { $ref: '#/components/responses/Authentication' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '503': { $ref: './openapi.yaml#/components/responses/Unavailable' }
@@ -255,6 +388,7 @@ paths:
       summary: Закрепить раскрытую игру за вошедшим владельцем или вернуть существующую поездку
       security: [{ account: [], guest: [] }]
       parameters:
+        - { $ref: '#/components/parameters/Generation' }
         - { $ref: '#/components/parameters/Key' }
       requestBody:
         required: true
@@ -296,6 +430,7 @@ paths:
       summary: Восстановить выбранную поездку владельца в текущей игровой сессии
       security: [{ account: [], guest: [] }]
       parameters:
+        - { $ref: '#/components/parameters/Generation' }
         - { name: tripId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
         - { $ref: '#/components/parameters/Key' }
       requestBody:
@@ -472,6 +607,7 @@ paths:
   /api/v1/staff/trips/{tripId}:
     patch:
       operationId: editTrip
+      description: Сверить revision игры и quoteVersion заказа до изменения. При устаревшем расчете вернуть 409 quote_changed.
       summary: Изменить состав поездки с правами view и edit
       parameters:
         - { name: tripId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
@@ -481,6 +617,8 @@ paths:
         content:
           application/json:
             schema: { $ref: '#/components/schemas/Edit' }
+            examples:
+              edit: { externalValue: ./fixtures/mvp/edit.json }
       responses:
         '200':
           description: Актуальное состояние
@@ -571,6 +709,7 @@ paths:
   /api/v1/staff/managers/{managerId}/permissions:
     put:
       operationId: setPermissions
+      description: Атомарно заменить права и увеличить permissionsVersion. Устаревшая версия дает 409 revision_conflict.
       summary: Заменить права менеджера от имени супервайзера
       parameters:
         - { name: managerId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
@@ -580,12 +719,16 @@ paths:
         content:
           application/json:
             schema: { $ref: '#/components/schemas/Grants' }
+            examples:
+              grants: { externalValue: ./fixtures/mvp/grants.json }
       responses:
         '200':
           description: Актуальное состояние
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Manager' }
+              examples:
+                manager: { externalValue: ./fixtures/mvp/manager.json }
         '401': { $ref: '#/components/responses/Authentication' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '409': { $ref: '#/components/responses/Conflict' }
@@ -611,6 +754,17 @@ components:
     account: { type: apiKey, in: cookie, name: account_session }
     guest: { type: apiKey, in: cookie, name: adventure_session }
   parameters:
+    Generation:
+      name: X-Adventure-Generation
+      in: header
+      required: true
+      description: Один заголовок из GET /adventure этой вкладки. Отсутствие, повтор или несовпадение дают 409 revision_conflict.
+      schema: { $ref: '#/components/schemas/Generation' }
+    LoginGeneration:
+      name: X-Adventure-Generation
+      in: header
+      description: Обязателен вместе с guestRevision при входе с привязкой раскрытого выбора. Без привязки оба поля отсутствуют.
+      schema: { $ref: '#/components/schemas/Generation' }
     Key:
       name: Idempotency-Key
       in: header
@@ -653,6 +807,9 @@ components:
               - properties:
                   code: { type: string, enum: [revision_conflict, key_conflict, quote_changed, reservation_expired, action_unavailable, demo_order_missing] }
   schemas:
+    Generation:
+      type: string
+      pattern: '^[A-Za-z0-9_-]{43}$'
     Id: { type: string, minLength: 1 }
     Version: { type: integer, minimum: 1, maximum: 9007199254740991 }
     Money: { type: integer, minimum: 0, maximum: 9007199254740991, description: Целые копейки RUB }
@@ -693,6 +850,14 @@ components:
       properties:
         code: { $ref: '#/components/schemas/Id' }
         message: { $ref: '#/components/schemas/Id' }
+    Login:
+      type: object
+      additionalProperties: false
+      required: [login, password]
+      properties:
+        login: { $ref: '#/components/schemas/Id' }
+        password: { type: string, minLength: 1, format: password, writeOnly: true }
+        guestRevision: { $ref: '#/components/schemas/Revision' }
     Credentials:
       type: object
       additionalProperties: false
@@ -716,11 +881,12 @@ components:
     Manager:
       type: object
       additionalProperties: false
-      required: [managerId, login, permissions]
+      required: [managerId, login, permissions, permissionsVersion]
       properties:
         managerId: { $ref: '#/components/schemas/Id' }
         login: { $ref: '#/components/schemas/Id' }
         permissions: { $ref: '#/components/schemas/Permissions' }
+        permissionsVersion: { $ref: '#/components/schemas/Version' }
     Managers:
       type: object
       additionalProperties: false
@@ -731,9 +897,10 @@ components:
     Grants:
       type: object
       additionalProperties: false
-      required: [permissions]
+      required: [permissions, permissionsVersion]
       properties:
         permissions: { $ref: '#/components/schemas/Permissions' }
+        permissionsVersion: { $ref: '#/components/schemas/Version' }
     TravellerInput:
       type: object
       additionalProperties: false
@@ -926,8 +1093,9 @@ components:
     Edit:
       type: object
       additionalProperties: false
-      required: [revision, serviceIds]
+      required: [revision, quoteVersion, serviceIds]
       properties:
+        quoteVersion: { $ref: '#/components/schemas/Version' }
         revision: { $ref: '#/components/schemas/Revision' }
         serviceIds: { type: array, minItems: 1, uniqueItems: true, items: { $ref: '#/components/schemas/Id' } }
     Quote:
@@ -1099,7 +1267,7 @@ components:
     Order:
       type: object
       additionalProperties: false
-      required: [orderId, tripId, status, quote, passengers, consents, services, gameServiceId, documents, refunds, paidKopecks, refundedKopecks, balanceKopecks, readiness, notifications, history]
+      required: [orderId, tripId, status, quote, passengers, consents, services, gameServiceId, gameSegmentId, documents, refunds, paidKopecks, refundedKopecks, balanceKopecks, readiness, notifications, history]
       properties:
         orderId: { $ref: '#/components/schemas/Id' }
         tripId: { $ref: '#/components/schemas/Id' }
@@ -1110,6 +1278,7 @@ components:
         consents: { type: array, uniqueItems: true, items: { $ref: '#/components/schemas/ConsentRecord' } }
         services: { type: array, minItems: 1, uniqueItems: true, items: { $ref: '#/components/schemas/Service' } }
         gameServiceId: { $ref: '#/components/schemas/Id' }
+        gameSegmentId: { $ref: '#/components/schemas/Id' }
         documents: { type: array, uniqueItems: true, items: { $ref: '#/components/schemas/Document' } }
         payment: { $ref: '#/components/schemas/Payment' }
         refunds: { type: array, uniqueItems: true, items: { $ref: '#/components/schemas/Refund' } }

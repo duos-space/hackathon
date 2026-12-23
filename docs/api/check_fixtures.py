@@ -5,7 +5,7 @@
 """Проверка общих данных без запуска Go, React и MySQL."""
 
 from copy import deepcopy
-from datetime import date
+from datetime import date, datetime
 import json
 from pathlib import Path
 import unittest
@@ -243,6 +243,60 @@ def check_mvp(schema, value):
     Draft4Validator(root, registry=GAME_SCHEMAS, format_checker=FormatChecker()).validate(value)
 
 
+def check_paid_order(order):
+    """Согласованность трех оплаченных снимков до старта, после сверки возвратов."""
+    passengers = {p["passengerId"] for p in order["passengers"]}
+    services = {s["serviceId"]: s for s in order["services"]}
+    if len(services) != len(order["services"]) or len(passengers) != len(order["passengers"]):
+        raise ValueError("Повтор услуги или пассажира")
+    if passengers != {c["passengerId"] for c in order["consents"]}:
+        raise ValueError("Согласия не соответствуют пассажирам")
+
+    base = {line["serviceId"]: line["baseKopecks"] for line in order["quote"]["lines"]}
+    participants = {}
+    for sid, service in services.items():
+        details = service["details"]
+        if "nights" in details:
+            nights = details["nights"]
+            if len({(n["room"], n["date"]) for n in nights}) != len(nights):
+                raise ValueError("Повтор ночи одного номера")
+            if sum(n["rateKopecks"] for n in nights) != base[sid]:
+                raise ValueError("Стоимость ночей не совпадает с тарифом")
+            participants[sid] = set(details["guestIds"])
+        else:
+            participants[sid] = {details["passengerId"]}
+        if not participants[sid] <= passengers:
+            raise ValueError("Услуга для неизвестного пассажира")
+
+    for doc in order["documents"]:
+        if doc["passengerId"] not in participants.get(doc["serviceId"], set()):
+            raise ValueError("Документ не принадлежит пассажиру услуги")
+        if services[doc["serviceId"]]["status"] not in ("issued", "booked"):
+            raise ValueError("Документ неподтвержденной услуги")
+
+    cancelled = {sid for sid, s in services.items() if s["status"] == "cancelled"}
+    refunded = {sid for r in order["refunds"] if r["status"] == "confirmed" for sid in r["serviceIds"]}
+    if cancelled != refunded:
+        raise ValueError("Возврат не соответствует отмененным услугам")
+    expected_payment = "partially_refunded" if refunded else "confirmed"
+    if order["payment"]["status"] != expected_payment:
+        raise ValueError("Статус платежа не соответствует оплате и возвратам")
+
+    game = services[order["gameServiceId"]]
+    legs = [seg for seg in game["details"].get("segments", [])
+            if seg["segmentId"] == order["gameSegmentId"]]
+    if (game["status"] != "issued" or len(legs) != 1
+            or legs[0]["transport"] != "train" or legs[0]["status"] != "issued"):
+        raise ValueError("Отсутствует действующий билет на игровой поезд")
+    active = [s for s in services.values() if s["status"] != "cancelled"]
+    ready = all(s["status"] == ("booked" if "nights" in s["details"] else "issued")
+                and s["verification"] == "valid" for s in active)
+    gate = order["readiness"]
+    can_start = ready and gate["boarding"] in ("event", "schedule")
+    if gate["canStart"] != can_start or (not gate["reasons"]) != can_start:
+        raise ValueError("Готовность к старту не соответствует услугам или посадке")
+
+
 class MVPContract(unittest.TestCase):
     def test_shared_examples(self):
         examples = set()
@@ -272,11 +326,18 @@ class MVPContract(unittest.TestCase):
                     security = op.get("security", MVP["security"])
                     self.assertTrue(security)
                     self.assertIn("401", op["responses"])
-                    if path == API + "/itinerary":
+                    if path == API:
+                        self.assertEqual(security, [{}, {"guest": []}, {"guest": [], "account": []}])
+                        continue
+                    if path in (API + "/search", API + "/reveal"):
+                        self.assertEqual(security, [{"guest": []}])
+                        continue
+                    if path in (API + "/restart", API + "/itinerary"):
                         self.assertEqual(security, [{"guest": []}, {"guest": [], "account": []}])
-                    elif path == API + "/start":
+                        if path == API + "/restart":
+                            continue
+                    elif path in (API + "/start", API + "/advance", API + "/answer", API + "/finish"):
                         self.assertEqual(security, [{"guest": [], "account": []}])
-                        check_mvp(media(op["responses"]["200"])["schema"], fixture(START, "started"))
                         continue
                     else:
                         self.assertTrue(all("account" in option for option in security))
@@ -292,6 +353,77 @@ class MVPContract(unittest.TestCase):
         self.assertEqual(GET["responses"]["200"]["headers"]["X-Adventure-Session-Created"]
                          ["schema"]["enum"], ["true"])
         self.assertEqual(state("form")["revision"], 0)
+
+    def test_generation(self):
+        response = PATHS[API]["get"]["responses"]["200"]
+        for name in GET["responses"]["200"]["content"]["application/json"]["examples"]:
+            with self.subTest(example=name):
+                check_mvp(media(response)["schema"], state(name))
+        check_mvp(media(PATHS[API + "/start"]["post"]["responses"]["200"])["schema"],
+                  fixture(START, "started"))
+        header = response["headers"]["X-Adventure-Generation"]
+        self.assertTrue(header["required"])
+        parameters = MVP["components"]["parameters"]
+        generation = parameters["Generation"]
+        self.assertEqual(generation["name"], "X-Adventure-Generation")
+        self.assertEqual(generation["in"], "header")
+        self.assertTrue(generation["required"])
+        self.assertEqual(generation["schema"], header["schema"])
+        check_mvp(header["schema"], "A" * 43)
+        for bad in ["", "A" * 42, "A" * 43 + "=", "A" * 42 + "/"]:
+            with self.assertRaises(ValidationError):
+                check_mvp(header["schema"], bad)
+
+        for path, methods in SPEC["paths"].items():
+            for method in methods.keys() & {"put", "post"}:
+                self.assertIn(method, PATHS[path])
+        for path, methods in PATHS.items():
+            for method, op in methods.items():
+                if not path.startswith(API + "/") and op["operationId"] not in ("bindSelection", "resumeTrip"):
+                    continue
+                with self.subTest(path=path, method=method):
+                    ref = {"$ref": "#/components/parameters/Generation"}
+                    self.assertEqual(op["parameters"].count(ref), 1)
+                    self.assertIn("409", op["responses"])
+                    self.assertTrue(all("guest" in option for option in op["security"]))
+        for path in ("/api/v1/accounts", "/api/v1/session"):
+            op = PATHS[path]["post"]
+            self.assertIn({"$ref": "#/components/parameters/LoginGeneration"}, op["parameters"])
+            self.assertEqual(parameters["LoginGeneration"]["schema"], header["schema"])
+            check_mvp(media(op["requestBody"])["schema"],
+                      dict(login="demo", password="test", guestRevision=2))
+
+    def test_concurrent_updates(self):
+        grants = PATHS["/api/v1/staff/managers/{managerId}/permissions"]["put"]
+        edit = PATHS["/api/v1/staff/trips/{tripId}"]["patch"]
+        manager = sample("manager")
+        self.assertEqual(manager["permissionsVersion"], sample("grants")["permissionsVersion"] + 1)
+        self.assertEqual(manager["permissions"], sample("grants")["permissions"])
+        self.assertIn("permissionsVersion", MVP["components"]["schemas"]["Manager"]["required"])
+        conflict = media(MVP["components"]["responses"]["Conflict"])["schema"]
+        for op, name, key, code in [(grants, "grants", "permissionsVersion", "revision_conflict"),
+                                    (edit, "edit", "quoteVersion", "quote_changed")]:
+            with self.subTest(operation=name):
+                self.assertEqual(op["responses"]["409"]["$ref"], "#/components/responses/Conflict")
+                check_mvp(conflict, dict(code=code, message="Обновите данные."))
+                schema = media(op["requestBody"])["schema"]
+                old = sample(name)
+                old.pop(key)
+                for invalid in (old, {**old, key: 0}, {**old, key: None}):
+                    with self.assertRaises(ValidationError):
+                        check_mvp(schema, invalid)
+
+    def test_explicit_activity(self):
+        op = PATHS["/api/v1/session/activity"]["post"]
+        self.assertNotIn("requestBody", op)
+        self.assertIn("401", op["responses"])
+        self.assertEqual(media(op["responses"]["200"])["schema"],
+                         media(PATHS["/api/v1/session"]["get"]["responses"]["200"])["schema"])
+        before, after = sample("session"), sample("activity")
+        self.assertEqual(after, dict(before, idleExpiresAt=after["idleExpiresAt"]))
+        updated = datetime.fromisoformat(after["idleExpiresAt"])
+        self.assertLess(datetime.fromisoformat(before["idleExpiresAt"]), updated)
+        self.assertLessEqual(updated, datetime.fromisoformat(after["expiresAt"]))
 
     def test_case_replacement(self):
         command = PATHS["/api/v1/staff/cases/{caseId}/actions"]["post"]
@@ -356,9 +488,7 @@ class MVPContract(unittest.TestCase):
                     self.assertEqual(refund["amountKopecks"], sum(totals[i] for i in refund["serviceIds"]))
                 self.assertEqual(order["refundedKopecks"], sum(totals[i] for i in refunded))
                 self.assertEqual(order["balanceKopecks"], order["paidKopecks"] - order["refundedKopecks"])
-                self.assertEqual(services[order["gameServiceId"]]["status"], "issued")
-                for doc in order["documents"]:
-                    self.assertIn(services[doc["serviceId"]]["status"], ["issued", "booked"])
+                check_paid_order(order)
                 self.assertEqual(order["readiness"]["canStart"], name != "partial")
                 self.assertEqual(len({n["eventId"] for n in order["notifications"]}),
                                  len(order["notifications"]))
@@ -368,6 +498,28 @@ class MVPContract(unittest.TestCase):
         self.assertIn("caseId", pending[0])
         self.assertNotIn("nextRetryAt", pending[0])
         self.assertEqual(sample("cancelled")["refunds"][0]["serviceIds"], [pending[0]["serviceId"]])
+
+    def test_inconsistent_paid_orders(self):
+        outbound = sample("ready")
+        outbound["services"][0]["details"]["segments"][0]["status"] = "cancelled"
+        closed = sample("ready")
+        closed["readiness"].update(boarding="closed", reasons=["boarding_closed"])
+        failed = sample("ready")
+        failed["payment"]["status"] = "failed"
+        foreign = sample("ready")
+        foreign["documents"][0]["passengerId"] = "unknown"
+        wrong_ticket = sample("ready")
+        wrong_ticket["documents"][0]["passengerId"] = "a2"
+        booked = sample("cancelled")
+        booked["services"][-1]["status"] = "booked"
+        price = sample("ready")
+        price["services"][-1]["details"]["nights"][0]["rateKopecks"] += 100
+        for order, reason in [(outbound, "игровой поезд"),
+                              (closed, "Готовность"), (failed, "Статус платежа"),
+                              (foreign, "Документ"), (wrong_ticket, "Документ"),
+                              (booked, "Возврат"), (price, "Стоимость ночей")]:
+            with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, reason):
+                check_paid_order(order)
 
     def test_resume_and_movement(self):
         trip, request, event = map(sample, ["trip", "subscribe", "position"])
