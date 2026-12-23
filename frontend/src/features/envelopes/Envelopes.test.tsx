@@ -100,11 +100,17 @@ it('после изменения условий показывает новую
 })
 
 it('при сокращении движения сразу показывает город без анимации раскрытия', async () => {
-  vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(prefers-reduced-motion: reduce)' }))
+  vi.stubGlobal('matchMedia', (query: string) => Object.assign(new EventTarget(), {
+    matches: query === '(prefers-reduced-motion: reduce)',
+  }))
   const user = userEvent.setup()
   open().mockResolvedValueOnce(Response.json(revealed))
-  await user.click(await first())
+  const envelope = await first()
+  expect(document.querySelectorAll('.winter-background img')).toHaveLength(1)
+  expect(screen.queryByRole('button', { name: 'Остановить смену фона' })).toBeNull()
+  await user.click(envelope)
   expect(await destination()).toHaveFocus()
+  expect(document.querySelector('.winter-background')).toBeNull()
   expect(screen.getByRole('region', { name: 'Маршрут' })).not.toHaveAttribute('data-envelope')
   expect(screen.getAllByRole('listitem')).toHaveLength(5)
 })
