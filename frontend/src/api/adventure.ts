@@ -88,10 +88,19 @@ const offerFields = new Set(['offerId', 'atmosphere', 'priceRub', 'travelMinutes
 // Десятичные координаты на карте или широта и долгота, в том числе с десятичной запятой.
 const coordinatePair = /(?:^|[^\d.])\d{1,3}[.,]\d+(?:\s*°)?(?:\s*[NS])?(?:\s*[,;]\s*|\s+)(?:y\s*=\s*)?[+−-]?\d{1,3}[.,]\d+/i
 
+const labeledCoordinate = /(?:широта|долгота)\s*[:=]?\s*[+−-]?\d{1,3}[.,]\d+|\d{1,3}[.,]\d+\s*°?\s*(?:[сю]\.?\s*ш|[вз]\.?\s*д)\./i
+// Только перечисление с союзом «и» отличает короткие даты от пары чисел без подписей.
+const shortDate = String.raw`(?:0?[1-9]|[12]\d|3[01])\.(?:0[1-9]|1[0-2])`
+const dateList = new RegExp(String.raw`(?:^|[^\d.])(?:${shortDate},\s+)+${shortDate}\s+и\s+${shortDate}(?:\D|$)`, 'gi')
+
+function hasCoordinates(text: string) {
+  return labeledCoordinate.test(text) || coordinatePair.test(text.replace(dateList, ' '))
+}
+
 function validOffers(offers: Offer[], cities: Choice[]) {
   const forbidden = cities.flatMap(city => [city.id.toLowerCase(), city.label.toLowerCase()])
   function safeText(value: string) {
-    if (!isText(value) || coordinatePair.test(value)) return false
+    if (!isText(value) || hasCoordinates(value)) return false
     const text = value.toLowerCase()
     return !forbidden.some(token => text.includes(token))
   }

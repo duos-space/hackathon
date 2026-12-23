@@ -111,6 +111,10 @@ it.each([
   { hints: ['У реки -57.6261 +39.8845'] },
   { atmosphere: 'Уютный двор 57.6261° N, 39.8845° E' },
   { hints: ['На карте x=0,45, y=0,65'] },
+  { hints: ['Широта 57.6261, долгота 39.8845'] },
+  { atmosphere: '57.6261° с. ш., 39.8845° в. д.' },
+  { hints: ['Дни ярмарки 24.12, 25.12 и 26.12. Место 57.6261, 39.8845'] },
+  { atmosphere: 'Координаты 24.12, 25.12' },
 ])('скрывает всю выдачу при координатах в тексте конверта, случай %#', async change => {
   const user = userEvent.setup()
   const request = open({ ...three, offers: [three.offers[0], { ...three.offers[1], ...change }] })
@@ -126,6 +130,7 @@ it.each([
 it.each([
   'До реки 1,5 км, прогулка займет 30 минут',
   'Дни ярмарки 24.12.2026, 25.12.2026',
+  'Дни ярмарки 24.12, 25.12 и 26.12',
 ])('разрешает числа без координат в подсказке «%s»', async hint => {
   open({ ...three, offers: [{ ...three.offers[0], hints: [hint] }] })
   expect(await screen.findByText(hint)).toBeVisible()
@@ -230,7 +235,7 @@ it('скрывает конверты, если сессия потеряна в
   const user = userEvent.setup()
   open().mockResolvedValueOnce(new Response(null, { status: 401 }))
   await user.click(await first())
-  expect(await screen.findByRole('alert')).toHaveTextContent(/Сессия завершилась/)
+  expect(await screen.findByRole('alert')).toHaveTextContent('Не удалось подтвердить сессию. Обновите данные.')
   expect(screen.queryByRole('article')).toBeNull()
   expect(await refresh()).toBeEnabled()
 })

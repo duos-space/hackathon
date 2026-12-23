@@ -25,6 +25,14 @@ START = SPEC["paths"][API + "/start"]["post"]["responses"]["200"]
 COORDINATE_PAIR = re.compile(
     r"(?:^|[^\d.])\d{1,3}[.,]\d+(?:\s*°)?(?:\s*[NS])?(?:\s*[,;]\s*|\s+)(?:y\s*=\s*)?[+−-]?\d{1,3}[.,]\d+", re.IGNORECASE
 )
+LABELED_COORDINATE = re.compile(
+    r"(?:широта|долгота)\s*[:=]?\s*[+−-]?\d{1,3}[.,]\d+|"
+    r"\d{1,3}[.,]\d+\s*°?\s*(?:[сю]\.?\s*ш|[вз]\.?\s*д)\.", re.IGNORECASE
+)
+SHORT_DATE = r"(?:0?[1-9]|[12]\d|3[01])\.(?:0[1-9]|1[0-2])"
+DATE_LIST = re.compile(
+    rf"(?:^|[^\d.])(?:{SHORT_DATE},\s+)+{SHORT_DATE}\s+и\s+{SHORT_DATE}(?:\D|$)", re.IGNORECASE
+)
 
 
 def media(body):
@@ -57,7 +65,7 @@ def check_state(value):
             for text in (offer["offerId"], offer["atmosphere"], *offer["hints"]):
                 if any(token in text.casefold() for token in forbidden):
                     raise ValueError("Код или название города в конверте")
-                if COORDINATE_PAIR.search(text):
+                if LABELED_COORDINATE.search(text) or COORDINATE_PAIR.search(DATE_LIST.sub(" ", text)):
                     raise ValueError("Координаты в конверте")
     if "route" not in value:
         return
@@ -198,6 +206,11 @@ class Contract(unittest.TestCase):
             with self.assertRaises(ValidationError):
                 validate(body, dict(error, code="unavailable" if name != "503" else "validation_error"))
 
+    def test_offer_dates(self):
+        value = state("offers-3")
+        value["offers"][0]["hints"] = ["Дни ярмарки 24.12, 25.12 и 26.12"]
+        check_state(value)
+
     def test_reject_leaks(self):
         for field in ("offerId", "atmosphere", "hints"):
             for token in ("YaroSlavl", "ярославль"):
@@ -211,7 +224,14 @@ class Contract(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "города"):
                         check_state(value)
 
-        for field, text in (("hints", "У реки (57.6261, 39.8845)"), ("atmosphere", "Парк 0,45; 0,65")):
+        for field, text in (
+            ("hints", "У реки (57.6261, 39.8845)"),
+            ("atmosphere", "Парк 0,45; 0,65"),
+            ("hints", "Широта 57.6261, долгота 39.8845"),
+            ("atmosphere", "57.6261° с. ш., 39.8845° в. д."),
+            ("hints", "Дни ярмарки 24.12, 25.12 и 26.12. Место 57.6261, 39.8845"),
+            ("atmosphere", "Координаты 24.12, 25.12"),
+        ):
             with self.subTest(field=field, text=text):
                 value = state("offers-3")
                 value["offers"][0][field] = ["Снег", text] if field == "hints" else text
