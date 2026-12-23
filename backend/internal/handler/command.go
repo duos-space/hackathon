@@ -66,6 +66,14 @@ func (a Adventure) reveal(_ context.Context, fields parameters) action {
 	return action{apply: func(session model.Session) (model.State, error) { return a.Game.Reveal(session, id) }}
 }
 
+func (a Adventure) answer(_ context.Context, fields parameters) action {
+	var pointID string
+	var ids []string
+	fields["pointId"] = &pointID
+	fields["answerIds"] = &ids
+	return action{apply: func(session model.Session) (model.State, error) { return a.Game.Answer(session, pointID, ids) }}
+}
+
 func readCommand(w http.ResponseWriter, r *http.Request, fields parameters, optional ...string) service.ValidationError {
 	invalid := service.ValidationError{"body": "Передайте один JSON-объект с полями команды."}
 	mediaType, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
@@ -123,7 +131,7 @@ func (a Adventure) command(prepare func(context.Context, parameters) action) htt
 		key, ok := sessionKey(r)
 		if !ok {
 			if len(r.CookiesNamed(sessionCookie)) > 1 && sameOrigin(r) {
-				clearDuplicateCookies(w, r)
+				clearOverlappingCookies(w, r)
 			}
 			a.respond(w, model.Session{}, model.ErrSessionRequired)
 			return

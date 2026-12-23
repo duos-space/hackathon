@@ -173,3 +173,13 @@ func ValidateConsents(owner string, travellers map[string]string, slots []model.
 	}
 	return passengers, records, nil
 }
+
+// DemoContact берет только тестовый контакт из согласованного снимка.
+func (s Snapshot) DemoContact(owner string) string {
+	for _, c := range s.Consents {
+		if c.Authority == "self" && c.GrantedBy == owner && !c.GrantedAt.IsZero() && demoCredentials[c.DemoProfileID].authority == "self" {
+			return demoCredentials[c.DemoProfileID].phone
+		}
+	}
+	return ""
+}

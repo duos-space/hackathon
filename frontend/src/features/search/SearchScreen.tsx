@@ -39,12 +39,17 @@ function SearchStep({ page, busy, onSearch, ...selection }: Props) {
   )
 }
 
-export function SearchScreen({ aboutOpen = false }: { aboutOpen?: boolean }) {
+type SearchScreenProps = { aboutOpen?: boolean; onSearchActive?: (active: boolean) => void }
+
+export function SearchScreen({ aboutOpen = false, onSearchActive }: SearchScreenProps) {
   const [client] = useState(createAdventureClient)
   const { adventure: page, generation, envelopeNumber, pending, paused, warning, sessionVersion, tripVersion, readVersion } = useSyncExternalStore(
     client.subscribe, client.getSnapshot,
   )
   const alert = useRef<HTMLDivElement>(null)
+  const searching = page?.stage === 'form' || page?.stage === 'offers'
+
+  useEffect(() => { onSearchActive?.(searching) }, [onSearchActive, searching])
 
   useEffect(() => {
     let mounted = true
@@ -76,7 +81,7 @@ export function SearchScreen({ aboutOpen = false }: { aboutOpen?: boolean }) {
       {page?.stage !== 'travelling' && recovery}
       {!page && !warning && <p role="status">Загружаем условия поездки…</p>}
       {page && (
-        page.stage === 'form' || page.stage === 'offers' ? (
+        searching ? (
           <SearchStep key={[sessionVersion, page.dictionaries.catalogVersion, page.revision].join(':')}
             page={page} busy={pending === 'search'} blocked={!!pending || !!warning}
             opening={pending === 'reveal' ? envelopeNumber : undefined}
