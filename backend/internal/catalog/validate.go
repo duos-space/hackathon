@@ -124,7 +124,7 @@ func (v *Version) validate(public fs.FS) error {
 	points := ids{}
 	for i, route := range v.data.Routes {
 		_, duplicate := v.routes[route.ID]
-		if !validID(route.ID) || duplicate || !cities[route.DestinationCityID] || len(route.Points) != 5 {
+		if !validID(route.ID) || duplicate || !cities[route.DestinationCityID] || len(route.Points) != model.RoutePointCount {
 			return fmt.Errorf("маршрут %d: проверьте ID, назначение и число точек", i+1)
 		}
 		types := ids{}

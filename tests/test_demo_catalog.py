@@ -1,4 +1,4 @@
-"""Автономная сверка каталога demo-v1 с контрактом и локальными открытками."""
+"""Автономная сверка текущей версии и каталога из контракта с локальными открытками."""
 
 import json
 import unittest
@@ -20,11 +20,16 @@ def read_json(path):
 class DemoCatalogTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.data = read_json(DATA / "demo-v1.json")
+        cls.form = read_json(FIXTURES / "form.json")["dictionaries"]
+        cls.data = read_json(DATA / f'{cls.form["catalogVersion"]}.json')
+
+    def test_current_version(self):
+        current = (DATA / "current.txt").read_text().strip()
+        self.assertTrue(current)
+        self.assertEqual(read_json(DATA / f"{current}.json")["dictionaries"]["catalogVersion"], current)
 
     def test_form_and_offers(self):
-        form = read_json(FIXTURES / "form.json")["dictionaries"]
-        self.assertEqual((DATA / "current.txt").read_text().strip(), form["catalogVersion"])
+        form = self.form
         self.assertEqual(self.data["dictionaries"], form)
         search = read_json(FIXTURES / "search.json")
         del search["revision"]
