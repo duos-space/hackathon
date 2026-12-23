@@ -5,6 +5,8 @@ import {
   agree, changeOrder, CheckoutError, download, pay, readCheckout,
   type CheckoutState, type Selection,
 } from '@/api/checkout'
+import type { Journey } from '@/api/adventure'
+import { RoutePreview } from '@/features/envelopes/RoutePreview'
 import { Button } from '@/components/ui/button'
 import { Passengers, type PassengerChoice } from './Passengers'
 import { Services } from './Services'
@@ -13,7 +15,9 @@ import { canPay, date, paymentUrl, price } from './rules'
 import './checkout.css'
 
 type Props = {
-  selection: Selection
+  page: Extract<Journey, { stage: 'revealed' }>
+  generation: string
+  envelopeNumber?: number
   blocked: boolean
   onStart: () => void
   onRestart: () => void
@@ -35,7 +39,9 @@ function sameDraftContext(before: CheckoutState | undefined, after: CheckoutStat
     JSON.stringify(before.options) === JSON.stringify(after.options)
 }
 
-export function CheckoutScreen({ selection, blocked, onStart, onRestart, onReload }: Props) {
+export function CheckoutScreen({ page, generation, envelopeNumber, blocked, onStart, onRestart, onReload }: Props) {
+  const selection: Selection = { generation, revision: page.revision, destination: page.route.destination }
+  const [opening, setOpening] = useState(envelopeNumber)
   const [state, setState] = useState<CheckoutState>()
   const [busy, setBusy] = useState(false)
   const [stale, setStale] = useState(false)
@@ -46,7 +52,6 @@ export function CheckoutScreen({ selection, blocked, onStart, onRestart, onReloa
   const [snapshot, setSnapshot] = useState(0)
   const summary = useRef<HTMLDivElement>(null)
   const active = useRef<AbortController | null>(null)
-  const title = useRef<HTMLHeadingElement>(null)
   const notice = useRef<HTMLDivElement>(null)
   const order = state?.order
 
@@ -111,6 +116,7 @@ export function CheckoutScreen({ selection, blocked, onStart, onRestart, onReloa
     const returning = event.type === 'pageshow'
     // Убираем личные данные из DOM до заморозки страницы и до первого кадра после возврата.
     flushSync(() => {
+      setOpening(undefined)
       setSuspended(true)
       setBusy(false)
       setMessage('')
@@ -131,7 +137,6 @@ export function CheckoutScreen({ selection, blocked, onStart, onRestart, onReloa
   })
 
   useEffect(() => {
-    title.current?.focus()
     function offline() {
       active.current?.abort()
       active.current = null
@@ -163,8 +168,9 @@ export function CheckoutScreen({ selection, blocked, onStart, onRestart, onReloa
   }, [])
 
   useEffect(() => {
-    if (message) notice.current?.focus()
-  }, [message])
+    // При первом чтении заказа фокус остается на подтвержденном городе.
+    if (message && (snapshot > 0 || suspended)) notice.current?.focus()
+  }, [message, snapshot, suspended])
 
   useEffect(() => {
     if (order && snapshot > 1) summary.current?.focus()
@@ -202,11 +208,9 @@ export function CheckoutScreen({ selection, blocked, onStart, onRestart, onReloa
   const route = !suspended && state?.route
   return (
     <div className="checkout">
+      {!suspended && <RoutePreview route={page.route} envelopeNumber={opening} />}
       <header>
-        <div>
-          <h1 ref={title} tabIndex={-1}>Направление открыто</h1>
-          {!suspended && <p>{selection.destination}</p>}
-        </div>
+        <h2>Оформление поездки</h2>
         <Button variant="outline" size="sm" disabled={busy || blocked}
           onClick={refresh}>
           <RefreshCw size={17} aria-hidden />

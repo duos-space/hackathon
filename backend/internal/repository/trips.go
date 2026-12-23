@@ -141,7 +141,7 @@ func (p Profile) SelectTrip(key string, guest [32]byte, in SelectionRequest, gam
 			return nil, err
 		}
 	}
-	return p.Once(key, in, func() (any, error) {
+	response, err := p.Once(key, in, func() (any, error) {
 		if current.Revision != in.Revision {
 			return nil, model.ErrRevisionConflict
 		}
@@ -160,6 +160,20 @@ func (p Profile) SelectTrip(key string, guest [32]byte, in SelectionRequest, gam
 		}
 		return p.TripView(id, game)
 	})
+	if err != nil {
+		return nil, err
+	}
+	// Ответы старой версии профиля могли сохраниться без признака gameOnly.
+	// Дополняем исходный снимок, не повторяя перенос и не меняя ревизию.
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(response, &fields) != nil || fields["tripId"] == nil {
+		return nil, model.ErrInvalidState
+	}
+	if fields["itinerary"] == nil && fields["orderId"] == nil && fields["gameOnly"] == nil {
+		fields["gameOnly"] = json.RawMessage("true")
+		return json.Marshal(fields)
+	}
+	return response, nil
 }
 
 // Удаляем прежнюю игровую строку до переноса. Иначе она снова стала бы
