@@ -1,0 +1,10 @@
+{
+  "accountId": "owner-1",
+  "displayName": "Тестовый путешественник",
+  "role": "user",
+  "permissions": [],
+  "expiresAt": "2026-12-30T10:00:00+03:00",
+  "idleExpiresAt": "2026-12-24T10:15:00+03:00",
+  "offlineBinding": "copy-01",
+  "tripId": "trip-01"
+}

@@ -1,0 +1,26 @@
+{
+  "items": [
+    {
+      "caseId": "case-01",
+      "orderId": "order-01",
+      "serviceId": "s4",
+      "deadline": "2026-12-24T08:00:00+03:00",
+      "status": "in_progress",
+      "attempts": [
+        {"number":0,"occurredAt":"2026-12-23T10:13:00+03:00","result":"failed","providerReply":"Бронь не оформлена"},
+        {"number":1,"occurredAt":"2026-12-23T10:13:06+03:00","result":"failed","providerReply":"Бронь не оформлена"},
+        {"number":2,"occurredAt":"2026-12-23T10:13:13+03:00","result":"failed","providerReply":"Бронь не оформлена"},
+        {"number":3,"occurredAt":"2026-12-23T10:13:22+03:00","result":"failed","providerReply":"Бронь не оформлена"},
+        {"number":4,"occurredAt":"2026-12-23T10:13:35+03:00","result":"failed","providerReply":"Бронь не оформлена"},
+        {"number":5,"occurredAt":"2026-12-23T10:13:56+03:00","result":"failed","providerReply":"Бронь не оформлена"}
+      ],
+      "replacements": [
+        {
+          "replacementId": "replacement-01",
+          "description": "Демо-отель, номер 102 на те же даты без доплаты",
+          "validUntil": "2026-12-24T07:55:00+03:00"
+        }
+      ]
+    }
+  ]
+}
