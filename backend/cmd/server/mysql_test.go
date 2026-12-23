@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"log"
 	"net"
@@ -19,16 +20,8 @@ import (
 	"github.com/go-sql-driver/mysql"
 )
 
-// Только для изолированной MySQL. Тест не изменяет схему и данные.
-func TestMySQLHealth(t *testing.T) {
-	phase := os.Getenv("TEST_MYSQL_SCHEMA")
-	switch phase {
-	case "":
-		t.Skip("нужна изолированная MySQL")
-	case "absent", "missing-key", "required-column", "read-only", "schema-read-only", "generated-column", "ready":
-	default:
-		t.Fatal("TEST_MYSQL_SCHEMA должен быть absent, missing-key, required-column, read-only, schema-read-only, generated-column или ready")
-	}
+func testDatabase(t *testing.T) (*sql.DB, *atomic.Bool) {
+	t.Helper()
 	cfg, err := config.Load()
 	if err != nil {
 		t.Fatal(err)
@@ -44,16 +37,30 @@ func TestMySQLHealth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	t.Cleanup(func() { db.Close() })
+	return db, &offline
+}
+
+// Только для изолированной MySQL. Тест не изменяет схему и данные.
+func TestMySQLHealth(t *testing.T) {
+	phase := os.Getenv("TEST_MYSQL_SCHEMA")
+	switch phase {
+	case "":
+		t.Skip("нужна изолированная MySQL")
+	case "absent", "missing-key", "required-column", "read-only", "schema-read-only", "generated-column", "ready":
+	default:
+		t.Fatal("TEST_MYSQL_SCHEMA должен быть absent, missing-key, required-column, read-only, schema-read-only, generated-column или ready")
+	}
+	db, offline := testDatabase(t)
 	var zone, user string
 	if err := db.QueryRowContext(t.Context(), "SELECT @@session.time_zone, SUBSTRING_INDEX(CURRENT_USER(), '@', 1)").Scan(&zone, &user); err != nil {
 		t.Fatal("нет подключения к тестовой MySQL")
 	}
-	if zone != "+00:00" || user != cfg.MySQL.User {
+	if zone != "+00:00" || user != os.Getenv("DB_USER") {
 		t.Fatal("проверьте часовой пояс и пользователя MySQL")
 	}
 
-	valid := true
+	versions := &testCatalog{current: "demo-v1"}
 	h := routes(db, nil)
 	check := func(want int) {
 		t.Helper()
@@ -69,7 +76,7 @@ func TestMySQLHealth(t *testing.T) {
 		return n, err
 	}
 	check(503)
-	h = routes(db, func() bool { return valid })
+	h = routes(db, versions)
 	before, err := count()
 	if phase == "absent" {
 		var sqlErr *mysql.MySQLError
@@ -141,6 +148,10 @@ func TestMySQLHealth(t *testing.T) {
 	}
 	check(200)
 	t.Run("wrong password", func(t *testing.T) {
+		cfg, err := config.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
 		bad := cfg.MySQL.Clone()
 		bad.Passwd += "-wrong"
 		denied, err := openDB(bad)
@@ -153,7 +164,7 @@ func TestMySQLHealth(t *testing.T) {
 		log.SetOutput(&logs)
 		defer log.SetOutput(original)
 		w := httptest.NewRecorder()
-		routes(denied, func() bool { return true }).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/health", nil))
+		routes(denied, versions).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/health", nil))
 		if w.Code != 503 || !strings.Contains(logs.String(), "1045") || strings.Contains(w.Body.String(), "1045") {
 			t.Error("код отказа MySQL должен быть только в журнале сервера")
 		}
@@ -163,9 +174,9 @@ func TestMySQLHealth(t *testing.T) {
 			}
 		}
 	})
-	valid = false
+	versions.current = ""
 	check(503)
-	valid = true
+	versions.current = "demo-v1"
 	check(200)
 	db.SetMaxIdleConns(0)
 	offline.Store(true)
@@ -223,7 +234,7 @@ func TestMySQLTCPReset(t *testing.T) {
 	}
 	defer db.Close()
 	w := httptest.NewRecorder()
-	routes(db, func() bool { return true }).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/health", nil))
+	routes(db, &testCatalog{current: "demo-v1"}).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/health", nil))
 	ln.Close()
 	if err := <-done; err != nil || w.Code != 503 || strings.Contains(w.Body.String(), "127.0.0.1") {
 		t.Fatal("ожидался обрыв TCP и ответ 503 без адреса")
