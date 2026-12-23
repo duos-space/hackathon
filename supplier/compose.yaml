@@ -1,0 +1,44 @@
+name: hackathon-supplier
+
+services:
+  db:
+    image: mysql:8.4
+    command: ["--default-time-zone=+00:00", "--character-set-server=utf8mb4"]
+    environment:
+      MYSQL_DATABASE: supplier
+      MYSQL_USER: supplier_migrator
+      MYSQL_PASSWORD: ${SUPPLIER_MIGRATOR_PASSWORD:?Run sh init-env.sh}
+      MYSQL_ROOT_PASSWORD: ${SUPPLIER_ROOT_PASSWORD:?Run sh init-env.sh}
+      MYSQL_ROOT_HOST: localhost
+      SUPPLIER_DB_PASSWORD: ${SUPPLIER_DB_PASSWORD:?Run sh init-env.sh}
+    ports:
+      - "127.0.0.1:33353:3306"
+    volumes:
+      - supplier_data:/var/lib/mysql
+      - ./mysql-init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          MYSQL_PWD="$$MYSQL_PASSWORD" mysql --protocol=TCP -h 127.0.0.1
+          -u "$$MYSQL_USER" "$$MYSQL_DATABASE" -e 'SELECT 1'
+      interval: 3s
+      timeout: 5s
+      retries: 40
+      start_period: 15s
+
+  migrate:
+    image: ghcr.io/pressly/goose:v3.30.2
+    profiles: ["tools"]
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      GOOSE_DRIVER: mysql
+      GOOSE_DBSTRING: "supplier_migrator:${SUPPLIER_MIGRATOR_PASSWORD:?Run sh init-env.sh}@tcp(db:3306)/supplier?parseTime=true&multiStatements=true"
+    volumes:
+      - ./migrations:/migrations:ro
+    command: ["up"]
+
+volumes:
+  supplier_data:
