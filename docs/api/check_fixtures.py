@@ -82,6 +82,21 @@ def check_state(value):
 
 
 class Contract(unittest.TestCase):
+    def test_generation(self):
+        header = GET["responses"]["200"]["headers"]["X-Adventure-Generation"]
+        parameter = SPEC["components"]["parameters"]["Generation"]
+        self.assertTrue(header["required"])
+        self.assertEqual(parameter["name"], "X-Adventure-Generation")
+        self.assertEqual(parameter["in"], "header")
+        self.assertTrue(parameter["required"])
+        self.assertEqual(parameter["schema"], header["schema"])
+        for path, operations in SPEC["paths"].items():
+            for method in ("put", "post"):
+                if method in operations:
+                    with self.subTest(path=path):
+                        self.assertIn({"$ref": "#/components/parameters/Generation"}, operations[method]["parameters"])
+                        self.assertIn("409", operations[method]["responses"])
+
     def test_states(self):
         for name, command in [
             ("form", "restart"), ("revealed", "reveal"),
@@ -133,6 +148,13 @@ class Contract(unittest.TestCase):
         cities, moods, transports = ids("cities"), ids("moods"), ids("transports")
         self.assertLessEqual(set(dictionaries["originCityIds"]), cities)
         demo = fixture(PUT["requestBody"], "search")
+        for field in ("dateFrom", "dateTo"):
+            with self.assertRaises(ValidationError):
+                validate(PUT["requestBody"], {**demo, field: "0000-12-24"})
+        for field in ("durationDays", "budgetRub", "adults", "children", "maxTravelMinutes"):
+            validate(PUT["requestBody"], {**demo, field: 2**53 - 1})
+            with self.assertRaises(ValidationError):
+                validate(PUT["requestBody"], {**demo, field: 2**53})
         self.assertEqual(demo, dict(state("offers-3")["search"], revision=form["revision"]))
         self.assertEqual(state("offers-3")["revision"], demo["revision"] + 1)
         for count in range(4):
