@@ -14,7 +14,7 @@ const hotelCancelled = require('../docs/api/fixtures/mvp/cancelled.json')
 const types = { '.svg': 'image/svg+xml', '.js': 'text/javascript', '.css': 'text/css', '.html': 'text/html',
   '.woff2': 'font/woff2', '.webp': 'image/webp' }
 
-async function check(width) {
+async function check(width, scenario) {
   const profile = mkdtempSync(join(tmpdir(), 'tutu-offline-'))
   let pdf
   let issued = false
@@ -46,12 +46,19 @@ async function check(width) {
           res.statusCode = 401
           return send({ code: 'login_required' })
         }
-        return send({ ...session, tripId: checkout.tripId, expiresAt: new Date(expires + 10000), idleExpiresAt: new Date(expires) })
+        return send({ ...session, ...checkout.identity, tripId: checkout.tripId,
+          expiresAt: new Date(expires + 10000), idleExpiresAt: new Date(expires) })
       }
       if (path === '/api/v1/trips/trip-01') return send({ ...trip, adventure: revealed })
       if (path === '/api/v1/trips/trip-02') return send({ ...trip, adventure: revealed, tripId: 'trip-02', orderId: 'order-02' })
       if (path === '/api/v1/orders/order-02') return send({ ...checkout.second, tripId: 'trip-02', orderId: 'order-02' })
-      if (path === '/api/v1/orders/order-01') return send(checkout.current)
+      if (path === '/api/v1/orders/order-01') {
+        const snapshot = checkout.current
+        if (!checkout.hold) return send(snapshot)
+        const hold = checkout.hold
+        checkout.hold = undefined
+        return hold(() => send(snapshot))
+      }
       if (path === '/api/v1/orders/order-01/cancellations' && req.method === 'POST') {
         let body = ''
         req.on('data', chunk => { body += chunk })
@@ -132,7 +139,56 @@ async function check(width) {
   const pdfVisible = () => page.locator('iframe[src^="blob:"]').waitFor()
   const layout = async () => assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
   const marker = () => page.evaluate(() => localStorage.getItem('tutu:offline:v1'))
-  try {
+  const storedRecords = () => page.evaluate(async () => {
+    const db = await new Promise((resolve, reject) => {
+      const request = indexedDB.open('tutu:offline:v1')
+      request.onsuccess = () => resolve(request.result)
+      request.onerror = () => reject(request.error)
+    })
+    const result = db.transaction('offline').objectStore('offline').count()
+    db.close()
+    return new Promise((resolve, reject) => {
+      result.onsuccess = () => resolve(result.result)
+      result.onerror = () => reject(result.error)
+    })
+  })
+  const file = (service, tab = page) => tab.locator('form').filter({ hasText: 'Услуга ' + service + ' ·' })
+  async function openFile(service, action, tab = page) {
+    await file(service, tab).locator('input[type=password]').fill(password)
+    await file(service, tab).getByRole('button', { name: action }).click()
+    await tab.locator('iframe[src^="blob:"]').waitFor()
+  }
+  async function viewDocument(action) {
+    const viewer = await context.newPage()
+    await viewer.goto(base + '/?offline')
+    await openFile('s1', action, viewer)
+    return viewer
+  }
+  async function openOrder(tab, id) {
+    const previous = await marker()
+    await tab.goto(base + '/?search')
+    await tab.getByText(id ? 'Заказ № ' + id : 'Покупатель · ' + session.displayName, { exact: true }).waitFor()
+    // Обе вкладки должны получить результат начальной синхронизации до изменения состояния заказа.
+    await tab.waitForFunction(old => {
+      const value = localStorage.getItem('tutu:offline:v1')
+      return value && value !== old
+    }, previous)
+  }
+  async function checkNoAccess(viewer) {
+    assert.equal(await marker(), null)
+    assert.equal(await storedRecords(), 0)
+    await viewer.getByText(/Доступ закрыт/).waitFor()
+    assert.equal(await viewer.locator('input, iframe, summary').count(), 0)
+    await viewer.close()
+    await context.setOffline(true)
+    await page.getByText('Справка и поддержка').waitFor()
+    await button('Проверить связь').waitFor()
+    assert.doesNotMatch(await page.locator('main').innerText(), /Ярославль|Выполнено заданий|Разблокировать/)
+    assert.equal(await page.locator('input, iframe, summary').count(), 0)
+    assert.match(await page.locator('main').innerText(), /support@/)
+  }
+
+  async function baseline() {
     await launch(false)
     await button('Сохранить поездку').waitFor()
     assert.match(await page.locator('main').innerText(), /Доступ до/)
@@ -239,19 +295,6 @@ async function check(width) {
     assert.match(await page.locator('main').innerText(), /support@/)
     assert.equal(await page.locator('input, iframe, summary').count(), 0)
     assert.equal(await marker(), null)
-    const storedRecords = () => page.evaluate(async () => {
-      const db = await new Promise((resolve, reject) => {
-        const request = indexedDB.open('tutu:offline:v1')
-        request.onsuccess = () => resolve(request.result)
-        request.onerror = () => reject(request.error)
-      })
-      const result = db.transaction('offline').objectStore('offline').count()
-      db.close()
-      return new Promise((resolve, reject) => {
-        result.onsuccess = () => resolve(result.result)
-        result.onerror = () => reject(result.error)
-      })
-    })
     assert.equal(await storedRecords(), 0)
     staff = false
     expires = Date.now() + 6000
@@ -272,22 +315,6 @@ async function check(width) {
     checkout = { tripId: trip.tripId, current: order, second: order, expired: false, cancellations: [] }
     expires = Date.now() + 600_000
     await launch(false)
-    const file = service => page.locator('form').filter({ hasText: 'Услуга ' + service + ' ·' })
-    const openFile = async (service, action) => {
-      await file(service).locator('input[type=password]').fill(password)
-      await file(service).getByRole('button', { name: action }).click()
-      await pdfVisible()
-    }
-    const openOrder = async (tab, id) => {
-      const previous = await marker()
-      await tab.goto(base + '/?search')
-      await tab.getByText('Заказ № ' + id, { exact: true }).waitFor()
-      // Обе вкладки должны получить результат начальной синхронизации до изменения состояния заказа.
-      await tab.waitForFunction(old => {
-        const value = localStorage.getItem('tutu:offline:v1')
-        return value && value !== old
-      }, previous)
-    }
     await button('Сохранить поездку').click()
     await openFile('s1', 'Открыть и сохранить')
     checkout.tripId = 'trip-02'
@@ -305,25 +332,11 @@ async function check(width) {
 
     checkout.tripId = trip.tripId
     await openOrder(page, 'order-01')
-    const viewer = await context.newPage()
-    await viewer.goto(base + '/?offline')
-    await viewer.locator('input[type=password]').first().fill(password)
-    await viewer.getByRole('button', { name: 'Разблокировать' }).click()
-    await viewer.locator('iframe').waitFor()
+    const viewer = await viewDocument('Разблокировать')
     checkout.expired = true
     await button('Обновить заказ').click()
     await page.getByText(/Войдите в аккаунт/).waitFor()
-    assert.equal(await marker(), null)
-    assert.equal(await storedRecords(), 0)
-    await viewer.getByText(/Доступ закрыт/).waitFor()
-    assert.equal(await viewer.locator('input, iframe, summary').count(), 0)
-    await viewer.close()
-    await context.setOffline(true)
-    await page.getByText('Справка и поддержка').waitFor()
-    await button('Проверить связь').waitFor()
-    assert.doesNotMatch(await page.locator('main').innerText(), /Ярославль|Выполнено заданий|Разблокировать/)
-    assert.equal(await page.locator('input, iframe, summary').count(), 0)
-    assert.match(await page.locator('main').innerText(), /support@/)
+    await checkNoAccess(viewer)
 
     checkout.expired = false
     await context.setOffline(false)
@@ -360,6 +373,72 @@ async function check(width) {
     assert.deepEqual(checkout.cancellations, [['s4'], ['s1', 's2', 's3']])
     assert.deepEqual(calls.filter(path => !path.startsWith('GET ')), Array(2).fill('POST /api/v1/orders/order-01/cancellations'))
     console.log('OK', width, 'px, оформление, 401, возврат к заказу и отмена')
+  }
+
+  async function changeOwner() {
+    const viewer = await viewDocument('Разблокировать')
+    checkout.identity = { accountId: 'customer-02', offlineBinding: 'binding-02', displayName: 'Другой покупатель' }
+    const [response] = await Promise.all([
+      page.waitForResponse(base + '/api/v1/session'),
+      button('Обновить заказ').click(),
+    ])
+    assert.equal(response.status(), 200)
+    await page.getByText('Покупатель · Другой покупатель').waitFor()
+    await checkNoAccess(viewer)
+  }
+
+  async function lateOrder() {
+    // Замораживаем только ответ оформления. Соседняя вкладка уже увидит выданный билет.
+    const held = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Не получен запрос заказа')), 10000)
+      checkout.hold = release => { clearTimeout(timer); resolve(release) }
+    })
+    const [release] = await Promise.all([held, button('Обновить заказ').click()])
+    checkout.current = order
+    let viewer
+    let verified = false
+    try {
+      await button('Проверяем данные…').waitFor()
+      viewer = await viewDocument('Открыть и сохранить')
+      if (scenario === 'revoked') checkout.current = { ...order, documents: [] }
+      page.on('request', request => {
+        if (request.method() === 'GET' && request.url() === base + '/api/v1/orders/order-01') verified = true
+      })
+    } finally {
+      release()
+    }
+    await button('Обновить заказ').waitFor()
+    assert.equal(await page.locator('.checkout fieldset').isDisabled(), false)
+    assert.ok(verified, 'Нужна повторная сверка заказа после изменения копии')
+    if (scenario === 'revoked') await viewer.locator('iframe').waitFor({ state: 'detached' })
+    await context.setOffline(true)
+    await page.getByText('Нет сети. Доступен только просмотр.').waitFor()
+    if (scenario === 'issued') {
+      await page.getByText('Документы · сохранено 1').waitFor()
+      await openFile('s1', 'Разблокировать')
+    } else {
+      await page.getByText('Документы · сохранено 0').waitFor()
+      assert.equal(await page.locator('input[type=password], iframe').count(), 0)
+    }
+  }
+
+  try {
+    if (scenario === 'baseline') return await baseline()
+    checkout = { tripId: trip.tripId, current: scenario === 'owner' ? order : { ...order, documents: [] } }
+    await launch(false)
+    await button('Сохранить поездку').waitFor()
+    pdf = await page.pdf()
+    await button('Сохранить поездку').click()
+    await button('Обновить копию').waitFor()
+    if (scenario === 'owner') {
+      await openFile('s1', 'Открыть и сохранить')
+      checkout.tripId = undefined
+    }
+    await openOrder(page, checkout.tripId && 'order-01')
+    if (scenario === 'owner') await changeOwner()
+    else await lateOrder()
+    assert.ok(calls.every(path => path.startsWith('GET ')))
+    console.log('OK', width, 'px,', scenario)
   } catch (error) {
     console.error((await page?.locator('main').innerText({ timeout: 1000 }).catch(() => ''))?.slice(0, 440))
     throw error
@@ -372,7 +451,12 @@ async function check(width) {
 }
 
 async function main() {
-  for (const width of [390, 1440]) await check(width)
+  const scenarios = ['baseline', 'owner', 'issued', 'revoked']
+  const selected = process.argv.slice(2)
+  for (const scenario of selected.length ? selected : scenarios) {
+    assert.ok(scenarios.includes(scenario), 'Неизвестный сценарий ' + scenario)
+    for (const width of [390, 1440]) await check(width, scenario)
+  }
 }
 
 main().catch(error => { console.error(error); process.exitCode = 1 })

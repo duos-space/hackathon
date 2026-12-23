@@ -1,7 +1,7 @@
 import { isText } from '@/api/adventure'
 import { ensureOfflineShell } from '@/offlineShell'
 import { check, permitted, project, type Order, type Original, type Trip } from './snapshot'
-import { clearCopy, marker, ownerKey, readCopy, valid, writeCopy, type Access, type Copy } from './storage'
+import { clearCopy, copyRevision, ownerKey, readCopy, valid, writeCopy, type Access, type Copy } from './storage'
 import { identity, protect } from './vault'
 
 type Session = Access & { tripId?: string }
@@ -113,23 +113,22 @@ function retainedFiles(copy: Copy, available: Original[]) {
 }
 
 // Ответ оформления может отозвать файлы, но не добавляет их и не продлевает срок копии.
-export async function revokeUnavailableFiles(owner: Pick<Access, 'accountId' | 'offlineBinding'>, order: Order) {
+export async function revokeUnavailableFiles(
+  owner: Pick<Access, 'accountId' | 'offlineBinding'>, order: Order, beforeRequest: string | null,
+) {
   const key = ownerKey(owner)
-  function ownsCopy() {
-    try {
-      return localStorage.getItem(marker)?.startsWith(key)
-    } catch {
-      return false
-    }
-  }
+  const ownsCopy = () => copyRevision()?.startsWith(key)
   if (!ownsCopy()) return
   try {
-    await navigator.locks.request('tutu:offline', async () => {
+    return await navigator.locks.request('tutu:offline', async () => {
       const copy = await readCopy()
       if (!copy || ownerKey(copy.owner) !== key || copy.trip.tripId !== order.tripId ||
           copy.trip.order?.orderId !== order.orderId) return
       const files = retainedFiles(copy, permitted(order))
-      if (files.length !== copy.files.length) await writeCopy({ ...copy, files })
+      if (files.length === copy.files.length) return
+      // Пока шел запрос, другая вкладка могла сохранить только что выданный билет.
+      if (beforeRequest !== copyRevision()) return 'recheck'
+      await writeCopy({ ...copy, files })
     })
   } catch {
     // Сбой хранилища не должен скрывать результат отмены или оставлять доступ к старым PDF.

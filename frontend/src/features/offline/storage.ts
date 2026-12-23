@@ -5,6 +5,15 @@ export type Access = { accountId: string; offlineBinding: string; until: number 
 export type Copy = { owner: Access; trip: Snapshot; savedAt: number; files: Encrypted[] }
 export const marker = 'tutu:offline:v1'
 
+// Каждая запись копии меняет маркер, даже если владелец и срок остались прежними.
+export function copyRevision() {
+  try {
+    return localStorage.getItem(marker)
+  } catch {
+    return null
+  }
+}
+
 export function ownerKey({ accountId, offlineBinding }: Pick<Access, 'accountId' | 'offlineBinding'>) {
   return JSON.stringify([accountId, offlineBinding]) + ':'
 }

@@ -3,6 +3,8 @@ import { expect, it, vi } from 'vitest'
 import { SearchScreen } from '@/features/search/SearchScreen'
 import { form, generation, journey, readResponse } from '@/test/adventure'
 import { order, payment } from '@/api/order'
+import { marker, ownerKey } from '@/features/offline/storage'
+import * as offline from '@/features/offline/sync'
 import { canPay, canStart, paymentUrl, price } from './rules'
 import itinerary from '../../../../docs/api/fixtures/mvp/itinerary.json'
 import partial from '../../../../docs/api/fixtures/mvp/partial.json'
@@ -139,6 +141,26 @@ it('после смены владельца в другой вкладке не
   expect(request.mock.calls.map(([url]) => url)).toEqual(['/api/v1/adventure/itinerary?revision=2', '/api/v1/session'])
 })
 
+it.each(['accountId', 'offlineBinding'])('при смене %s без tripId закрывает копию до показа нового покупателя', async field => {
+  const { replies, request } = setup(ready)
+  await screen.findByText('Заказ № order-01')
+  const expired = vi.fn()
+  window.addEventListener('account-expired', expired)
+  localStorage.setItem(marker, ownerKey(session) + '1:copy')
+  try {
+    replies['/session'] = { ...session, [field]: 'new', displayName: 'Другой покупатель', tripId: undefined }
+    request.mockClear()
+    click('Обновить заказ')
+    await screen.findByText(/Другой покупатель/)
+    expect(expired).toHaveBeenCalledTimes(1)
+    expect(request.mock.calls.at(-1)?.[0]).toBe('/api/v1/session')
+    expect(screen.queryByText('Заказ № order-01')).toBeNull()
+  } finally {
+    window.removeEventListener('account-expired', expired)
+    localStorage.removeItem(marker)
+  }
+})
+
 it('не открывает прежнюю поездку при смене владельца даже при совпадении tripId', async () => {
   const { replies, request } = setup(reserved)
   await screen.findByLabelText('Взрослый 1')
@@ -149,6 +171,26 @@ it('не открывает прежнюю поездку при смене вл
   expect(await screen.findByRole('alert')).toHaveTextContent('Изменился владелец')
   expect(screen.queryByText('Заказ № order-01')).toBeNull()
   expect(request.mock.calls.at(-1)?.[0]).toBe('/api/v1/session')
+})
+
+it('при повторном изменении копии после отмены один раз читает заказ и не повторяет POST', async () => {
+  const { replies, request, writes } = setup(ready)
+  await screen.findByText('Заказ № order-01')
+  replies[base] = cancelled
+  request.mockClear()
+  const revoke = vi.spyOn(offline, 'revokeUnavailableFiles').mockResolvedValue('recheck')
+  try {
+    fireEvent.click(screen.getByLabelText(/Отменить услугу «Демо-отель/))
+    fireEvent.click(screen.getByLabelText(/Подтверждаю отмену/))
+    click('Отменить без штрафа')
+    expect(await screen.findByRole('alert')).toHaveTextContent('Копия поездки снова изменилась')
+    expect(request.mock.calls.map(([url, options]) => [url, options?.method])).toEqual([
+      ['/api/v1/orders/order-01/cancellations', 'POST'], ['/api/v1/orders/order-01', 'GET'],
+    ])
+    expect(writes).toHaveLength(1)
+  } finally {
+    revoke.mockRestore()
+  }
 })
 
 it('не переносит правки в другой заказ того же владельца', async () => {
