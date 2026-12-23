@@ -1,6 +1,6 @@
 interface:
   display_name: "Номады · Названия чатов"
-  short_description: "Названия чатов Codex по номерам задач и PR проекта"
+  short_description: "Номера задач и PR в заголовке чата, ссылки в конце ответа"
   default_prompt: "Используй $nomads-chat-title для заголовка текущего чата по задачам и PR проекта «Номады»."
 
 policy:
