@@ -1,0 +1,183 @@
+import { useCallback, useEffect, useEffectEvent, useRef, useState, type ReactNode } from 'react'
+import { CloudDownload, RefreshCw, Trash2 } from 'lucide-react'
+import { Button } from '@/components/ui/button'
+import { clearCopy, marker, ownerKey, readCopy, valid } from './storage'
+import { synchronize, type Action, type Model } from './sync'
+import { Documents } from './Documents'
+import { TripSnapshot } from './TripSnapshot'
+
+const storageError = 'Хранилище недоступно. Разрешите сайту сохранять данные и повторите попытку.'
+const expired = 'Доступ закрыт. Для просмотра снова войдите с подключением к интернету.'
+const date = (time: number) => new Date(time).toLocaleString('ru-RU')
+
+export function OfflineBoundary({ children }: { children: ReactNode }) {
+  const [open, setOpen] = useState(() => !navigator.onLine || new URLSearchParams(location.search).has('offline'))
+  const [model, setModel] = useState<Model>()
+  const pending = useRef<AbortController | null>(null)
+
+  const run = useCallback((action?: Action, local = false) => {
+    pending.current?.abort()
+    const controller = new AbortController()
+    pending.current = controller
+    const { signal } = controller
+    setModel(undefined)
+    const load = local ? readCopy().then(copy => ({ copy })) : synchronize(signal, action)
+    void load.then(result => {
+      if (!signal.aborted) setModel(result)
+    }).catch(() => {
+      if (!signal.aborted) setModel({ message: storageError })
+    })
+  }, [])
+
+  const forget = useCallback((message: string) => {
+    pending.current?.abort()
+    setModel({ message })
+    void clearCopy().catch(() => setModel({ message: storageError }))
+  }, [])
+
+  const acceptUpdate = useEffectEvent((value: string) => {
+    // Другая вкладка могла войти под другим аккаунтом. Не открываем ее копию автоматически.
+    const last = model?.session ?? model?.copy?.owner
+    if (last && value.startsWith(ownerKey(last))) run(undefined, true)
+    else {
+      pending.current?.abort()
+      setModel({ message: expired })
+    }
+  })
+
+  useEffect(() => {
+    function refresh() {
+      try {
+        if (open || localStorage.getItem(marker)) run()
+      } catch {
+        setModel({ message: storageError })
+      }
+    }
+    function offline() {
+      // Без сохраненной копии игра сама останавливает движение и предлагает восстановление.
+      if (open) run()
+      else {
+        try {
+          if (localStorage.getItem(marker)) setOpen(true)
+        } catch {
+          setOpen(true)
+        }
+      }
+    }
+    function changed(event: StorageEvent) {
+      if (event.key !== null && event.key !== marker) return
+      if (event.newValue) acceptUpdate(event.newValue)
+      else hide()
+    }
+    function hide() {
+      pending.current?.abort()
+      setModel({ message: expired })
+    }
+    function logout() { forget(expired) }
+    function resume(event: PageTransitionEvent) { if (event.persisted) refresh() }
+    const account = typeof BroadcastChannel === 'function' ? new BroadcastChannel('tutu:account') : null
+    if (account) account.onmessage = logout
+    window.addEventListener('account-expired', logout)
+    window.addEventListener('offline', offline)
+    window.addEventListener('online', refresh)
+    window.addEventListener('storage', changed)
+    window.addEventListener('pagehide', hide)
+    window.addEventListener('pageshow', resume)
+    refresh()
+    return () => {
+      pending.current?.abort()
+      account?.close()
+      window.removeEventListener('account-expired', logout)
+      window.removeEventListener('offline', offline)
+      window.removeEventListener('online', refresh)
+      window.removeEventListener('storage', changed)
+      window.removeEventListener('pagehide', hide)
+      window.removeEventListener('pageshow', resume)
+    }
+  }, [forget, open, run])
+
+  const { copy, session, available = [], message, choices, next } = model ?? {}
+  const until = copy && session ? Math.min(copy.owner.until, session.until) : copy?.owner.until ?? session?.until
+  useEffect(() => {
+    if (!until) return
+    const deadline = until
+    function verify() {
+      if (Date.now() >= deadline || (copy && !valid(copy))) forget(expired)
+    }
+    const timer = setTimeout(verify, Math.max(0, until - Date.now()))
+    document.addEventListener('visibilitychange', verify)
+    return () => {
+      clearTimeout(timer)
+      document.removeEventListener('visibilitychange', verify)
+    }
+  }, [copy, until, forget])
+
+  if (!open) return (
+    <>
+      {children}
+      <a href="?offline" className="flex min-h-11 items-center justify-center gap-2 bg-blue-950 text-sm font-semibold underline-offset-4 hover:underline">
+        <CloudDownload size={18} aria-hidden="true" />Поездка без интернета
+      </a>
+    </>
+  )
+
+  return (
+    <div className="mx-auto grid w-full max-w-5xl gap-5 px-4 pb-12 sm:px-8">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-3xl font-bold tracking-tight sm:text-4xl">Поездка без интернета</h1>
+        {navigator.onLine && <a className="underline" href="/">На главную</a>}
+      </div>
+      <section className="grid gap-3 rounded-3xl bg-blue-900/60 p-5">
+        <p aria-live="polite">{!model ? 'Проверяем доступ…' : message ||
+          (copy ? 'Обновлено ' + date(copy.savedAt) : session?.tripId ?
+            'Сохраните маршрут, расписание, цены, открытые истории и результаты на этом устройстве.' :
+            'Откройте конверт и выберите поездку в аккаунте.')}</p>
+        {copy && message && <p>Последняя копия от {date(copy.savedAt)}</p>}
+        {until && <p>Доступ до {date(until)} по времени устройства. Затем потребуется вход с интернетом.</p>}
+        {session && !copy && <p>Оригиналы нужно открыть и сохранить отдельно, пока есть связь.</p>}
+        {session?.tripId && copy && session.tripId !== copy.trip.tripId &&
+          <p>При сохранении текущая поездка заменит предыдущую копию и ее документы.</p>}
+        {session && choices && <div className="grid gap-2">
+          {copy && <p>Выбранная поездка заменит сохраненную копию вместе с документами.</p>}
+          {choices.length === 0 && <p>В этом разделе нет поездок.</p>}
+          {choices.map(({ tripId, destination, stage }) =>
+            <Button key={tripId} size="sm" onClick={() => run({ session, selected: tripId })}>
+              Сохранить · {destination} · {stage === 'finished' ? 'Завершена' : stage === 'revealed' ? 'До старта' : 'В пути'}
+            </Button>)}
+          {next && <Button size="sm" variant="outline" onClick={() => run({ session, browse: next })}>
+            {next.cursor ? 'Следующая страница' : 'История поездок'}
+          </Button>}
+        </div>}
+        <div className="flex flex-wrap gap-3">
+          {session && <Button size="sm" variant="outline" onClick={() => run({ session, browse: { period: 'current' } })}>
+            Выбрать поездку
+          </Button>}
+          {session && (session.tripId || copy) && (
+            <Button size="sm" onClick={() => run({ session })}>
+              <CloudDownload size={19} />{copy && (!session.tripId || session.tripId === copy.trip.tripId)
+                ? 'Обновить копию' : 'Сохранить поездку'}
+            </Button>
+          )}
+          {model && !session && <Button size="sm" variant="outline" onClick={() => run()}>
+            <RefreshCw size={17} />Проверить связь
+          </Button>}
+          {copy && <Button size="sm" variant="outline" onClick={() => forget('Копия и документы удалены.')}>
+            <Trash2 size={17} />Удалить копию
+          </Button>}
+        </div>
+      </section>
+      {copy && <>
+        <p className="text-sm text-blue-100">Состояние маршрута на {date(Date.parse(copy.trip.updatedAt))}. Движение поезда смоделировано.</p>
+        <TripSnapshot trip={copy.trip} />
+        <Documents copy={copy} available={available} opened={model?.opened}
+          onClose={() => setModel(previous => ({ ...previous, opened: undefined }))}
+          onAdd={(doc, password) => session && run({ session, add: { doc, password } })} />
+      </>}
+      <aside className="grid gap-1 text-sm text-blue-100">
+        <h2 className="text-base font-semibold text-white">Справка и поддержка</h2>
+        <p>Без сети можно только читать. Для заданий, оплаты и изменения заказа подключитесь к интернету.</p>
+        <p>Копия не подтверждает действительность билета. Поддержка демо - support@tutu.invalid (тестовый адрес).</p>
+      </aside>
+    </div>
+  )
+}

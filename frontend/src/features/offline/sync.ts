@@ -1,0 +1,177 @@
+import { isText } from '@/api/adventure'
+import { ensureOfflineShell } from '@/offlineShell'
+import { check, permitted, project, type Order, type Original, type Trip } from './snapshot'
+import { clearCopy, readCopy, valid, writeCopy, type Access, type Copy } from './storage'
+import { identity, protect } from './vault'
+
+type Session = Access & { tripId?: string }
+type Page = { period: 'current' | 'past'; cursor?: string }
+type Choice = { tripId: string; destination: string; stage: string }
+export type Model = {
+  choices?: Choice[]; next?: Page
+  session?: Session; copy?: Copy; opened?: ArrayBuffer; available?: Original[]; message?: string
+}
+export type Action = { session: Session; browse?: Page; selected?: string; add?: { doc: Original; password: string } }
+
+export function ownerOf(raw: Record<string, unknown>): Session {
+  const { accountId, role, offlineBinding, expiresAt, idleExpiresAt, tripId } = raw
+  check(role === 'user' && isText(accountId) && isText(offlineBinding) && isText(expiresAt) && isText(idleExpiresAt))
+  const until = Math.min(Date.parse(expiresAt), Date.parse(idleExpiresAt))
+  check(until > Date.now() && (tripId === undefined || isText(tripId)))
+  return { accountId, offlineBinding, until, tripId }
+}
+
+function same(a: Access, b: Access) {
+  return a.accountId === b.accountId && a.offlineBinding === b.offlineBinding
+}
+
+export function context(owner: Access, tripId: string, orderId: string) {
+  return JSON.stringify([owner.accountId, owner.offlineBinding, tripId, orderId])
+}
+
+class Denied extends Error {}
+
+function path(id: string) {
+  check(isText(id) && id !== '.' && id !== '..')
+  return encodeURIComponent(id)
+}
+
+async function get(url: string, signal: AbortSignal) {
+  const response = await fetch(url, {
+    cache: 'no-store', credentials: 'same-origin', redirect: 'error',
+    signal: AbortSignal.any([signal, AbortSignal.timeout(12_000)]),
+  })
+  signal.throwIfAborted()
+  if (response.status === 401 || (!url.includes('/documents/') && [403, 404, 410].includes(response.status))) {
+    throw new Denied()
+  }
+  check(response.status === 200)
+  return response
+}
+
+async function confirm(signal: AbortSignal) {
+  const response = await get('/api/v1/session', signal)
+  try {
+    return ownerOf(await response.json())
+  } catch {
+    throw new Denied()
+  }
+}
+
+async function choices({ period, cursor }: Page, signal: AbortSignal) {
+  const query = new URLSearchParams({ period })
+  if (cursor) query.set('cursor', cursor)
+  const { items, nextCursor } = await (await get('/api/v1/trips?' + query, signal)).json()
+  check(Array.isArray(items) && (nextCursor === undefined || isText(nextCursor) && nextCursor !== cursor))
+  const choices = items.map(({ tripId, destination, stage }: Choice) => {
+    check(isText(tripId) && isText(destination) && ['revealed', 'travelling', 'finished'].includes(stage))
+    return { tripId, destination, stage }
+  })
+  const next: Page | undefined = nextCursor ? { period, cursor: nextCursor } :
+    period === 'current' ? { period: 'past' } : undefined
+  return { choices, next }
+}
+
+async function postcard(url: string, signal: AbortSignal) {
+  check(/^\/?postcards\/(?:[\w-]+\/)*[\w-]+\.svg$/.test(url))
+  const response = await fetch('/' + url.replace(/^\//, ''), {
+    cache: 'no-store', credentials: 'omit', redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(12_000)]),
+  })
+  check(response.status === 200)
+  const blob = await response.blob()
+  check(blob.type.split(';')[0] === 'image/svg+xml' && blob.size > 0)
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onerror = () => reject(reader.error)
+    reader.onload = () => resolve(String(reader.result))
+    reader.readAsDataURL(blob.slice(0, blob.size, 'image/svg+xml'))
+  })
+}
+
+async function original(orderId: string, doc: Original, signal: AbortSignal) {
+  const response = await get('/api/v1/orders/' + path(orderId) + '/documents/' +
+    path(doc.documentId) + '/versions/' + doc.version, signal)
+  check(response.headers.get('content-type')?.split(';')[0] === 'application/pdf')
+  const data = await response.arrayBuffer()
+  const decode = new TextDecoder()
+  check(decode.decode(data.slice(0, 5)) === '%PDF-' && decode.decode(data.slice(-1024)).trimEnd().endsWith('%%EOF'))
+  return data
+}
+
+const login = 'Для доступа войдите в свой аккаунт с подключением к интернету.'
+
+// Повторное чтение и запись сериализованы между вкладками. Выход отменяет и ожидающие операции.
+export async function synchronize(signal: AbortSignal, action?: Action): Promise<Model> {
+  return navigator.locks.request('tutu:offline', { signal }, async () => {
+    let copy = await readCopy()
+    signal.throwIfAborted()
+    if (!navigator.onLine) return { copy, message: copy ? 'Нет сети. Доступен только просмотр.' : login }
+    let session: Session | undefined
+    try {
+      session = await confirm(signal)
+      if ((copy && !same(copy.owner, session)) || (action && !same(action.session, session))) throw new Denied()
+      if (copy && session.until < copy.owner.until) {
+        copy = { ...copy, owner: { ...copy.owner, until: session.until } }
+        await writeCopy(copy, signal)
+      }
+      if (action?.browse) {
+        const page = await choices(action.browse, signal)
+        const owner = await confirm(signal)
+        if (!same(owner, session) || session.until <= Date.now()) throw new Denied()
+        return { session: owner, copy, ...page }
+      }
+      if (!copy && !action) return { session }
+      const tripId = action?.add ? copy?.trip.tripId : action?.selected ?? action?.session.tripId ?? copy?.trip.tripId
+      check(tripId && (!action || action.add || action.selected || action.session.tripId === session.tripId))
+      const trip: Trip = await (await get('/api/v1/trips/' + path(tripId), signal)).json()
+      check(trip.tripId === tripId)
+      const order: Order | undefined = trip.orderId === undefined ? undefined :
+        await (await get('/api/v1/orders/' + path(trip.orderId), signal)).json()
+      check(!order || (order.orderId === trip.orderId && order.tripId === tripId))
+      const available = order ? permitted(order) : []
+      const current = copy && copy.trip.tripId === tripId && copy.trip.order?.orderId === order?.orderId
+      const files = current ? copy!.files.filter(f => available.some(d => identity(d) === identity(f.doc))) : []
+      // Отзыв фиксируется раньше загрузки изображений и замены снимка.
+      if (copy && copy.trip.tripId === tripId && files.length !== copy.files.length) {
+        copy = { ...copy, files }
+        try {
+          await writeCopy(copy, signal)
+        } catch {
+          throw new Denied()
+        }
+      }
+      const snapshot = project(trip, order)
+      await Promise.all(snapshot.adventure.passport.map(async card => {
+        card.imagePath = await postcard(card.imagePath, signal)
+      }))
+      let opened: ArrayBuffer | undefined
+      const add = action?.add
+      if (add) {
+        const doc = available.find(item => identity(item) === identity(add.doc))
+        check(doc && order && current && add.password.length >= 10)
+        opened = await original(order.orderId, doc, signal)
+        const file = await protect(doc, opened, add.password, context(session, tripId, order.orderId))
+        check(!files.some(f => identity(f.doc) === identity(doc)))
+        files.push(file)
+      }
+      if (action && !add) await ensureOfflineShell()
+      const owner = await confirm(signal)
+      if (!same(owner, session) || session.until <= Date.now()) throw new Denied()
+      const { accountId, offlineBinding, until } = owner
+      const saved = { owner: { accountId, offlineBinding, until }, savedAt: Date.now(), files, trip: snapshot }
+      await writeCopy(saved, signal)
+      return { session: owner, copy: saved, available, opened }
+    } catch (error) {
+      signal.throwIfAborted()
+      if (error instanceof Denied) {
+        await clearCopy()
+        return { message: login }
+      }
+      if (session ? session.until <= Date.now() : !(error instanceof TypeError)) return { message: login }
+      return {
+        session, copy: copy && valid(copy) ? copy : undefined,
+        message: 'Не удалось обновить поездку. Проверьте связь и свободное место на устройстве.',
+      }
+    }
+  })
+}

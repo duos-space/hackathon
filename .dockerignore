@@ -8,6 +8,7 @@
 !frontend/package*.json
 !frontend/tsconfig.json
 !frontend/vite.config.ts
+!frontend/offline-sw.js
 !frontend/index.html
 !frontend/src/**
 !frontend/public/**
@@ -18,6 +19,9 @@
 !docs/api/fixtures/started.json
 !docs/api/fixtures/travelling.json
 !docs/api/fixtures/finished.json
+!docs/api/fixtures/mvp/trip.json
+!docs/api/fixtures/mvp/ready.json
+!docs/api/fixtures/mvp/session.json
 
 **/.git
 **/.gitkeep
