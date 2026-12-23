@@ -8,6 +8,7 @@
 !frontend/package*.json
 !frontend/tsconfig.json
 !frontend/vite.config.ts
+!frontend/offline-sw.js
 !frontend/index.html
 !frontend/src/**
 !frontend/public/**

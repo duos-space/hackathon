@@ -2,6 +2,7 @@ import { useRef, type ReactNode, type RefObject } from 'react'
 import { CircleHelp, TrainFront, X } from 'lucide-react'
 import { Dialog } from 'radix-ui'
 import { Button } from '@/components/ui/button'
+import { OfflineBoundary } from '@/features/offline/OfflineBoundary'
 import { WinterBackground } from './WinterBackground'
 
 function AboutGame({ main, onOpenChange }: {
@@ -74,7 +75,9 @@ export function AppShell({ children, showBackground, onAboutChange }: Props) {
           {showBackground && <WinterBackground />}
         </div>
       </header>
-      <main ref={main} className="flex flex-1 flex-col">{children}</main>
+      <main ref={main} className="flex flex-1 flex-col">
+        <OfflineBoundary>{children}</OfflineBoundary>
+      </main>
     </div>
   )
 }
