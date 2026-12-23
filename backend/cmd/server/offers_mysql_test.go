@@ -1,0 +1,203 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/duos-space/hackathon/backend/internal/catalog/testdata"
+	"github.com/duos-space/hackathon/backend/internal/model"
+	"github.com/duos-space/hackathon/backend/internal/service"
+)
+
+func TestBundledOffers(t *testing.T) {
+	game := service.Adventure{Catalog: bundledCatalog(t)}
+	raw, err := os.ReadFile("../docs/api/fixtures/search.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var search model.Search
+	if err := json.Unmarshal(raw, &search); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		mood, city, firstPoint string
+		price                  int
+	}{
+		{"discovery", "Ярославль", "p1", 9000},
+		{"festive", "Тула", "t1", 6000},
+		{"calm", "Владимир", "v1", 12000},
+	} {
+		t.Run(tc.mood, func(t *testing.T) {
+			s := model.Session{CatalogVersion: "demo-v1", State: model.InitialState()}
+			query := search
+			query.Mood = tc.mood
+			offers, err := game.Search(s, query)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.State = offers
+			view, err := game.View(s)
+			if err != nil || len(view.Offers) != 3 || view.Offers[0].PriceRub != tc.price {
+				t.Fatalf("неверный порядок или цена конвертов: %v, %v", view.Offers, err)
+			}
+			revealed, err := game.Reveal(s, view.Offers[0].ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.State = revealed
+			view, err = game.View(s)
+			if err != nil || view.Route == nil || view.Route.Destination != tc.city ||
+				len(view.Route.Points) != 5 || view.Route.Points[0].PointID != tc.firstPoint {
+				t.Fatalf("ожидался маршрут в %s из пяти точек, получено %v, %v", tc.city, view.Route, err)
+			}
+		})
+	}
+}
+
+func TestMySQLOffers(t *testing.T) {
+	if os.Getenv("TEST_MYSQL_SCHEMA") != "ready" {
+		t.Skip("нужна изолированная MySQL с таблицей adventures")
+	}
+	db, _ := testDatabase(t)
+	h := routes(db, testVersions(t, "demo-v1"))
+	const url = "https://demo.test/api/v1/adventure"
+	first := httptest.NewRecorder()
+	h.ServeHTTP(first, httptest.NewRequest("GET", url, nil))
+	if first.Code != 200 || len(first.Result().Cookies()) != 1 {
+		t.Fatal("не удалось создать сессию")
+	}
+	cookie := first.Result().Cookies()[0]
+	key := sha256.Sum256([]byte(cookie.Value))
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		if _, err := db.ExecContext(ctx, "DELETE FROM adventures WHERE session_hash = ?", key[:]); err != nil {
+			t.Error("не удалось удалить тестовую сессию")
+		}
+	})
+	h = routes(db, testVersions(t, "demo-v2", "demo-v1"))
+	request := func(method, path, body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, url+path, strings.NewReader(body))
+		r.Header.Set("Origin", "https://demo.test")
+		r.Header.Set("Content-Type", "application/json")
+		r.AddCookie(cookie)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	d, _ := testdata.Fixture(t)
+	search := func(revision int) *httptest.ResponseRecorder {
+		t.Helper()
+		data, err := json.Marshal(struct {
+			Revision int `json:"revision"`
+			model.Search
+		}{revision, d.Demo})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return request("PUT", "/search", string(data))
+	}
+	w := search(0)
+	var offers service.View
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &offers) != nil || offers.Revision != 1 || len(offers.Offers) != 3 ||
+		offers.Dictionaries == nil || offers.Dictionaries.CatalogVersion != "demo-v1" {
+		t.Fatalf("поиск: %s", w.Body.String())
+	}
+	d.Demo.Adults = 0
+	if search(1).Code != 422 || request("GET", "", "").Body.String() != w.Body.String() {
+		t.Fatal("ошибка изменила выдачу")
+	}
+	d.Demo.Adults = 2
+	d.Demo.BudgetRub = 1
+	empty := search(1)
+	var noOffers service.View
+	if empty.Code != 200 || json.Unmarshal(empty.Body.Bytes(), &noOffers) != nil || noOffers.Revision != 2 ||
+		noOffers.Stage != "offers" || noOffers.Offers == nil || len(noOffers.Offers) != 0 || noOffers.Search == nil ||
+		noOffers.Search.BudgetRub != 1 || request("GET", "", "").Body.String() != empty.Body.String() {
+		t.Fatal("пустая выдача не заменила старую")
+	}
+	oldID := offers.Offers[0].ID
+	d.Demo.BudgetRub = 12000
+	w = search(2)
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &offers) != nil || len(offers.Offers) != 3 || offers.Revision != 3 {
+		t.Fatal("повторный поиск")
+	}
+	reveal := func(id string) *httptest.ResponseRecorder {
+		return request("POST", "/reveal", fmt.Sprintf(`{"revision":3,"offerId":%q}`, id))
+	}
+	if stale := reveal(oldID); stale.Code != 409 || !strings.Contains(stale.Body.String(), `"action_unavailable"`) {
+		t.Fatal("принят конверт из замененной выдачи")
+	}
+
+	start := make(chan struct{})
+	responses := make(chan *httptest.ResponseRecorder, 2)
+	for _, o := range offers.Offers[:2] {
+		go func() {
+			<-start
+			responses <- reveal(o.ID)
+		}()
+	}
+	close(start)
+	winner, loser := <-responses, <-responses
+	if winner.Code == 409 {
+		winner, loser = loser, winner
+	}
+	if winner.Code != 200 || loser.Code != 409 || !strings.Contains(loser.Body.String(), `"revision_conflict"`) {
+		t.Fatalf("раскрытие: %d, %d", winner.Code, loser.Code)
+	}
+	var revealed service.View
+	dec := json.NewDecoder(strings.NewReader(winner.Body.String()))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&revealed) != nil || revealed.Stage != "revealed" || revealed.Revision != 4 || revealed.Position != 0 ||
+		revealed.Route == nil || len(revealed.Route.Points) != 5 || revealed.Dictionaries != nil || revealed.Search != nil ||
+		(revealed.Route.Destination != "Ярославль" && revealed.Route.Destination != "Тула") {
+		t.Fatal("неверная проекция раскрытия")
+	}
+	if request("GET", "", "").Body.String() != winner.Body.String() {
+		t.Fatal("маршрут не восстановлен")
+	}
+	// На каждом шаге восстанавливаем состояние из MySQL той же сессии.
+	step := func(action string, rev int, status int) {
+		t.Helper()
+		before := request("GET", "", "")
+		w := request("POST", "/"+action, fmt.Sprintf(`{"revision":%d}`, rev))
+		after := request("GET", "", "")
+		if w.Code != status || after.Code != 200 {
+			t.Fatalf("%s: HTTP %d, чтение %d", action, w.Code, after.Code)
+		}
+		if status == 409 {
+			if before.Body.String() != after.Body.String() {
+				t.Fatalf("отказ %s изменил сессию", action)
+			}
+			return
+		}
+		var view service.View
+		if after.Body.String() != w.Body.String() || json.Unmarshal(after.Body.Bytes(), &view) != nil ||
+			view.Revision != uint64(rev+1) || view.Route == nil || view.Route.Destination != revealed.Route.Destination {
+			t.Fatalf("после %s не восстановлены ревизия или маршрут", action)
+		}
+		if action == "finish" && (view.Summary == nil || len(view.Summary.VisitedPointIDs) != 5 || view.Summary.CompletedCount != 0) {
+			t.Fatal("не восстановлен итог без наград")
+		}
+	}
+	step("start", 4, 200)
+	step("finish", 5, 409)
+	for rev := 5; rev < 10; rev++ {
+		step("advance", rev, 200)
+		step("advance", rev, 409)
+	}
+	step("advance", 10, 409)
+	step("finish", 10, 200)
+	step("advance", 11, 409)
+	step("finish", 11, 409)
+	if request("POST", "/restart", `{"revision":11}`).Code != 200 {
+		t.Fatal("не удалось сбросить выбор")
+	}
+}

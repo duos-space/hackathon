@@ -130,6 +130,13 @@ class Contract(unittest.TestCase):
         cities, moods, transports = ids("cities"), ids("moods"), ids("transports")
         self.assertLessEqual(set(dictionaries["originCityIds"]), cities)
         demo = fixture(PUT["requestBody"], "search")
+        for field in ("dateFrom", "dateTo"):
+            with self.assertRaises(ValidationError):
+                validate(PUT["requestBody"], {**demo, field: "0000-12-24"})
+        for field in ("durationDays", "budgetRub", "adults", "children", "maxTravelMinutes"):
+            validate(PUT["requestBody"], {**demo, field: 2**53 - 1})
+            with self.assertRaises(ValidationError):
+                validate(PUT["requestBody"], {**demo, field: 2**53})
         self.assertEqual(demo, dict(state("offers-3")["search"], revision=form["revision"]))
         self.assertEqual(state("offers-3")["revision"], demo["revision"] + 1)
         for count in range(4):
