@@ -93,13 +93,13 @@ source deploy/start.sh
 # Одинаковые ключи HTTP и WSS должны остановить выпуск до миграции.
 if TRIP_GATEWAY_KEY="$GATEWAY_TOKEN" start_release >"$tmp/failure" 2>&1; then exit 1; fi
 grep -q 'Проверьте параметры подключения' "$tmp/failure"
-[[ -z $(query <<< 'SHOW TABLES FROM game') ]]
+[[ -z $(query <<< 'SHOW TABLES FROM game') ]] || exit 1
 # При расхождении адресов не должно быть даже таблицы истории Goose.
 sed 's@/game?@/another?@' "$tmp/migrate.env" > "$tmp/wrong.env"
 mv "$tmp/wrong.env" "$tmp/migrate.env"
 if start_release >"$tmp/failure" 2>&1; then exit 1; fi
 grep -q 'Проверьте параметры подключения' "$tmp/failure"
-[[ -z $(query <<< 'SHOW TABLES FROM game') ]]
+[[ -z $(query <<< 'SHOW TABLES FROM game') ]] || exit 1
 select_database game
 # Конфликт DDL должен остановить выпуск до создания приложения.
 query <<< 'CREATE TABLE game.adventures (legacy_id INT)'
@@ -107,7 +107,7 @@ set +e
 (set -e; start_release) >"$tmp/failure" 2>&1
 status=$?
 set -e
-[[ $status != 0 && -z $(compose ps -aq app) ]]
+[[ $status != 0 && -z $(compose ps -aq app) ]] || exit 1
 grep -q '1050' "$tmp/failure"
 query <<< 'DROP TABLE game.adventures'
 start_release
@@ -175,9 +175,9 @@ expect_write_refusal() {
   id=$(compose ps -aq reserve)
   for attempt in {1..12}; do
     if [[ $(docker inspect -f '{{.State.Status}}' "$id") == exited ]]; then
-      [[ $(docker inspect -f '{{.State.ExitCode}}' "$id") == 1 ]]
+      [[ $(docker inspect -f '{{.State.ExitCode}}' "$id") == 1 ]] || exit 1
       docker logs "$id" 2>&1 | grep -q 'недостаточно прав'
-      [[ $(query <<< 'SELECT COUNT(*) FROM reserve.adventures') == 0 ]]
+      [[ $(query <<< 'SELECT COUNT(*) FROM reserve.adventures') == 0 ]] || exit 1
       return 0
     fi
     sleep 1
@@ -193,12 +193,12 @@ query <<< "GRANT UPDATE ON reserve.* TO 'reader26'@'%'"
 compose up -d --force-recreate reserve
 reserve_url=http://$(compose port reserve 8080)/api/v1/adventure
 curl -fsS --retry 5 --retry-connrefused --retry-delay 1 "${reserve_url%/api/v1/adventure}/health" | jq -e '.status == "ok"'
-[[ $(query <<< 'SELECT COUNT(*) FROM reserve.adventures') == 0 ]]
+[[ $(query <<< 'SELECT COUNT(*) FROM reserve.adventures') == 0 ]] || exit 1
 curl -fsS -H 'X-Forwarded-Proto: https' \
   -D "$tmp/reserve-headers" "$reserve_url" | jq -e '.stage == "form" and .revision == 0'
 grep -i '^X-Adventure-Generation:' "$tmp/reserve-headers" > "$tmp/second"
 if cmp -s "$tmp/second" "$tmp/generation"; then exit 1; fi
-[[ $(query <<< 'SELECT COUNT(*) FROM reserve.adventures WHERE revision=0') == 1 ]]
+[[ $(query <<< 'SELECT COUNT(*) FROM reserve.adventures WHERE revision=0') == 1 ]] || exit 1
 # Восстанавливаем бинарный ключ и снимок в отдельной БД, сверяем ответ целиком.
 compose stop app
 compose exec -T db sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" mysqldump -utester --single-transaction --no-tablespaces --set-gtid-purged=OFF --hex-blob game' > "$tmp/game.dump"

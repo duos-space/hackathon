@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 : "${RELEASE_SHA:?}" "${APP_REPOSITORY:?}" "${MIGRATION_REPOSITORY:?}"
-[[ $RELEASE_SHA =~ ^[0-9a-f]{40}$ && $APP_REPOSITORY != "$MIGRATION_REPOSITORY" ]]
+[[ $RELEASE_SHA =~ ^[0-9a-f]{40}$ && $APP_REPOSITORY != "$MIGRATION_REPOSITORY" ]] || exit 1
 git merge-base --is-ancestor "$RELEASE_SHA" origin/master
 source_dir=$(mktemp -d)
 trap 'rm -rf "$source_dir"' EXIT

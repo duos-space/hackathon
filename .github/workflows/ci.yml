@@ -6,6 +6,11 @@ on:
   pull_request:
     branches: [master, main]
   workflow_dispatch:
+    inputs:
+      publish_images:
+        description: "Опубликовать образы игры и мигратора в GHCR после проверок master"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -67,14 +72,15 @@ jobs:
           python3 scripts/check-docs.py
           python3 tests/test_northflank.py
           python3 tests/test_gateway.py
+          bash tests/publish.sh
           checkout=$(mktemp -d)
           catalog=backend/internal/catalog/data/current.txt
-          git ls-files -z -- 'deploy/*.sh' tests/release.sh "$catalog" | git -c core.autocrlf=true checkout-index --prefix="$checkout/" -z --stdin
+          git ls-files -z -- 'deploy/*.sh' tests/release.sh tests/publish.sh "$catalog" | git -c core.autocrlf=true checkout-index --prefix="$checkout/" -z --stdin
           cmp "$checkout/$catalog" <(git show "HEAD:$catalog")
           RELEASE_CATALOG=$(cat "$checkout/$catalog")
           test -n "$RELEASE_CATALOG"
           jq -e --arg version "$RELEASE_CATALOG" '.dictionaries.catalogVersion == $version' "backend/internal/catalog/data/$RELEASE_CATALOG.json"
-          for script in "$checkout"/deploy/*.sh "$checkout"/tests/release.sh; do
+          for script in "$checkout"/deploy/*.sh "$checkout"/tests/release.sh "$checkout"/tests/publish.sh; do
             if grep -q $'\r' "$script"; then
               echo "Use LF for $script"
               exit 1
@@ -308,3 +314,36 @@ jobs:
           docker compose run --rm migrate down-to 0
           docker compose run --rm migrate
           sh check-access.sh
+
+  publish:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_images && github.ref == 'refs/heads/master' && github.repository == 'duos-space/hackathon'
+    needs: [image, verify, supplier]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency: nomads-ghcr
+    permissions:
+      contents: read
+      packages: write
+    env:
+      RELEASE_SHA: ${{ github.sha }}
+      APP_REPOSITORY: ghcr.io/duos-space/nomads-app
+      MIGRATION_REPOSITORY: ghcr.io/duos-space/nomads-migrate
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Build and rehearse the exact images
+        run: |
+          bash deploy/build.sh
+          docker tag "$APP_REPOSITORY:$RELEASE_SHA" nomads-26-app:local
+          docker tag "$MIGRATION_REPOSITORY:$RELEASE_SHA" nomads-26-migrate:local
+          bash tests/release.sh
+      - name: Publish checked images to GHCR
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          unset GH_TOKEN
+          trap 'docker logout ghcr.io' EXIT
+          bash deploy/publish.sh
