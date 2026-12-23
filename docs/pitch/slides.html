@@ -4,65 +4,87 @@
 <title>Туту Приключение | Команда «Номады»</title>
 <style>
   @page { size: 1280px 720px; margin: 0 }
+  @font-face {
+    font-family: Golos;
+    src: url("../../frontend/node_modules/@fontsource-variable/golos-text/files/golos-text-cyrillic-wght-normal.woff2");
+    font-weight: 400 900;
+    unicode-range: U+0400-045F, U+20BD;
+  }
+  @font-face {
+    font-family: Golos;
+    src: url("../../frontend/node_modules/@fontsource-variable/golos-text/files/golos-text-latin-wght-normal.woff2");
+    font-weight: 400 900;
+    unicode-range: U+0021-007E, U+00A1-00FF, U+2000-206F;
+  }
   * { box-sizing: border-box }
-  body { margin: 0; font: 28px/1.34 Arial, sans-serif; color: #fff; background: #08194a }
+  html { scroll-snap-type: y mandatory }
+  body { margin: 0; font: 30px/1.36 Golos, Arial, sans-serif; color: white; background: #091a49 }
   section {
-    width: 1280px; height: 720px; padding: 64px 72px; margin: auto;
-    break-after: page; background: #0b1d4c;
+    width: 1280px; height: 720px; padding: 56px 64px; margin: auto;
+    break-after: page; scroll-snap-align: start;
     print-color-adjust: exact; -webkit-print-color-adjust: exact;
   }
   h1, h2, p { margin: 0 }
-  h1 { margin: 32px 0 12px; font-size: 84px; letter-spacing: -3px }
-  h2 { font-size: 52px; line-height: 1.1; letter-spacing: -1.5px }
-  b { color: #ffda80 }
-  .cover { background: #08194a url("../../frontend/src/styles/winter-railway.webp") center/cover }
-  .cover p { font-size: 32px }
-  .choice p { margin: 20px 0 38px; max-width: 1050px }
-  .choice img { display: block; width: 1136px }
-  .choice small { display: block; margin-top: 24px; color: #c6dafa; font-size: 21px }
-  .route { background: #eff5ff; color: #10214b }
-  .route h2 { margin-bottom: 60px }
-  .route article, .result { display: flex; align-items: center; gap: 58px }
-  .route img { width: 648px }
-  .route b { color: #00685e }
-  article p + p { margin-top: 30px }
-  .result { justify-content: space-between }
-  .result article { max-width: 640px }
-  .result img { width: 420px }
-  .result h2 { margin-bottom: 36px }
+  h1, h2 { font-weight: 750; letter-spacing: -.025em; line-height: 1.08 }
+  h1 { font-size: 88px; margin: 30px 0 18px }
+  h2 { font-size: 52px }
+  b { color: #ffd36b; font-weight: 700 }
+  img { display: block }
+  .cover { padding-top: 78px; background: #091a49 url("../../frontend/src/styles/winter-railway.webp") center/cover }
+  .cover b { font-size: 26px }
+  .cover p { font-size: 36px }
+  .choice { background: #f2f6ff; color: #10214b }
+  .choice article, .route article, .result { display: flex; align-items: center; gap: 56px }
+  article { margin-top: 36px }
+  p + p { margin-top: 28px }
+  .choice img { width: 468px; border-radius: 26px; box-shadow: 0 14px 32px #10214b24 }
+  .choice b { color: #235699 }
+  .choice small { display: block; margin-top: 36px; color: #405476; font-size: 22px }
+  .route article { margin-top: 40px; gap: 42px }
+  .route img { width: 720px; border-radius: 26px }
+  .route p { font-size: 28px }
+  .result { background: #10265c; gap: 44px }
+  .result img { width: 692px; border-radius: 26px }
+  .result h2 { font-size: 46px; margin-bottom: 32px }
+  .result p { font-size: 28px }
 </style>
 
 <section class="cover">
   <b>Команда «Номады» &nbsp; / &nbsp; Трек 06 «В дороге»</b>
   <h1>Туту Приключение</h1>
-  <p>Как превратить поездку в игру о местах за окном?</p>
+  <p>Что рассказать ребенку о городе за окном?</p>
 </section>
 
 <section class="choice">
-  <h2>А если выбрать поездку по настроению?</h2>
-  <p>Хочется куда-нибудь на выходные, но куда именно? Задайте бюджет и время в пути. Выберите конверт по подсказкам, и он откроет город.</p>
-  <img src="offers.png" alt="Три конверта с подсказками, временем в пути и ценой за всю группу">
-  <small>Цены и расписание демонстрационные. В игровом сценарии нет покупки билетов.</small>
+  <h2>Конверт задает маршрут игры</h2>
+  <article>
+    <img src="offers.png" alt="Конверт «Тихие улицы». В пути 2 ч 35 мин, за всех 9 000 ₽">
+    <div>
+      <p>Семья выбирает поездку из Москвы на выходные. На троих есть <b>12 000 ₽</b>, на дорогу до четырех часов.</p>
+      <p>Хочется погулять у воды. Из трех конвертов выбираем <b>«Тихие&nbsp;улицы»</b>. Куда нас приведет эта подсказка?</p>
+      <small>Цены и время в пути демонстрационные.</small>
+    </div>
+  </article>
 </section>
 
 <section class="route">
-  <h2>Поезд открывает пять историй по пути</h2>
+  <h2>Какой поезд поместится в музее?</h2>
   <article>
-    <img src="route.png" alt="На схеме поезд у второй остановки, следующие три еще закрыты">
+    <img src="route.png" alt="Симуляция поездки. Поезд на первой остановке, четыре следующие пока закрыты">
     <div>
-      <p>Конверт определяет маршрут. На каждой остановке можно узнать о месте за окном и решить задание.</p>
-      <p><b>Движение поезда мы имитируем.</b> На скорости 3× следующая история открывается через пять секунд.</p>
+      <p>По пути в Ярославль открываем историю <b>Сергиева Посада</b>.</p>
+      <p>В Музее игрушки есть целая железная дорога. Что стоит у станции?</p>
+      <p>Сначала отмечаем мост. Со второй попытки вспоминаем и <b>тоннель</b>.</p>
     </div>
   </article>
 </section>
 
 <section class="result">
-  <article>
-    <h2>Открытка на память</h2>
-    <p>В Сергиевом Посаде мы узнали об игрушечной железной дороге. Со второй попытки вспомнили и мост, и тоннель. За это получили открытку.</p>
-    <p><b>Пять остановок, одна открытка.</b> Остальные задания мы пропустили и все равно доехали до Ярославля.</p>
-    <p>Сервер сохраняет прогресс. После обновления страницы в той же сессии возвращаются маршрут и коллекция.</p>
-  </article>
-  <img src="passport.png" alt="В паспорте путешественника одна открытка из пяти, «Дорога в миниатюре»">
+  <img src="passport.png" alt="Личная карточка поездки в Ярославль. Посещено пять мест, выполнено одно задание, собрана одна открытка">
+  <div>
+    <h2>Что осталось<br>от поездки?</h2>
+    <p>В личной карточке пять мест и одна открытка. Мы выполнили задание только в Сергиевом Посаде.</p>
+    <p><b>«Дорога в миниатюре»</b> напомнит, как мы вместе искали тоннель.</p>
+  </div>
 </section>
 </html>
