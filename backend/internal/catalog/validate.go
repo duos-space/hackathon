@@ -124,7 +124,7 @@ func (v *Version) validate(public fs.FS) error {
 	points := ids{}
 	for i, route := range v.data.Routes {
 		_, duplicate := v.routes[route.ID]
-		if !validID(route.ID) || duplicate || !cities[route.DestinationCityID] || len(route.Points) != 5 {
+		if !validID(route.ID) || duplicate || !cities[route.DestinationCityID] || len(route.Points) != model.RoutePointCount {
 			return fmt.Errorf("маршрут %d: проверьте ID, назначение и число точек", i+1)
 		}
 		types := ids{}
@@ -195,11 +195,7 @@ func fits(from, to string, days int) bool {
 
 // Matches проверяет ограничения анкеты. Интервалы уже проверены и записаны в формате YYYY-MM-DD. Настроение влияет только на порядок.
 func Matches(s model.Search, o model.CatalogOffer, dest string) bool {
-	if s.Adults < 1 || s.Children < 0 || s.OriginCityID != o.OriginCityID || s.Transport != o.Transport ||
-		s.DurationDays != o.DurationDays || s.MaxTravelMinutes < o.TravelMinutes ||
-		s.Adults > o.MaxAdults || s.Children > o.MaxChildren ||
-		slices.Contains(s.ExcludedCityIDs, dest) || slices.Contains(s.VisitedCityIDs, dest) ||
-		!fits(max(s.DateFrom, o.DateFrom), min(s.DateTo, o.DateTo), s.DurationDays) {
+	if !Eligible(s, o, dest) || s.MaxTravelMinutes < o.TravelMinutes {
 		return false
 	}
 	// Сравнение до умножения защищает расчет цены группы от переполнения.
@@ -207,6 +203,18 @@ func Matches(s model.Search, o model.CatalogOffer, dest string) bool {
 		return false
 	}
 	return s.Children == 0 || o.ChildPriceRub <= (s.BudgetRub-o.AdultPriceRub*s.Adults)/s.Children
+}
+
+// Eligible проверяет ограничения, которые не зависят от расписания и цен поставщика.
+func Eligible(s model.Search, o model.CatalogOffer, dest string) bool {
+	if s.Adults < 1 || s.Children < 0 || s.OriginCityID != o.OriginCityID || s.Transport != o.Transport ||
+		s.DurationDays != o.DurationDays ||
+		s.Adults > o.MaxAdults || s.Children > o.MaxChildren ||
+		slices.Contains(s.ExcludedCityIDs, dest) || slices.Contains(s.VisitedCityIDs, dest) ||
+		!fits(max(s.DateFrom, o.DateFrom), min(s.DateTo, o.DateTo), s.DurationDays) {
+		return false
+	}
+	return true
 }
 
 func validatePoint(p model.CatalogPoint, public fs.FS) error {

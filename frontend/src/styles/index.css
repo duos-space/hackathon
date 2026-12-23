@@ -27,12 +27,28 @@
   line-height: 1.45;
 }
 
-.connection::before {
-  content: "";
+.winter-background {
   position: absolute;
   inset: 0;
   z-index: -1;
-  background: url("./winter-railway.webp") center bottom / 100% 100% no-repeat;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.winter-background img {
+  position: absolute;
+  bottom: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  /* Сохраняем нижний кадр непрозрачным до конца перехода. */
+  transition: opacity 0s 2s;
+}
+
+.winter-background .is-current {
+  z-index: 1;
+  opacity: 1;
+  transition: opacity 2s ease-in-out;
 }
 
 #root {
@@ -59,9 +75,9 @@
 }
 
 @media (aspect-ratio < 3/2) {
-  .connection::before {
-    background-size: auto 100%;
-    background-position-x: 64%;
+  .winter-background img {
+    object-fit: cover;
+    object-position: 64% bottom;
   }
 }
 
@@ -70,9 +86,12 @@
     padding-bottom: 36svh;
   }
 
-  .connection::before {
-    background-size: auto 79%;
-    background-position-x: 66%;
+  .winter-background img {
+    height: 79%;
+    object-position: 66% bottom;
+  }
+
+  .winter-background {
     mask-image: linear-gradient(transparent 21%, black 40%);
   }
 }

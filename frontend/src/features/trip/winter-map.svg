@@ -1,0 +1,93 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 900 500" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <linearGradient id="snow" x2=".24" y2="1">
+      <stop stop-color="#d2e4f6"/>
+      <stop offset=".5" stop-color="#f3f9ff"/>
+      <stop offset="1" stop-color="#daedf9"/>
+    </linearGradient>
+    <g id="pine">
+      <ellipse cx="4" cy="1" rx="13" ry="4" fill="#507eac" opacity=".23"/>
+      <path d="M-2 0V-11H2V0Z" fill="#355375"/>
+      <path d="M0-42L-9-23L-5-24L-12-13L-7-14L-15-4Q0 2 15-4L7-14L12-13L5-24L9-23Z" fill="#348494"/>
+      <path d="M0-42L9-23L5-24L12-13L7-14L15-4L0-1Z" fill="#225479"/>
+      <path d="M0-44L-9-25L-1-29L8-25ZM-7-21L-12-15L-1-18L10-15L6-20L1-22ZM-10-11L-15-6L-2-9L12-7L8-11L0-13Z" fill="#f8fcff"/>
+    </g>
+    <g id="grove">
+      <use xlink:href="#pine" transform="translate(-21 -8) scale(.85)"/>
+      <use xlink:href="#pine" transform="translate(16 -18) scale(.75)"/>
+      <use xlink:href="#pine" transform="translate(0 1) scale(1.2)"/>
+      <use xlink:href="#pine" transform="translate(27 3) scale(.92)"/>
+      <use xlink:href="#pine" transform="translate(-22 6) scale(.58)"/>
+    </g>
+    <g id="wood">
+      <use xlink:href="#grove" transform="translate(-38 -18) scale(.9)"/>
+      <use xlink:href="#grove" transform="translate(15 -28)"/>
+      <use xlink:href="#grove" transform="translate(49 -9) scale(.78)"/>
+      <use xlink:href="#grove" transform="scale(1.25)"/>
+    </g>
+    <g id="house">
+      <ellipse cx="3" cy="0" rx="35" ry="6" fill="#7c9fbf" opacity=".3"/>
+      <path d="M-24-25H22V0H-24Z" fill="#ad5251"/>
+      <path d="M-26-21L-7-40L10-21V0H-26Z" fill="#db7652"/>
+      <path d="M10-21L-7-40H12L30-21Z" fill="#45668c"/>
+      <path d="M10-33V-49H17V-33Z" fill="#774449"/>
+      <path d="M-30-20L-8-42H13L32-23H10L-7-38L-26-19Z" fill="white" stroke="#abc9e2" stroke-width="1.5" stroke-linejoin="round"/>
+      <path d="M-16-18H-3V-7H-16ZM13-16H21V-6H13Z" fill="#ffe185" stroke="#995043" stroke-width="2"/>
+      <path d="M-10-18V-7M-16-13H-3" stroke="#ce704d" stroke-width="1.5"/>
+      <path d="M-25-1Q-15-5 0-1T25-2" fill="none" stroke="white" stroke-width="3"/>
+    </g>
+    <g id="village">
+      <use xlink:href="#pine" transform="translate(-15 -18) scale(1.4)"/>
+      <use xlink:href="#house" transform="translate(-41 -4) scale(.8)"/>
+      <use xlink:href="#house" transform="translate(16 5)"/>
+      <use xlink:href="#pine" transform="translate(51 8)"/>
+      <use xlink:href="#pine" transform="translate(-22 12) scale(.6)"/>
+    </g>
+    <g id="peak">
+      <path d="M-117 0L-17-115Q-7-129 3-115L98 0Z" fill="#a1c3de"/>
+      <path d="M-7-119L98 0H29L9-29L16-33L-2-60L7-62Z" fill="#76a5cc"/>
+      <path d="M-77-46L-17-115Q-7-129 3-115L56-50L28-64L23-50L7-70L-14-47L-23-62L-41-51L-39-69Z" fill="white"/>
+    </g>
+    <path id="river" d="M319-30C320 37 472 57 474 118S381 154 405 216S546 287 539 352S422 412 471 535"/>
+    <pattern id="drifts" width="86" height="71" patternUnits="userSpaceOnUse">
+      <circle cx="13" cy="35" r="2.5" fill="white"/>
+      <circle cx="79" cy="12" r="1.5" fill="#83b4d5"/>
+      <path d="M36 61q7-4 17-2" stroke="white" stroke-width="2" fill="none"/>
+    </pattern>
+  </defs>
+  <rect width="900" height="500" fill="url(#snow)"/>
+  <path fill="#bcd6ea" d="M0 120Q180-18 336 104T630 43T920 61V0H0Z"/>
+  <use xlink:href="#peak" transform="translate(184 116) scale(.85)"/>
+  <use xlink:href="#peak" transform="translate(281 131) scale(1.12)"/>
+  <use xlink:href="#peak" transform="translate(361 135) scale(.69)"/>
+  <path fill="#f8fcff" d="M0 130C148 72 222 132 331 110S623 10 760 73S884 29 923 24V147Q707 103 475 156T0 208Z"/>
+  <path fill="#d1e6f4" d="M-10 268Q109 160 303 190T576 167T910 79V260Q821 188 680 230T277 241T0 327Z"/>
+  <path fill="#fcfdff" d="M-20 296Q170 198 334 254T646 260T961 181L931 387Q866 291 645 330T225 315T-14 396Z"/>
+  <path fill="#bddbec" d="M-15 442Q113 398 308 460T684 419T921 394V530H-15Z"/>
+  <path fill="#f3faff" d="M-15 453Q113 409 308 471T684 430T921 405V530H-15Z"/>
+  <g fill="none">
+    <use xlink:href="#river" stroke="#b6daef" stroke-width="66"/>
+    <use xlink:href="#river" stroke="#fff" stroke-width="56"/>
+    <use xlink:href="#river" stroke="#79bce6" stroke-width="42"/>
+    <use xlink:href="#river" stroke="#a2dbf6" stroke-width="30"/>
+    <use xlink:href="#river" stroke="#eafaff" stroke-width="3" stroke-dasharray="22 35 12 26" stroke-linecap="round"/>
+  </g>
+  <rect width="900" height="500" fill="url(#drifts)" opacity=".72"/>
+  <use xlink:href="#wood" transform="translate(28 211) scale(1.4)"/>
+  <use xlink:href="#grove" transform="translate(126 136) scale(.8)"/>
+  <use xlink:href="#village" transform="translate(198 175)"/>
+  <use xlink:href="#grove" transform="translate(343 152) scale(.8)"/>
+  <use xlink:href="#wood" transform="translate(559 77)"/>
+  <use xlink:href="#grove" transform="translate(710 63) scale(.78)"/>
+  <use xlink:href="#pine" transform="translate(67 330) scale(1.2)"/>
+  <use xlink:href="#grove" transform="translate(331 248) scale(.71)"/>
+  <use xlink:href="#grove" transform="translate(531 210) scale(.75)"/>
+  <use xlink:href="#wood" transform="translate(859 233) scale(1.05)"/>
+  <use xlink:href="#grove" transform="translate(682 326) scale(.8)"/>
+  <use xlink:href="#village" transform="translate(771 328) scale(1.26)"/>
+  <use xlink:href="#grove" transform="translate(189 453) scale(1.15)"/>
+  <use xlink:href="#house" transform="translate(283 400) scale(1.12)"/>
+  <use xlink:href="#grove" transform="translate(381 446) scale(1.18)"/>
+  <use xlink:href="#wood" transform="translate(618 474) scale(1.35)"/>
+  <use xlink:href="#wood" transform="translate(872 490) scale(1.5)"/>
+</svg>

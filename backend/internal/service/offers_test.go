@@ -1,14 +1,17 @@
 package service
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"reflect"
 	"slices"
+	"strconv"
 	"testing"
 
 	"github.com/duos-space/hackathon/backend/internal/catalog"
 	"github.com/duos-space/hackathon/backend/internal/catalog/testdata"
+	"github.com/duos-space/hackathon/backend/internal/inventory"
 	"github.com/duos-space/hackathon/backend/internal/model"
 )
 
@@ -30,7 +33,7 @@ func TestSearch(t *testing.T) {
 		{"maximum safe budget", func(s *model.Search) { s.BudgetRub = 1<<53 - 1 }, []int{9000, 6000, 12000}},
 		{"budget", func(s *model.Search) { s.BudgetRub-- }, []int{9000, 6000}},
 		{"travel", func(s *model.Search) { s.MaxTravelMinutes-- }, []int{9000, 6000}},
-		{"group", func(s *model.Search) { s.Children = 0; s.Adults = 1 }, []int{3000, 2000, 4000}},
+		{"group", func(s *model.Search) { s.Children = 0; s.Adults = 1 }, []int{3600, 2400, 4800}},
 		{"mood", func(s *model.Search) { s.Mood = "festive" }, []int{12000, 9000, 6000}},
 		{"filters", func(s *model.Search) {
 			s.ExcludedCityIDs = []string{"yaroslavl"}
@@ -48,7 +51,7 @@ func TestSearch(t *testing.T) {
 			s := d.Demo
 			tc.edit(&s)
 			session := model.Session{State: model.InitialState(), CatalogVersion: c.CurrentVersion()}
-			next, err := a.Search(session, s)
+			next, err := a.Search(t.Context(), session, s)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -66,7 +69,11 @@ func TestSearch(t *testing.T) {
 			}
 			var prices []int
 			for _, o := range view.Offers {
-				prices = append(prices, o.PriceRub)
+				price, err := strconv.Atoi(o.PriceRub.String())
+				if err != nil {
+					t.Fatal(err)
+				}
+				prices = append(prices, price)
 			}
 			if !slices.Equal(prices, tc.prices) {
 				t.Fatalf("цены %v, ожидались %v", prices, tc.prices)
@@ -98,8 +105,18 @@ func TestRankBeforeCityLimit(t *testing.T) {
 	s := d.Demo
 	s.Mood = "festive"
 	s.ExcludedCityIDs = []string{}
-	a := Adventure{Catalog: c}
-	state, err := a.Search(model.Session{CatalogVersion: c.CurrentVersion(), State: model.InitialState()}, s)
+	a := Adventure{Catalog: c, Inventory: func(ctx context.Context, id string) ([]inventory.Option, error) {
+		if id != "extra" {
+			return inventory.Demo(ctx, id)
+		}
+		data, err := inventory.Demo(ctx, "rail-north")
+		data[0].RouteID = id
+		data[0].City = "Калуга"
+		data[0].Segments[0].To = "Калуга"
+		data[0].Segments[1].From = "Калуга"
+		return data, err
+	}}
+	state, err := a.Search(t.Context(), model.Session{CatalogVersion: c.CurrentVersion(), State: model.InitialState()}, s)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,16 +142,16 @@ func TestRevealCurrentSelectionOnly(t *testing.T) {
 	}
 	a := Adventure{Catalog: c}
 	session := model.Session{CatalogVersion: c.CurrentVersion(), State: model.InitialState()}
-	foreign, err := a.Search(session, d.Demo)
+	foreign, err := a.Search(t.Context(), session, d.Demo)
 	if err != nil {
 		t.Fatal(err)
 	}
-	session.State, err = a.Search(session, d.Demo)
+	session.State, err = a.Search(t.Context(), session, d.Demo)
 	if err != nil {
 		t.Fatal(err)
 	}
 	old := session.State.Selection.Envelopes[0].ID
-	session.State, err = a.Search(session, d.Demo)
+	session.State, err = a.Search(t.Context(), session, d.Demo)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +176,7 @@ func TestRevealCurrentSelectionOnly(t *testing.T) {
 				t.Fatal("геометрия не совпала")
 			}
 		}
-		if _, err := a.Search(revealed, d.Demo); !errors.Is(err, model.ErrActionUnavailable) {
+		if _, err := a.Search(t.Context(), revealed, d.Demo); !errors.Is(err, model.ErrActionUnavailable) {
 			t.Fatal("поиск после раскрытия")
 		}
 		if _, err := a.Reveal(revealed, e.ID); !errors.Is(err, model.ErrActionUnavailable) {
@@ -183,7 +200,7 @@ func TestShortCityCodes(t *testing.T) {
 	}
 	a := Adventure{Catalog: c}
 	s := model.Session{CatalogVersion: c.CurrentVersion(), State: model.InitialState()}
-	s.State, err = a.Search(s, d.Demo)
+	s.State, err = a.Search(t.Context(), s, d.Demo)
 	if err != nil {
 		t.Fatal(err)
 	}
