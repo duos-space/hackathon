@@ -86,7 +86,9 @@ function positive(value: number) {
 
 function validOffer(offer: Offer) {
   return isText(offer?.offerId) && typeof offer.atmosphere === 'string' &&
-    positive(offer.priceRub) && positive(offer.travelMinutes) &&
+    Number.isFinite(offer.priceRub) && offer.priceRub >= 0 &&
+    Number.isSafeInteger(Math.round(offer.priceRub * 100)) &&
+    Math.round(offer.priceRub * 100) / 100 === offer.priceRub && positive(offer.travelMinutes) &&
     Array.isArray(offer.hints) && offer.hints.length > 0 && offer.hints.every(hint => typeof hint === 'string')
 }
 

@@ -2,6 +2,9 @@ package service
 
 import (
 	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/duos-space/hackathon/backend/internal/catalog"
@@ -21,11 +24,11 @@ type View struct {
 }
 
 type Offer struct {
-	ID            string   `json:"offerId"`
-	Atmosphere    string   `json:"atmosphere"`
-	TravelMinutes int      `json:"travelMinutes"`
-	PriceRub      int      `json:"priceRub"`
-	Hints         []string `json:"hints"`
+	ID            string      `json:"offerId"`
+	Atmosphere    string      `json:"atmosphere"`
+	TravelMinutes int         `json:"travelMinutes"`
+	PriceRub      json.Number `json:"priceRub"`
+	Hints         []string    `json:"hints"`
 }
 
 type Route struct {
@@ -74,8 +77,13 @@ func (a Adventure) View(session model.Session) (View, error) {
 			return View{}, err
 		}
 	case "revealed":
-		if state.Selection != nil {
-			return View{}, model.ErrInvalidState
+		if selected := state.Selection; selected != nil {
+			if len(selected.Envelopes) != 1 || selected.Envelopes[0].Trip == nil || selected.Envelopes[0].Trip.RouteID != state.RouteID {
+				return View{}, model.ErrInvalidState
+			}
+			if _, err := savedOffers(v, selected); err != nil {
+				return View{}, err
+			}
 		}
 		r, err := v.Route(state.RouteID)
 		if err != nil {
@@ -106,12 +114,15 @@ func savedOffers(v *catalog.Version, selection *model.Selection) ([]Offer, error
 	offers := make([]Offer, 0, len(selection.Envelopes))
 	ids, cities := map[string]bool{}, map[string]bool{}
 	for _, e := range selection.Envelopes {
+		if selection.WithQuotes != (e.Trip != nil) {
+			return nil, model.ErrInvalidState
+		}
 		o, err := v.Offer(e.CatalogOfferID)
 		if err != nil {
 			return nil, err
 		}
 		city := v.DestinationID(o.RouteID)
-		if len(e.ID) != hex.EncodedLen(idBytes) || ids[e.ID] || v.MentionsCity(e.ID) || cities[city] || !catalog.Matches(s, o, city) {
+		if len(e.ID) != hex.EncodedLen(idBytes) || ids[e.ID] || v.MentionsCity(e.ID) || cities[city] || !catalog.Eligible(s, o, city) {
 			return nil, model.ErrInvalidState
 		}
 		if strings.Trim(e.ID, v.OfferAlphabet()) != "" {
@@ -121,8 +132,26 @@ func savedOffers(v *catalog.Version, selection *model.Selection) ([]Offer, error
 			}
 		}
 		ids[e.ID], cities[city] = true, true
-		offers = append(offers, Offer{ID: e.ID, Atmosphere: o.Atmosphere, TravelMinutes: o.TravelMinutes,
-			PriceRub: o.AdultPriceRub*s.Adults + o.ChildPriceRub*s.Children, Hints: o.Hints})
+		offer := Offer{ID: e.ID, Atmosphere: o.Atmosphere, Hints: o.Hints}
+		if e.Trip == nil {
+			// Снимки версии #13 до появления инвентаря.
+			if !catalog.Matches(s, o, city) {
+				return nil, model.ErrInvalidState
+			}
+			offer.TravelMinutes = o.TravelMinutes
+			offer.PriceRub = json.Number(strconv.Itoa(o.AdultPriceRub*s.Adults + o.ChildPriceRub*s.Children))
+		} else {
+			if e.Trip.OrderID != "" || !validTrip(v, s, o, e.Trip) {
+				return nil, model.ErrInvalidState
+			}
+			offer.TravelMinutes = e.Trip.TravelMinutes
+			price := e.Trip.Quote.TotalKopecks
+			offer.PriceRub = json.Number(strconv.FormatInt(price/100, 10))
+			if price%100 != 0 {
+				offer.PriceRub = json.Number(fmt.Sprintf("%d.%02d", price/100, price%100))
+			}
+		}
+		offers = append(offers, offer)
 	}
 	return offers, nil
 }

@@ -152,7 +152,7 @@ func TestVersionPinning(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		r, err := v.Route("route-yaroslavl")
+		r, err := v.Route("rail-north")
 		dict, dictErr := c.Dictionaries(id)
 		if err != nil || r.Points[0].Story != want || dictErr != nil || dict.CatalogVersion != id {
 			t.Fatalf("подмена данных %s", id)

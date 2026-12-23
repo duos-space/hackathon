@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Туту Приключение
-  version: 0.3.0
+  version: 0.4.0
   description: Реализованы проверка готовности, чтение сессии, подбор конвертов, раскрытие маршрута и перезапуск. Остальные операции описаны как проект контракта MVP.
 servers:
   - url: /
@@ -507,7 +507,7 @@ components:
           offerId: { $ref: '#/components/schemas/Id' }
           atmosphere: { type: string }
           travelMinutes: { type: integer, minimum: 1 }
-          priceRub: { type: integer, minimum: 1 }
+          priceRub: { type: number, minimum: 0, multipleOf: 0.01, description: Цена поездки на всю группу в рублях с точностью до копейки. }
           hints:
             type: array
             minItems: 1

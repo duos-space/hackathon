@@ -14,13 +14,15 @@ var (
 )
 
 type Envelope struct {
+	Trip           *Trip  `json:"trip,omitempty"`
 	ID             string `json:"id"`
 	CatalogOfferID string `json:"catalogOfferId"`
 }
 
 type Selection struct {
-	Search    Search     `json:"search"`
-	Envelopes []Envelope `json:"envelopes"`
+	WithQuotes bool       `json:"withQuotes,omitempty"`
+	Search     Search     `json:"search"`
+	Envelopes  []Envelope `json:"envelopes"`
 }
 
 // State хранит только изменяемую часть игры. Ревизия и версии лежат в столбцах MySQL.
@@ -73,7 +75,7 @@ type Session struct {
 	State          State
 }
 
-// Command выполняется под блокировкой строки. Ошибка отменяет всю команду.
+// Command задает переход состояния. Ошибка отменяет всю команду.
 type Command func(Session) (State, error)
 
 func Restart(Session) (State, error) {

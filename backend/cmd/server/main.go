@@ -15,6 +15,7 @@ import (
 	"github.com/duos-space/hackathon/backend/internal/catalog"
 	"github.com/duos-space/hackathon/backend/internal/config"
 	"github.com/duos-space/hackathon/backend/internal/handler"
+	"github.com/duos-space/hackathon/backend/internal/inventory"
 	"github.com/duos-space/hackathon/backend/internal/repository"
 	"github.com/duos-space/hackathon/backend/internal/service"
 	"github.com/go-sql-driver/mysql"
@@ -37,6 +38,10 @@ func run() error {
 	}
 	defer db.Close()
 
+	source, err := inventory.NewSource(os.Getenv("SUPPLIER_URL"), os.Getenv("SUPPLIER_TOKEN"))
+	if err != nil {
+		return err
+	}
 	routesCatalog, err := loadCatalog()
 	if err != nil {
 		log.Printf("Каталог недоступен: %v", err)
@@ -48,7 +53,7 @@ func run() error {
 		return err
 	}
 	log.Printf("HTTP-сервер слушает порт %s", cfg.Port)
-	return serve(ctx, listener, routes(db, routesCatalog))
+	return serve(ctx, listener, routesWithInventory(db, routesCatalog, source))
 }
 
 func loadCatalog() (*catalog.Catalog, error) {
@@ -73,6 +78,10 @@ func openDB(cfg *mysql.Config) (*sql.DB, error) {
 }
 
 func routes(db *sql.DB, versions *catalog.Catalog) http.Handler {
+	return routesWithInventory(db, versions, inventory.Demo)
+}
+
+func routesWithInventory(db *sql.DB, versions *catalog.Catalog, source inventory.Source) http.Handler {
 	if versions == nil {
 		versions = &catalog.Catalog{}
 	}
@@ -85,7 +94,7 @@ func routes(db *sql.DB, versions *catalog.Catalog) http.Handler {
 		return err
 	}
 	mux.Handle("GET /health", handler.Health(checkSchema, versions.Ready))
-	game := service.Adventure{Catalog: versions}
+	game := service.Adventure{Catalog: versions, Inventory: source}
 	adventure := handler.Adventure{
 		Store: repository.Sessions{
 			DB: db, CatalogVersion: versions.CurrentVersion(), ValidState: game.ValidState,

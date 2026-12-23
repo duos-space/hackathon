@@ -19,11 +19,12 @@ import (
 )
 
 type testStore struct {
-	key     [32]byte
-	creates int
-	changes int
-	state   model.State
-	err     error
+	key      [32]byte
+	creates  int
+	changes  int
+	revision uint64
+	state    model.State
+	err      error
 }
 
 func (s *testStore) Create(_ context.Context, key [32]byte) (model.Session, error) {
@@ -36,7 +37,7 @@ func (s *testStore) Read(_ context.Context, key [32]byte) (model.Session, error)
 	if key != s.key {
 		return model.Session{}, model.ErrSessionRequired
 	}
-	return model.Session{CatalogVersion: "demo-v1", State: model.InitialState(), Revision: 7}, s.err
+	return model.Session{CatalogVersion: "demo-v1", State: s.state, Revision: s.revision}, s.err
 }
 
 func (s *testStore) Change(_ context.Context, key [32]byte, rev uint64, apply model.Command) (model.Session, error) {
@@ -50,6 +51,7 @@ func (s *testStore) Change(_ context.Context, key [32]byte, rev uint64, apply mo
 	next, err := apply(model.Session{CatalogVersion: "demo-v1", State: s.state})
 	if err == nil {
 		s.state = next
+		s.revision = rev + 1
 	}
 	return model.Session{CatalogVersion: "demo-v1", State: next, Revision: rev + 1}, err
 }
@@ -116,7 +118,7 @@ func TestSessionCookie(t *testing.T) {
 		{"https://demo.test", "", true},
 		{"http://demo.test", "https", true},
 	} {
-		store := &testStore{}
+		store := &testStore{revision: 7, state: model.InitialState()}
 		h := testAdventure(t, store)
 		r := httptest.NewRequest("GET", tc.url+path, nil)
 		r.Header.Set("X-Forwarded-Proto", tc.forwarded)
@@ -143,7 +145,7 @@ func TestSessionCookie(t *testing.T) {
 }
 
 func TestSessionDuplicateCookies(t *testing.T) {
-	store := &testStore{}
+	store := &testStore{revision: 7, state: model.InitialState()}
 	h := testAdventure(t, store)
 	const endpoint = "https://demo.test" + path
 	u, _ := url.Parse(endpoint)
