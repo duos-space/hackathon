@@ -113,7 +113,15 @@ async function travel(page, index, skipped) {
   } else {
     const start = button(page, /Начать (поездку|путешествие)/)
     await expect(start, 'После раскрытия нужен доступный переход к поездке').toBeVisible()
-    await activate(start)
+    const [response] = await Promise.all([
+      page.waitForResponse('**' + api + '/start', { timeout: 8000 }),
+      activate(start),
+    ])
+    expect(response.request().method()).toBe('POST')
+    expect(response.status()).toBe(200)
+    const state = await response.json()
+    expect(state).toMatchObject({ stage: 'travelling', position: 0, route: { destination } })
+    expect(state.route.points.map(p => p.pointId)).toEqual(points.map(p => p.pointId))
   }
   await expect(page.getByRole('heading', { name: 'Поездка идет' })).toBeVisible()
   await page.clock.install()
