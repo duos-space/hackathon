@@ -41,6 +41,10 @@ func group(s model.Search) []model.Slot {
 }
 
 func firstTrip(v *catalog.Version, s model.Search, o model.CatalogOffer, options []inventory.Option) *model.Trip {
+	return tripForSlots(v, s, o, options, group(s))
+}
+
+func tripForSlots(v *catalog.Version, s model.Search, o model.CatalogOffer, options []inventory.Option, slots []model.Slot) *model.Trip {
 	origin, dest := cities(v, o)
 	var first *model.Trip
 	for _, in := range options {
@@ -50,10 +54,10 @@ func firstTrip(v *catalog.Version, s model.Search, o model.CatalogOffer, options
 			continue
 		}
 		t := &model.Trip{
-			RouteID: o.RouteID, OfferID: o.ID, SupplierVersion: in.Version,
+			RouteID: o.RouteID, OfferID: o.ID, SupplierVersion: in.Version, Access: in.Access, Tariff: in.Tariff,
 			ExpiresAt:    time.Now().UTC().Add(time.Duration(in.HoldSeconds) * time.Second).Truncate(time.Microsecond),
 			Cancellation: in.Cancellation, EarlyDisclosure: in.Access == "early" || in.Access == "immediate",
-			Slots: group(s), Hotel: "Демо-отель", Room: "101",
+			Slots: slots, Hotel: "Демо-отель", Room: "101",
 		}
 		if !selectSeats(t, in.Segments, s) || !selectNights(t, in, s) {
 			continue

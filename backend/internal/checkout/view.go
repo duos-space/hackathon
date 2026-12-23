@@ -1,0 +1,103 @@
+package checkout
+
+import (
+	"strings"
+	"time"
+
+	"github.com/duos-space/hackathon/backend/internal/pricing"
+)
+
+type Event struct {
+	Status string    `json:"status"`
+	Time   time.Time `json:"occurredAt"`
+}
+
+type Quote struct {
+	pricing.Quote
+	Changes    []string   `json:"changes"`
+	ValidUntil *time.Time `json:"validUntil,omitempty"`
+}
+
+type object = map[string]any
+
+type ServiceState struct {
+	Reservation string
+	Deadline    time.Time
+	Services    map[string]string
+	Segments    map[string]map[string]string
+}
+
+// View отдает только публичные поля заказа. Ключ поставщика и реквизиты
+// профилей не входят в проекцию.
+func (s Snapshot) View(tripID, status string, history []Event, state ServiceState) map[string]any {
+	t := s.Trip
+	quote := Quote{Quote: t.Quote, Changes: s.Changes}
+	reservation := object{"status": state.Reservation}
+	if state.Reservation == "held" {
+		if time.Now().Before(state.Deadline) {
+			reservation["expiresAt"] = state.Deadline
+			if status == "reserved" || status == "paying" {
+				quote.ValidUntil = &state.Deadline
+			}
+		} else {
+			reservation["status"] = "expired"
+		}
+	}
+	services := []object{}
+	gameLeg := ""
+	for _, line := range t.Quote.Lines {
+		access := t.Access
+		if access == "" {
+			access = "boarding"
+			if t.EarlyDisclosure {
+				access = "early"
+			}
+		}
+		item := object{"serviceId": line.ServiceID, "cancellationTerms": t.Cancellation, "tariff": t.Tariff,
+			"status": state.Services[line.ServiceID], "reservation": reservation, "verification": "pending", "retries": 0, "access": access}
+		if t.Tariff == "" {
+			item["tariff"] = "Демо"
+		}
+		if line.ServiceID == "hotel" {
+			guests := []string{}
+			for _, slot := range t.Slots {
+				guests = append(guests, slot.ID)
+			}
+			nights := []object{}
+			for _, n := range t.Nights {
+				nights = append(nights, object{"room": t.Room, "date": n.Date, "rateKopecks": n.RateKopecks})
+			}
+			item["details"] = object{"property": t.Hotel, "guestIds": guests, "nights": nights}
+			item["access"] = "voucher"
+		} else {
+			slot := strings.TrimPrefix(line.ServiceID, "ticket-")
+			legs := []object{}
+			for _, l := range t.Segments {
+				kind := l.Kind
+				if kind == "rail" {
+					kind = "train"
+					if gameLeg == "" {
+						gameLeg = l.ID
+					}
+				}
+				legs = append(legs, object{"segmentId": l.ID, "number": l.Number, "transport": kind,
+					"from": l.From, "to": l.To, "departure": l.Departure, "arrival": l.Arrival, "fromZone": l.Departure.Format("-07:00"),
+					"toZone": l.Arrival.Format("-07:00"), "seat": l.Seats[slot], "status": state.Segments[line.ServiceID][l.ID]})
+			}
+			item["details"] = object{"passengerId": slot, "carrier": "Демо-перевозчик", "segments": legs}
+			if access == "early" {
+				item["requiredAt"] = t.Segments[0].Departure.Add(-30 * time.Minute)
+			}
+		}
+		services = append(services, item)
+	}
+	result := object{"orderId": t.OrderID, "tripId": tripID, "status": status, "quote": quote, "passengers": s.Passengers,
+		"consents": s.Consents, "services": services, "gameServiceId": "ticket-" + t.Slots[0].ID, "gameSegmentId": gameLeg,
+		"documents": []object{}, "refunds": []object{}, "paidKopecks": 0, "refundedKopecks": 0, "balanceKopecks": 0,
+		"readiness":     object{"canStart": false, "boarding": "closed", "reasons": []string{"service_pending"}},
+		"notifications": []object{}, "history": history}
+	if status == "paying" {
+		result["acceptedVersion"] = t.Quote.Version
+	}
+	return result
+}
