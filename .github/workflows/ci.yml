@@ -87,3 +87,35 @@ jobs:
           npm run lint
           npm test
           npm run build
+
+  supplier:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: supplier
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: supplier/go.mod
+          cache-dependency-path: supplier/go.sum
+      - name: Check supplier and isolated MySQL
+        run: |
+          test -z "$(gofmt -l .)"
+          go vet ./...
+          go build ./...
+          sh init-env.sh
+          docker compose --profile tools config --quiet
+          docker compose up -d --wait --wait-timeout 180 db
+          docker compose run --rm migrate
+          docker compose run --rm migrate
+          sh check-access.sh
+          . ./.env
+          export SUPPLIER_DB_PASSWORD SUPPLIER_INTEGRATION=1
+          go test -race -count=1 ./...
+          docker compose run --rm migrate down
+          docker compose run --rm migrate
+          sh check-access.sh

@@ -1,0 +1,213 @@
+package supplier
+
+import (
+	"encoding/json"
+	"errors"
+	"regexp"
+	"slices"
+	"time"
+)
+
+var (
+	errInvalid     = errors.New("invalid_request")
+	errMissing     = errors.New("not_found")
+	errConflict    = errors.New("key_conflict")
+	errState       = errors.New("invalid_state")
+	errChanged     = errors.New("quote_changed")
+	errUnavailable = errors.New("sold_out")
+	errRefused     = errors.New("refused")
+	validID        = regexp.MustCompile("^[A-Za-z0-9_-]{1,64}$")
+)
+
+type Command struct {
+	Action     string   `json:"action"`
+	Version    uint64   `json:"version,omitempty"`
+	Passengers []string `json:"passengers,omitempty"`
+	Hotel      bool     `json:"hotel,omitempty"`
+	BookingID  string   `json:"bookingId,omitempty"`
+	ServiceID  string   `json:"serviceId,omitempty"`
+	SegmentID  string   `json:"segmentId,omitempty"`
+}
+
+func (c Command) valid() bool {
+	if c.Action == "reserve" {
+		if c.Version == 0 || c.BookingID != "" || c.ServiceID != "" || c.SegmentID != "" {
+			return false
+		}
+		adult := false
+		for n, id := range c.Passengers {
+			if slices.Contains(c.Passengers[:n], id) {
+				return false
+			}
+			switch id {
+			case "a1", "a2":
+				adult = true
+			case "a3":
+			default:
+				return false
+			}
+		}
+		return adult
+	}
+	if !validID.MatchString(c.BookingID) || !validID.MatchString(c.ServiceID) || c.Version != 0 || c.Hotel || c.Passengers != nil {
+		return false
+	}
+	switch c.Action {
+	case "board", "use":
+		if c.ServiceID != "hotel" {
+			return c.SegmentID == "leg-1" || c.SegmentID == "leg-2"
+		}
+		return c.Action == "use" && c.SegmentID == ""
+	case "issue", "cancel", "remind":
+		return c.SegmentID == ""
+	}
+	return false
+}
+
+type Booking struct {
+	Demo      bool      `json:"demo"`
+	ID        string    `json:"bookingId"`
+	RouteID   string    `json:"routeId"`
+	Version   uint64    `json:"version"`
+	ExpiresAt time.Time `json:"expiresAt"`
+	Services  []Service `json:"services"`
+}
+
+type Service struct {
+	ID         string      `json:"serviceId"`
+	Price      int         `json:"baseKopecks"`
+	Status     string      `json:"status"`
+	Passenger  string      `json:"passengerId,omitempty"`
+	Carrier    string      `json:"carrier,omitempty"`
+	Segments   []Segment   `json:"segments,omitempty"`
+	Property   string      `json:"property,omitempty"`
+	Guests     []string    `json:"guestIds,omitempty"`
+	Nights     []Night     `json:"nights,omitempty"`
+	Access     string      `json:"access"`
+	RequiredAt *time.Time  `json:"requiredAt,omitempty"`
+	Number     string      `json:"number,omitempty"`
+	Documents  []Document  `json:"documents,omitempty"`
+	Reminders  []time.Time `json:"reminders,omitempty"`
+}
+
+type Segment struct {
+	Leg
+	Seat       string     `json:"seat"`
+	Status     string     `json:"status"`
+	BoardingAt *time.Time `json:"boardingAt,omitempty"`
+}
+
+type Night struct {
+	Room  string `json:"room"`
+	Date  string `json:"date"`
+	Price int    `json:"rateKopecks"`
+}
+
+type Document struct {
+	ID      string `json:"documentId"`
+	Kind    string `json:"kind"`
+	Version int    `json:"version"`
+	Content string `json:"content"`
+}
+
+func (s *Service) status(state string) {
+	s.Status = state
+	for j := range s.Segments {
+		s.Segments[j].Status = state
+	}
+}
+
+func (b *Booking) expire(now time.Time) {
+	if now.Before(b.ExpiresAt) {
+		return
+	}
+	for j := range b.Services {
+		if b.Services[j].Status == "reserved" {
+			b.Services[j].status("expired")
+		}
+	}
+}
+
+func (b *Booking) apply(c Command, now time.Time) error {
+	for j := range b.Services {
+		s := &b.Services[j]
+		if s.ID != c.ServiceID {
+			continue
+		}
+		switch c.Action {
+		case "cancel":
+			if s.Status == "used" || s.Status == "expired" {
+				return errState
+			}
+			for _, leg := range s.Segments {
+				if leg.Status == "used" {
+					return errState
+				}
+			}
+			s.status("cancelled")
+			s.Documents = nil
+		case "remind":
+			if s.Status != "reserved" {
+				return errState
+			}
+			s.Reminders = append(s.Reminders, now)
+		case "issue":
+			if s.Status != "reserved" {
+				return errState
+			}
+			s.Number = "DEMO-" + b.RouteID + "-" + b.ID + "-" + s.ID
+			kind := "receipt"
+			if s.ID == "hotel" {
+				s.status("booked")
+				kind = "voucher"
+			} else {
+				s.status("issued")
+			}
+			// Неизменяемый тестовый файл без реквизитов реального пассажира.
+			content, err := json.Marshal(s)
+			if err != nil {
+				return err
+			}
+			s.Documents = []Document{{s.Number + "-" + kind, kind, 1, "ДЕМО\n" + string(content)}}
+			if s.Access == "boarding" {
+				s.Documents = append(s.Documents, Document{s.Number + "-admission", "admission", 1, "ДЕМО. Допуск " + s.Number})
+			}
+		case "board", "use":
+			if s.Status == "booked" && c.Action == "use" {
+				s.Status = "used"
+				return nil
+			}
+			if s.Status != "issued" {
+				return errState
+			}
+			for k := range s.Segments {
+				leg := &s.Segments[k]
+				if leg.Status == "used" {
+					continue
+				}
+				if leg.ID != c.SegmentID {
+					return errState
+				}
+				if c.Action == "board" {
+					if leg.BoardingAt == nil {
+						leg.BoardingAt = &now
+					}
+				} else {
+					if leg.BoardingAt == nil {
+						return errState
+					}
+					leg.Status = "used"
+					if k == len(s.Segments)-1 {
+						s.Status = "used"
+					}
+				}
+				return nil
+			}
+			return errState
+		default:
+			return errInvalid
+		}
+		return nil
+	}
+	return errMissing
+}
