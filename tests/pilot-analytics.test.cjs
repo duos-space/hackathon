@@ -17,7 +17,9 @@ const events = lines.map(line => {
 function gameOutcome(trip, start) {
   if (!start) return { card: false, final: false, attempts: 0 }
   const message = 'Сверка награды для поездки ' + start.trip
-  const finish = trip.find(e => e.event === 'finished' && e.minute >= start.minute)
+  const finishes = trip.filter(e => e.event === 'finished')
+  const [finish] = finishes
+  if (finish) assert.ok(finish.minute >= start.minute, message)
   const play = trip.filter(e => e.minute >= start.minute && (!finish || e.minute <= finish.minute))
   const attempts = play.filter(e => e.event === 'attempt')
   const correct = attempts.filter(e => e.result === 'correct')
@@ -30,7 +32,7 @@ function gameOutcome(trip, start) {
   const views = trip.filter(e => e.event === 'final_view' && e.minute >= start.minute)
   if (finish) {
     const solved = new Set(correct.map(e => e.point)).size
-    assert.equal(finish.value, String(solved), message)
+    for (const summary of finishes) assert.equal(summary.value, String(solved), message)
   }
   for (const view of views) {
     assert.ok(finish && view.minute >= finish.minute, message)
@@ -85,6 +87,9 @@ function cohort(input, arm, channel) {
     row.mode !== 'demo' && row.minute >= 0 && row.minute < 30 * 24 * 60)
   for (const row of ordered) {
     assert.ok(row.person?.trim(), 'Нет ключа участника')
+    if (['submitted', 'empty', 'matched', 'revealed'].includes(row.event)) {
+      assert.ok(row.value?.trim(), 'Нет ключа поиска для события ' + row.id)
+    }
     if (['revealed', 'ordered', 'issued', 'partner_stay', 'started', 'story', 'attempt',
       'first_card', 'finished', 'final_view'].includes(row.event)) {
       assert.ok(row.trip?.trim(), 'Нет ключа поездки')
@@ -219,4 +224,27 @@ test('Сводка сервера и показанный финал согла�
   const group = cohort([...twoCards, second], 'test')
   assert.equal(group.cards, 1)
   assert.equal(group.withCard, 1)
+})
+
+test('Ключ поиска обязателен при отправке, пустой выдаче, подборе и раскрытии', () => {
+  for (const ids of [['06'], ['05'], ['07'], ['08'], ['06', '07', '08']]) {
+    for (const value of [undefined, '', '  ']) {
+      const changed = events.map(e => ids.includes(e.id) ? { ...e, value } : e)
+      assert.throws(() => cohort(changed, 'test'), /Нет ключа поиска/)
+    }
+  }
+})
+
+test('Все итоги поездки должны совпадать независимо от времени и порядка доставки', () => {
+  const original = events.find(e => e.id === '18')
+  const expected = cohort(events, 'test')
+  for (const minute of [121, 120, 119]) {
+    const repeat = { ...original, id: 'repeat', minute }
+    const conflict = { ...repeat, value: '0' }
+    for (const rows of [[...events, conflict], [conflict, ...events]]) {
+      assert.throws(() => cohort(rows, 'test'), /Сверка награды.*T1/)
+    }
+    assert.deepEqual(cohort([...events, repeat], 'test'), expected)
+    assert.deepEqual(cohort([repeat, ...events], 'test'), expected)
+  }
 })
