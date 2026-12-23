@@ -12,7 +12,25 @@
 
 [Архитектура](docs/architecture/README.md) · [Контракт API](docs/api/README.md) · [Бизнес-требования и границы демо](docs/requirements/README.md) · [Правила MVP](AGENTS.md) · [План](docs/plan.md)
 
-Для оформления доступен [локальный симулятор поставщика билетов и отелей](supplier/README.md). У него отдельные процесс Go, MySQL и миграции. Для запуска игры он не требуется.
+## Локальный показ в Docker
+
+Нужны Docker с Compose v2, оболочка sh и OpenSSL. При первой сборке нужен доступ к реестрам образов, пакетов npm и модулей Go. Выполняйте команды из корня чистой копии одного коммита с окончаниями строк LF для shell-скриптов и `.env.example`. Мигратор читает SQL из рабочей папки. При смене версии заново соберите образ и примените миграции из этой же версии.
+
+```sh
+git rev-parse HEAD
+sh scripts/init-env.sh
+docker compose --profile demo --profile tools config --quiet
+docker compose --profile demo build app
+docker compose up -d --wait --wait-timeout 180 db
+docker compose run --rm migrate
+docker compose run --rm migrate status
+docker compose --profile demo up -d app
+curl -i http://127.0.0.1:8080/health
+```
+
+При ошибке остановитесь на текущем шаге. После применения миграции `20261223081318` готовый сервис отвечает 200 и `{"status":"ok"}`. Откройте [стартовую страницу](http://127.0.0.1:8080/) или [анкету](http://127.0.0.1:8080/?search). Если порт занят, измените `PORT` в локальном `.env` до запуска и замените 8080 в адресах. Профиль `demo` публикует приложение только на `127.0.0.1`. Внутри сети приложение подключается к `db:3306` независимо от адреса и порта БД на компьютере.
+
+При ошибке 503 проверьте `docker compose ps db`, статус миграций и `docker compose logs --tail 20 app`. После устранения причины повторите запрос готовности. Для остановки выполните `docker compose --profile demo down`. Данные MySQL сохранятся. См. [состав образа](docs/deployment/README.md#локальный-образ), [правила раздачи файлов](backend/README.md#раздача-интерфейса) и [проверки](docs/testing/README.md#локальный-образ).
 
 ## Локальная база данных
 
