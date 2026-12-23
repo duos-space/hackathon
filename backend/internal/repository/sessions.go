@@ -71,6 +71,16 @@ func (s Sessions) Change(ctx context.Context, key, token [32]byte, revision uint
 	}
 	defer tx.Rollback()
 
+	// Как при переносе поездки, берем блокировку токена до блокировки игры.
+	// Для гостя отсутствие входа допустимо. Принадлежность и сроки проверяются
+	// после чтения актуальной привязки.
+	if token != ([32]byte{}) {
+		var locked int
+		err = tx.QueryRowContext(ctx, "SELECT 1 FROM account_sessions WHERE token_hash=? FOR SHARE", token[:]).Scan(&locked)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return model.Session{}, err
+		}
+	}
 	session, err := s.scan(tx.QueryRowContext(ctx, selectSession+" FOR UPDATE", key[:]))
 	if err != nil {
 		return model.Session{}, err
