@@ -1,9 +1,8 @@
-import { StrictMode } from 'react'
-import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
-import { App } from '@/App'
-import { generation, journey, readResponse } from '@/test/adventure'
+import { openTrip as open, tripResponse } from '@/test/trip'
+import { generation, journey } from '@/test/adventure'
 import started from '../../../../docs/api/fixtures/started.json'
 import travelling from '../../../../docs/api/fixtures/travelling.json'
 
@@ -12,14 +11,6 @@ const button = (name: string | RegExp) => screen.getByRole('button', { name })
 const stops = () => within(screen.getByRole('list', { name: 'Остановки маршрута' }))
 const step = () => button('Дальше')
 const tick = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
-
-async function open(state: object) {
-  const request = vi.fn<typeof fetch>().mockResolvedValueOnce(readResponse(state))
-  vi.stubGlobal('fetch', request)
-  window.history.replaceState(null, '', '/?search')
-  await act(async () => { render(<StrictMode><App /></StrictMode>) })
-  return request
-}
 
 afterEach(() => {
   window.history.replaceState(null, '', '/')
@@ -131,7 +122,7 @@ it.each(['тип', 'вопрос', 'id', 'текст', 'порядок', 'чис
     if (change === 'порядок') task.options.reverse()
     if (change === 'число вариантов') task.options.push({ id: 'c', text: 'Город' })
     const request = await open(initial)
-    request.mockResolvedValueOnce(Response.json(next)).mockResolvedValueOnce(readResponse(initial))
+    request.mockResolvedValueOnce(Response.json(next)).mockResolvedValueOnce(tripResponse(initial))
     await act(async () => { fireEvent.click(step()) })
     expect(screen.getByText('1 из 5')).toBeVisible()
     expect(step()).toBeDisabled()
@@ -225,7 +216,7 @@ it.each([3, 4])('сверяет позицию %i через GET после пр
   vi.useFakeTimers()
   const request = await open(journey('travelling', 3))
   request.mockRejectedValueOnce(new TypeError('offline'))
-    .mockResolvedValueOnce(readResponse(journey('travelling', position)))
+    .mockResolvedValueOnce(tripResponse(journey('travelling', position)))
   fireEvent.click(button('Продолжить'))
   await tick(15000)
   expect(screen.getByText('3 из 5')).toBeVisible()
@@ -254,7 +245,7 @@ it('останавливается при отключении сети и жд�
 it.each(['К маршруту', 'Escape'])('после обрыва во время чтения возвращает фокус к восстановлению (%s)', async close => {
   const user = userEvent.setup()
   const request = await open(travelling)
-  request.mockResolvedValueOnce(readResponse(travelling))
+  request.mockResolvedValueOnce(tripResponse(travelling))
   await user.click(stops().getByRole('button', { name: /Снежный мост/ }))
   fireEvent(window, new Event('offline'))
   fireEvent(window, new Event('online'))
@@ -275,7 +266,7 @@ it.each([generation, 'b'.repeat(43)])('после 409 ждет запуска и
   const initial = journey('travelling', 3)
   const request = await open(initial)
   request.mockResolvedValueOnce(new Response(null, { status: 409 }))
-    .mockResolvedValueOnce(readResponse(initial, id))
+    .mockResolvedValueOnce(tripResponse(initial, id))
     .mockResolvedValueOnce(Response.json(journey('travelling', 4)))
   fireEvent.click(button('Ускоренная скорость'))
   fireEvent.click(button('Продолжить'))
@@ -298,7 +289,7 @@ it('после смены маршрута при восстановлении �
   const restored = journey('travelling', 2)
   restored.route.destination = 'Калуга'
   request.mockResolvedValueOnce(new Response(null, { status: 409 }))
-    .mockResolvedValueOnce(readResponse(restored))
+    .mockResolvedValueOnce(tripResponse(restored))
   fireEvent.click(button('Продолжить'))
   await tick(15000)
   fireEvent.click(button('Обновить данные'))
@@ -313,7 +304,7 @@ it.each([0, 1])('при возврате на позицию %i того же м
   vi.useFakeTimers()
   const request = await open(journey('travelling', 3))
   request.mockResolvedValueOnce(new Response(null, { status: 409 }))
-    .mockResolvedValueOnce(readResponse({ ...journey('travelling', position), revision: 13 }))
+    .mockResolvedValueOnce(tripResponse({ ...journey('travelling', position), revision: 13 }))
   fireEvent.click(button('Ускоренная скорость'))
   fireEvent.click(button('Продолжить'))
   await tick(5000)
@@ -329,7 +320,7 @@ it.each([0, 1])('после перезапуска без 409 ждет ручн�
   vi.useFakeTimers()
   const request = await open(journey('travelling'))
   const restored = { ...journey('travelling', position), revision: 7 + position }
-  request.mockResolvedValueOnce(readResponse(restored))
+  request.mockResolvedValueOnce(tripResponse(restored))
     .mockResolvedValueOnce(Response.json({ ...journey('travelling', position + 1), revision: restored.revision + 1 }))
   fireEvent.click(button('Ускоренная скорость'))
   fireEvent.click(button('Поехали'))
@@ -360,7 +351,7 @@ it.each([1, 2])('сохраняет таймер, если рост ревизи
   const next = journey('travelling', position + 1)
   next.route.points[position - 1] = point
   next.revision += 2
-  request.mockResolvedValueOnce(readResponse(restored)).mockResolvedValueOnce(Response.json(next))
+  request.mockResolvedValueOnce(tripResponse(restored)).mockResolvedValueOnce(Response.json(next))
   fireEvent.click(button('Ускоренная скорость'))
   fireEvent.click(button('Продолжить'))
   fireEvent(window, new Event('offline'))
@@ -375,7 +366,7 @@ it.each([1, 2])('сохраняет таймер, если рост ревизи
 
 it('после скачка с 2 на 4 анимирует только следующий соседний шаг', async () => {
   const request = await open(journey('travelling', 2))
-  request.mockResolvedValueOnce(readResponse(journey('travelling', 4)))
+  request.mockResolvedValueOnce(tripResponse(journey('travelling', 4)))
     .mockResolvedValueOnce(Response.json(journey('travelling', 5)))
   fireEvent(window, new Event('offline'))
   await act(async () => { fireEvent.click(button('Обновить данные')) })
@@ -388,7 +379,7 @@ it('отменяет шаг при обрыве, позднее подтверж
   vi.useFakeTimers()
   const request = await open(journey('travelling', 2))
   const late = Promise.withResolvers<Response>()
-  request.mockReturnValueOnce(late.promise).mockResolvedValueOnce(readResponse(journey('travelling', 4)))
+  request.mockReturnValueOnce(late.promise).mockResolvedValueOnce(tripResponse(journey('travelling', 4)))
   fireEvent.click(step())
   fireEvent(window, new Event('offline'))
   expect(request.mock.calls[1]?.[1]?.signal?.aborted).toBe(true)
@@ -416,6 +407,34 @@ it.each([409, 503, 401])('при HTTP %i прекращает автопродв
   }
   expect(button('Обновить данные')).toBeEnabled()
   expect(request).toHaveBeenCalledTimes(2)
+})
+
+it('при повторном старте того же маршрута сбрасывает таймер и скорость', async () => {
+  vi.useFakeTimers()
+  const request = await open(journey('travelling', 3))
+  request.mockResolvedValueOnce(new Response(null, { status: 409 }))
+    .mockResolvedValueOnce(tripResponse({ ...journey('travelling', 0), revision: 13 }))
+  fireEvent.click(button('Ускоренная скорость'))
+  fireEvent.click(button('Продолжить'))
+  await tick(5000)
+  fireEvent.click(button('Обновить данные'))
+  await tick(0)
+  await tick(30000)
+  expect(request).toHaveBeenCalledTimes(3)
+  expect(button('Поехали')).toBeEnabled()
+  expect(button('Обычная скорость')).toHaveAttribute('aria-pressed', 'true')
+})
+
+it('убирает ошибку шага после восстановления на пятой остановке', async () => {
+  const request = await open(journey('travelling', 4))
+  request.mockResolvedValueOnce(Response.json({ fields: { body: 'Шаг недоступен' } }, { status: 422 }))
+    .mockResolvedValueOnce(tripResponse(journey('travelling', 5)))
+  await act(async () => { fireEvent.click(step()) })
+  expect(screen.getByRole('alert')).toHaveTextContent('Шаг недоступен')
+  fireEvent(window, new Event('offline'))
+  await act(async () => { fireEvent.click(button('Обновить данные')) })
+  expect(screen.getByText('Поезд прибыл')).toBeVisible()
+  expect(screen.queryByRole('alert')).toBeNull()
 })
 
 it('на время просмотра правил таймер остановлен', async () => {
@@ -447,8 +466,8 @@ it('показывает ошибку 422 только для ревизии о�
   const initial = journey('travelling', 3)
   const request = await open(initial)
   request.mockResolvedValueOnce(Response.json({ fields: { body: 'Шаг недоступен' } }, { status: 422 }))
-    .mockResolvedValueOnce(readResponse(initial))
-    .mockResolvedValueOnce(readResponse(journey('travelling', 5)))
+    .mockResolvedValueOnce(tripResponse(initial))
+    .mockResolvedValueOnce(tripResponse(journey('travelling', 5)))
   await act(async () => { fireEvent.click(step()) })
   fireEvent(window, new Event('offline'))
   await act(async () => { fireEvent.click(button('Обновить данные')) })

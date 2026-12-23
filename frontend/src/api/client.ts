@@ -11,8 +11,11 @@ type Snapshot = {
   warning: string
   sessionVersion: number
   tripVersion: number
+  readVersion: number
   paused: boolean
 }
+
+export type { Pending }
 
 function fieldErrors(value: unknown): Errors {
   if (value && typeof value === 'object' && !Array.isArray(value) &&
@@ -20,33 +23,36 @@ function fieldErrors(value: unknown): Errors {
   return { body: 'Проверьте параметры запроса.' }
 }
 
-function confirmsAdvance(before: Adventure, after: Adventure) {
+function confirmsTripChange(before: Adventure, after: Adventure, change: 'advance' | 'unchanged' | { pointId: string }) {
   if (before.stage !== 'travelling' || after.stage !== 'travelling' ||
-      after.position !== before.position + 1 || after.route.destination !== before.route.destination ||
-      after.passport.length !== before.passport.length) return false
-  // Шаг открывает только одну историю. Уже полученные результаты и маршрут неизменны.
+      after.position !== before.position + (change === 'advance' ? 1 : 0) ||
+      after.route.destination !== before.route.destination) return false
+  // Награда за прошлую точку может сдвинуть другие открытки в паспорте.
+  if (!before.passport.every(card => after.passport.some(next =>
+    next.pointId === card.pointId && next.title === card.title && next.imagePath === card.imagePath))) return false
   return before.route.points.every((point, index) => {
     const next = after.route.points[index]
     if (next?.pointId !== point.pointId || next.name !== point.name ||
         next.x !== point.x || next.y !== point.y) return false
-    if (index === before.position) return next.task?.attempts === 0
-    if (index > before.position) return true
+    if (change === 'advance' && index === before.position) return next.task?.attempts === 0
     const task = point.task
     const updated = next.task
-    return point.story === next.story && !!task && !!updated &&
-      task.attempts === updated.attempts && task.result === updated.result &&
-      task.type === updated.type && task.question === updated.question &&
-      task.options.length === updated.options.length &&
-      task.options.every(({ id, text }, i) =>
-        id === updated.options[i]?.id && text === updated.options[i]?.text)
+    if (point.story !== next.story) return false
+    if (!task || !updated) return !task && !updated
+    if (task.type !== updated.type || task.question !== updated.question ||
+        task.options.length !== updated.options.length || task.options.some(({ id, text }, i) =>
+          updated.options[i]?.id !== id || updated.options[i]?.text !== text)) return false
+    if (typeof change === 'object' && point.pointId === change.pointId) return updated.attempts === task.attempts + 1
+    return task.attempts === updated.attempts && task.result === updated.result
   })
 }
 
-function confirms(action: Command['action'], before: Adventure, after: Adventure) {
+function confirms(command: Command, before: Adventure, after: Adventure) {
+  const { action } = command
   if (after.stage !== resultStage[action] || after.revision !== before.revision + 1) return false
   if (action === 'start') return after.position === 0
-  if (action === 'advance') return confirmsAdvance(before, after)
-  if (action === 'answer') return after.position === before.position
+  if (action === 'advance') return confirmsTripChange(before, after, 'advance')
+  if (action === 'answer') return confirmsTripChange(before, after, command.data)
   return true
 }
 
@@ -74,7 +80,7 @@ function failureMessage(action?: Command['action']) {
 }
 
 export function createAdventureClient() {
-  let state: Snapshot = { pending: null, warning: '', sessionVersion: 0, tripVersion: 0, paused: true }
+  let state: Snapshot = { pending: null, warning: '', sessionVersion: 0, tripVersion: 0, readVersion: 0, paused: true }
   let active: AbortController | undefined
   let generation: string | undefined
   const listeners = new Set<() => void>()
@@ -150,7 +156,12 @@ export function createAdventureClient() {
       const next = parseAdventure(await response.json())
       if (active !== controller) return
       if (created && (next.stage !== 'form' || next.revision !== 0)) throw new Error()
-      if (action && (!previous || !confirms(action, previous, next))) {
+      if (!command && previous?.stage === 'travelling' && previous === state.adventure &&
+          next.revision === previous.revision && !confirmsTripChange(previous, next, 'unchanged')) {
+        publish({ warning: 'Данные поездки изменились без новой версии. Обновите данные еще раз.' })
+        return
+      }
+      if (command && (!previous || !confirms(command, previous, next))) {
         throw new Error()
       }
       if (!replaced && previous && next.revision < previous.revision) {
@@ -162,6 +173,7 @@ export function createAdventureClient() {
         next.stage === 'travelling' && !continuesTrip(previous, next)
       publish({
         adventure: next, warning: '',
+        readVersion: state.readVersion + (command ? 0 : 1),
         tripVersion: restarted ? state.tripVersion + 1 : state.tripVersion,
       })
     } catch (error) {

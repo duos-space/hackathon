@@ -75,7 +75,7 @@ function JourneyStatus({ page }: { page: Exclude<Journey, { stage: 'travelling' 
 
 export function SearchScreen({ aboutOpen = false }: { aboutOpen?: boolean }) {
   const [client] = useState(createAdventureClient)
-  const { adventure: page, pending, paused, warning, sessionVersion, tripVersion } = useSyncExternalStore(
+  const { adventure: page, pending, paused, warning, sessionVersion, tripVersion, readVersion } = useSyncExternalStore(
     client.subscribe, client.getSnapshot,
   )
   const alert = useRef<HTMLDivElement>(null)
@@ -95,17 +95,19 @@ export function SearchScreen({ aboutOpen = false }: { aboutOpen?: boolean }) {
     if (warning && !pending) alert.current?.focus()
   }, [warning, pending])
 
+  const recovery = warning && (
+    <div className="trip-recovery" role="alert" tabIndex={-1} ref={alert}>
+      {warning}
+      <Button size="sm" disabled={!!pending} onClick={() => void client.load()}>
+        <RotateCcw size={16} aria-hidden="true" />
+        {pending === 'read' ? 'Загружаем данные' : 'Обновить данные'}
+      </Button>
+    </div>
+  )
+
   return (
     <div className="trip-screen">
-      {warning && (
-        <div className="trip-recovery" role="alert" tabIndex={-1} ref={alert}>
-          {warning}
-          <Button size="sm" disabled={!!pending} onClick={() => void client.load()}>
-            <RotateCcw size={16} aria-hidden="true" />
-            {pending === 'read' ? 'Загружаем данные' : 'Обновить данные'}
-          </Button>
-        </div>
-      )}
+      {page?.stage !== 'travelling' && recovery}
       {!page && !warning && <p role="status">Загружаем условия поездки…</p>}
       {page && (
         page.stage === 'form' || page.stage === 'offers' ? (
@@ -114,9 +116,11 @@ export function SearchScreen({ aboutOpen = false }: { aboutOpen?: boolean }) {
             onSearch={data => client.send(page, { action: 'search', data })} />
         ) : page.stage === 'travelling' ? (
           <TripScreen
-            key={JSON.stringify([sessionVersion, tripVersion, page.route.destination, ...page.route.points.map(p => p.pointId)])}
-            page={page} paused={paused || aboutOpen} recoveryRef={alert}
-            advancing={pending === 'advance'} onAdvance={() => client.send(page, { action: 'advance' })} />
+            key={JSON.stringify([sessionVersion, tripVersion, page.route.destination, ...page.route.points.map(p => p.pointId)])} readVersion={readVersion}
+            page={page} paused={paused || aboutOpen}
+            pending={pending} recovery={recovery} recoveryRef={alert}
+            onAnswer={(pointId, answerIds) => client.send(page, { action: 'answer', data: { pointId, answerIds } })}
+            onAdvance={() => client.send(page, { action: 'advance' })} />
         ) : (
           <JourneyStatus page={page} />
         )

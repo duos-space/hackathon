@@ -305,11 +305,62 @@
   position: fixed;
   inset: 0;
   margin: auto;
-  width: min(90vw, 29rem);
+  width: min(94vw, 33rem);
   height: fit-content;
   max-height: 90dvh;
   overflow: auto;
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
   border-radius: 1.5rem;
+}
+
+.journey-story .trip-recovery {
+  margin-top: 1rem;
+  color: white;
+}
+
+.task-option {
+  display: flex;
+  align-items: center;
+  gap: .7rem;
+  min-height: 3rem;
+  padding: .2rem .35rem .2rem .9rem;
+  background: #f6f8fc;
+  border: 1px solid #d9e1f0;
+  border-radius: .9rem;
+  font-weight: 500;
+}
+
+label.task-option {
+  cursor: pointer;
+  padding: .65rem .9rem;
+}
+
+.task-option:has(:checked) {
+  background: #e9f1ff;
+  border-color: #2858bd;
+}
+
+.task-option input, .task-number {
+  flex: none;
+  width: 1.25rem;
+  height: 1.25rem;
+  accent-color: #2049a2;
+}
+
+.task-number {
+  background: #e1e9fa;
+  color: #204292;
+  border-radius: 50%;
+  text-align: center;
+  font-size: .8125rem;
+  line-height: 1.25rem;
+  font-weight: 700;
+}
+
+.task-option button[aria-disabled="true"] {
+  color: #97a5bd;
+  cursor: default;
 }
 
 @media (width < 63rem) {

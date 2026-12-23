@@ -33,7 +33,9 @@ func sameOrigin(r *http.Request) bool {
 // Каждая команда объявляет обязательные поля и их точные имена.
 type parameters map[string]any
 
-func restart(parameters) model.Command { return model.Restart }
+func revisionOnly(command model.Command) func(parameters) model.Command {
+	return func(parameters) model.Command { return command }
+}
 
 func (a Adventure) search(fields parameters) model.Command {
 	var s model.Search
