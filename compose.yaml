@@ -37,6 +37,10 @@ services:
       DB_USER: ${DB_USER:-hackathon}
       DB_PASSWORD: ${DB_PASSWORD:?Run sh scripts/init-env.sh}
       DB_TLS: ${DB_TLS:-false}
+      USER_SESSION_TTL: ${USER_SESSION_TTL:-168h}
+      USER_SESSION_IDLE: ${USER_SESSION_IDLE:-24h}
+      STAFF_SESSION_TTL: ${STAFF_SESSION_TTL:-8h}
+      STAFF_SESSION_IDLE: ${STAFF_SESSION_IDLE:-15m}
     ports:
       - "127.0.0.1:${PORT:-8080}:${PORT:-8080}"
 

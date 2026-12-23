@@ -37,6 +37,12 @@ func run() error {
 		return err
 	}
 	defer db.Close()
+	if len(os.Args) == 2 && os.Args[1] == "create-supervisor" {
+		if err := createSupervisor(context.Background(), db, os.Stdin); err != nil {
+			return errors.New("не удалось создать супервайзера, проверьте входной JSON, уникальность логина и миграции")
+		}
+		return nil
+	}
 
 	source, err := inventory.NewSource(os.Getenv("SUPPLIER_URL"), os.Getenv("SUPPLIER_TOKEN"))
 	if err != nil {
@@ -46,7 +52,11 @@ func run() error {
 	if err != nil {
 		log.Printf("Каталог недоступен: %v", err)
 	}
-	h := routesWithInventory(db, routesCatalog, source)
+	limits, err := config.LoadLimits()
+	if err != nil {
+		return err
+	}
+	h := routesWithLimits(db, routesCatalog, source, limits)
 	dist, err := os.OpenRoot("../frontend/dist")
 	if err == nil {
 		defer dist.Close()
@@ -90,6 +100,10 @@ func routes(db *sql.DB, versions *catalog.Catalog) http.Handler {
 }
 
 func routesWithInventory(db *sql.DB, versions *catalog.Catalog, source inventory.Source) http.Handler {
+	return routesWithLimits(db, versions, source, config.DefaultLimits())
+}
+
+func routesWithLimits(db *sql.DB, versions *catalog.Catalog, source inventory.Source, limits config.SessionLimits) http.Handler {
 	if versions == nil {
 		versions = &catalog.Catalog{}
 	}
@@ -103,12 +117,10 @@ func routesWithInventory(db *sql.DB, versions *catalog.Catalog, source inventory
 	}
 	mux.Handle("GET /health", handler.Health(checkSchema, versions.Ready))
 	game := service.Adventure{Catalog: versions, Inventory: source}
-	adventure := handler.Adventure{
-		Store: repository.Sessions{
-			DB: db, CatalogVersion: versions.CurrentVersion(), ValidState: game.ValidState,
-		},
-		Game: game,
-	}
+	sessions := repository.Sessions{DB: db, CatalogVersion: versions.CurrentVersion(), ValidState: game.ValidState}
+	accounts := handler.Accounts{Store: repository.Accounts{DB: db, Limits: limits, Games: sessions}, Events: &handler.AccessEvents{}}
+	accounts.Register(mux)
+	adventure := handler.Adventure{Store: sessions, Game: game}
 	mux.Handle("/api/v1/", adventure.Handler())
 	return mux
 }

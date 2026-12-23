@@ -894,16 +894,16 @@ components:
       additionalProperties: false
       required: [login, password]
       properties:
-        login: { $ref: '#/components/schemas/Id' }
-        password: { type: string, minLength: 1, format: password, writeOnly: true }
+        login: { type: string, minLength: 1, maxLength: 1024, description: До 1024 байт UTF-8 и хотя бы один непробельный символ }
+        password: { type: string, minLength: 1, maxLength: 1024, format: password, writeOnly: true, description: До 1024 байт UTF-8 }
         guestRevision: { $ref: '#/components/schemas/Revision' }
     Credentials:
       type: object
       additionalProperties: false
       required: [login, password]
       properties:
-        login: { $ref: '#/components/schemas/Id' }
-        password: { type: string, minLength: 1, format: password, writeOnly: true }
+        login: { type: string, minLength: 1, maxLength: 1024, description: До 1024 байт UTF-8 и хотя бы один непробельный символ }
+        password: { type: string, minLength: 1, maxLength: 1024, format: password, writeOnly: true, description: До 1024 байт UTF-8 }
     Session:
       type: object
       additionalProperties: false

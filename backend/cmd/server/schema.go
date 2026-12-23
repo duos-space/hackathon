@@ -23,6 +23,9 @@ SELECT
         WHERE schema_name = DATABASE() AND options LIKE '%READ ONLY=1%'),
     EXISTS (SELECT 1 FROM information_schema.tables
         WHERE table_schema = DATABASE() AND table_name = 'adventures' AND engine = 'InnoDB')
+    AND (SELECT COUNT(*) = 6 FROM information_schema.tables
+        WHERE table_schema = DATABASE() AND engine = 'InnoDB' AND table_name IN (
+            'accounts', 'account_sessions', 'account_trips', 'manager_operations', 'manager_audit', 'manager_case_assignments'))
     AND (SELECT COUNT(*) = 18 FROM information_schema.tables
         WHERE table_schema = DATABASE() AND engine = 'InnoDB' AND table_name IN (
             'orders', 'quotes', 'passengers', 'services', 'order_slots', 'service_slots', 'tickets',
