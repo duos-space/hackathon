@@ -18,6 +18,11 @@
 !docs/api/fixtures/started.json
 !docs/api/fixtures/travelling.json
 !docs/api/fixtures/finished.json
+!docs/api/fixtures/mvp/cases.json
+!docs/api/fixtures/mvp/partial.json
+!docs/api/fixtures/mvp/ready.json
+!docs/api/fixtures/mvp/cancelled.json
+!docs/api/fixtures/mvp/session.json
 
 **/.git
 **/.gitkeep

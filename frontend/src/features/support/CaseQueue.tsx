@@ -1,0 +1,120 @@
+import { useEffect, useRef, useState } from 'react'
+import { Button } from '@/components/ui/button'
+import { Conflict, type Access } from './access'
+import {
+  caseStatus, execute, findTicket, readPage, readService, sameTicket,
+  type Card, type Command, type Page, type Ticket,
+} from './cases'
+import { CaseCard } from './CaseCard'
+import { formatTime } from './time'
+
+type View = { page: Page } | { card: Card } | { error: string }
+type Props = { access: Access; initialId: string }
+
+async function openCard(access: Access, ticket: Ticket): Promise<View> {
+  return { card: { ticket, service: await readService(access, ticket) } }
+}
+
+async function reload(access: Access, id: string, previous?: Ticket): Promise<View> {
+  const ticket = await findTicket(access, id)
+  if (!ticket) return { error: 'Обращение больше не доступно в очереди.' }
+  if (previous && !sameTicket(previous, ticket)) throw new Error()
+  return openCard(access, ticket)
+}
+
+export function CaseQueue({ access, initialId }: Props) {
+  const [view, setView] = useState<View>()
+  const [busy, setBusy] = useState(true)
+  const [notice, setNotice] = useState('')
+  const lock = useRef(false)
+
+  useEffect(() => {
+    let current = true
+    async function start() {
+      try {
+        const next = initialId ? await reload(access, initialId) : { page: await readPage(access) }
+        if (current) setView(next)
+      } catch {
+        if (current) setView({ error: 'Не удалось загрузить обращение. Обновите очередь.' })
+      } finally {
+        if (current) setBusy(false)
+      }
+    }
+    void start()
+    return () => { current = false }
+  }, [access, initialId])
+
+  async function run(load: () => Promise<View>) {
+    if (lock.current || access.signal.aborted) return
+    lock.current = true
+    setBusy(true)
+    setNotice('')
+    try {
+      await access.activity()
+      const next = await load()
+      if (!access.signal.aborted) setView(next)
+    } catch {
+      if (!access.signal.aborted) setView({ error: 'Не удалось проверить состояние. Обновите очередь перед следующим действием.' })
+    } finally {
+      lock.current = false
+      if (!access.signal.aborted) setBusy(false)
+    }
+  }
+
+  function showQueue() {
+    void run(async () => ({ page: await readPage(access) }))
+  }
+
+  function send(ticket: Ticket, command: Command) {
+    void run(async () => {
+      if (command.action === 'replace' && !ticket.replacements.some(item =>
+        item.replacementId === command.replacementId && Date.parse(item.validUntil) > Date.now())) {
+        setNotice('Срок замены истек. Проверьте доступные варианты.')
+        return reload(access, ticket.caseId, ticket)
+      }
+      let result: Ticket
+      try {
+        result = await execute(access, ticket, command)
+      } catch (error) {
+        if (access.signal.aborted) throw error
+        setNotice(error instanceof Conflict
+          ? 'Состояние изменилось. Сверьте данные перед следующим действием.'
+          : 'Ответ не подтвержден. Проверьте результат в заказе. Команда не повторялась.')
+        return reload(access, ticket.caseId, ticket)
+      }
+      setNotice('Команда принята. Проверьте результат по услуге.')
+      return openCard(access, result)
+    })
+  }
+
+  return <>
+    <p role="status" className="support-feedback">{busy ? 'Проверяем данные…' : notice}</p>
+    <fieldset disabled={busy} aria-busy={busy}>
+      {view && 'error' in view && <section>
+        <p role="alert">{view.error}</p>
+        <Button size="sm" onClick={showQueue}>Обновить очередь</Button>
+      </section>}
+      {view && 'page' in view && <section>
+        <div className="support-row">
+          <h2>Очередь поддержки</h2>
+          <Button size="sm" onClick={showQueue}>Обновить</Button>
+        </div>
+        {view.page.items.length === 0 && <p>Обращений пока нет.</p>}
+        {view.page.items.map(ticket => <button className="support-entry" key={ticket.caseId}
+          onClick={() => void run(() => openCard(access, ticket))}>
+          <strong>Обращение {ticket.caseId}</strong>
+          <span>Заказ {ticket.orderId} · Услуга {ticket.serviceId}</span>
+          <span>{caseStatus[ticket.status]} · До {formatTime(ticket.deadline)}</span>
+        </button>)}
+        {view.page.nextCursor && <Button size="sm" onClick={() => void run(async () => {
+          const next = await readPage(access, view.page.nextCursor)
+          const items = new Map([...view.page.items, ...next.items].map(item => [item.caseId, item]))
+          return { page: { items: [...items.values()], nextCursor: next.nextCursor } }
+        })}>Показать еще</Button>}
+      </section>}
+      {view && 'card' in view && <CaseCard key={view.card.ticket.caseId} card={view.card} session={access.session}
+        back={showQueue} refresh={() => void run(() => reload(access, view.card.ticket.caseId, view.card.ticket))}
+        submit={command => send(view.card.ticket, command)} />}
+    </fieldset>
+  </>
+}

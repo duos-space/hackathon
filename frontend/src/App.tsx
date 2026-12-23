@@ -2,13 +2,17 @@ import { useEffect, useState } from 'react'
 import { AppShell } from '@/components/AppShell'
 import { ConnectionStatus, type ConnectionState } from '@/components/ConnectionStatus'
 import { SearchScreen } from '@/features/search/SearchScreen'
+import { SupportScreen } from '@/features/support/SupportScreen'
 
 export function App() {
-  const search = new URLSearchParams(window.location.search).has('search')
+  const query = new URLSearchParams(window.location.search)
   const [aboutOpen, setAboutOpen] = useState(false)
+  if (query.has('support') || query.has('notifications')) {
+    return <AppShell><SupportScreen caseId={query.get('support')} orderId={query.get('notifications')} /></AppShell>
+  }
   return (
     <AppShell onAboutChange={setAboutOpen}>
-      {search ? <SearchScreen aboutOpen={aboutOpen} /> : <HealthCheck />}
+      {query.has('search') ? <SearchScreen aboutOpen={aboutOpen} /> : <HealthCheck />}
     </AppShell>
   )
 }
