@@ -21,13 +21,17 @@ func TestMySQLAccounts(t *testing.T) {
 		t.Skip("нужна изолированная MySQL с миграциями")
 	}
 	db, offline := testDatabase(t)
-	h := routes(db, testVersions(t, "demo-v1"))
+	versions := bundledCatalog(t)
+	h := routes(db, versions)
 	ctx := t.Context()
 	password := rand.Text()
 	request := func(method, path, body, generation string, cookies ...*http.Cookie) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, "https://test.local/api/v1"+path, strings.NewReader(body))
 		r.Header.Set("Content-Type", "application/json")
 		r.Header.Set("Origin", "https://test.local")
+		if strings.HasSuffix(path, "/resume") || strings.HasSuffix(path, "/orders") {
+			r.Header.Set("Idempotency-Key", rand.Text())
+		}
 		if generation != "" {
 			r.Header.Set("X-Adventure-Generation", generation)
 		}
@@ -91,6 +95,7 @@ func TestMySQLAccounts(t *testing.T) {
 	one, two := rand.Text(), rand.Text()
 	defer func() {
 		for _, name := range []string{one, two} {
+			exec("DELETE FROM profile_operations WHERE owner_id IN (SELECT id FROM accounts WHERE login=?)", name)
 			exec("DELETE FROM account_trips WHERE account_id IN (SELECT id FROM accounts WHERE login=?)", name)
 			exec("DELETE FROM account_sessions WHERE account_id IN (SELECT id FROM accounts WHERE login=?)", name)
 			exec("DELETE FROM accounts WHERE login=?", name)
@@ -163,7 +168,7 @@ func TestMySQLAccounts(t *testing.T) {
 	check(request("GET", "/session", "", "", old), 401)
 	check(request("GET", "/session", "", "", active, active), 401)
 	// Новый сервер и сохраненная браузером cookie, без локального состояния.
-	h = routes(db, testVersions(t, "demo-v1"))
+	h = routes(db, versions)
 	restored := read(request("GET", "/session", "", "", active))
 	if !restored.IdleExpiresAt.Equal(session.IdleExpiresAt) || restored.OfflineBinding != session.OfflineBinding {
 		t.Fatal("фоновое чтение изменило вход")
@@ -184,6 +189,10 @@ func TestMySQLAccounts(t *testing.T) {
 		}
 	}
 	check(request("GET", "/adventure", "", "", game, active), 200)
+	path := "/trips/" + s.TripID
+	check(request("GET", path, "", "", active), 200)
+	check(request("GET", "/adventure/itinerary?revision=2", "", gen, game, active), 409)
+	check(request("POST", path+"/orders", `{"revision":2,"routeVersion":"demo-v1","mode":"checkout"}`, "", active), 409)
 	check(request("POST", "/adventure/start", `{"revision":2}`, gen, game, active), 200)
 	check(request("POST", "/adventure/restart", `{"revision":3}`, gen, game, active), 200)
 	var n int
@@ -191,6 +200,17 @@ func TestMySQLAccounts(t *testing.T) {
  AND session_hash IS NULL AND revision=3 AND state->>'$.stage'='travelling'`, s.TripID, s.AccountID).Scan(&n); err != nil || n != 1 {
 		t.Fatal("перезапуск потерял поездку")
 	}
+	for _, w := range []*httptest.ResponseRecorder{
+		request("GET", path, "", "", active),
+		request("POST", path+"/resume", fmt.Sprintf(`{"revision":4,"expectedAccountId":%q}`, s.AccountID), gen, game, active),
+	} {
+		check(w, 200)
+		var data map[string]any
+		if json.Unmarshal(w.Body.Bytes(), &data) != nil || data["gameOnly"] != true || data["itinerary"] != nil || data["orderId"] != nil || data["tripId"] != s.TripID {
+			t.Fatal("старая игра потеряна или получила вымышленные условия")
+		}
+	}
+	check(request("POST", "/adventure/advance", `{"revision":5}`, gen, game, active), 200)
 	exit := request("DELETE", "/session", "", "", active)
 	check(exit, 204)
 	if len(exit.Result().Cookies()) != 1 || exit.Result().Cookies()[0].MaxAge >= 0 {

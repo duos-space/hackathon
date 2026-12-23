@@ -103,6 +103,7 @@ it('при возврате из кеша восстанавливает пра�
   await screen.findByLabelText('Взрослый 1')
   select('Взрослый 1', 2)
   cachedPage('pagehide')
+  expect(screen.queryByRole('region', { name: 'Маршрут' })).toBeNull()
   expect(screen.queryByLabelText('Взрослый 1')).toBeNull()
   const gate = Promise.withResolvers<Response>()
   request.mockResolvedValueOnce(Response.json(itinerary)).mockResolvedValueOnce(Response.json(session))
