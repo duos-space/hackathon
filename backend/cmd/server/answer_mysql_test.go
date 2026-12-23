@@ -30,6 +30,7 @@ func mysqlTrip(t *testing.T, position int) func(method, path, body string) *http
 		t.Fatal("не удалось создать сессию")
 	}
 	cookie := first.Result().Cookies()[0]
+	generation := first.Header().Get("X-Adventure-Generation")
 	key := sha256.Sum256([]byte(cookie.Value))
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -40,8 +41,8 @@ func mysqlTrip(t *testing.T, position int) func(method, path, body string) *http
 	})
 	game := service.Adventure{Catalog: versions}
 	store := repository.Sessions{DB: db, CatalogVersion: versions.CurrentVersion(), ValidState: game.ValidState}
-	_, err := store.Change(t.Context(), key, 0, func(model.Session) (model.State, error) {
-		return model.State{Stage: "travelling", RouteID: "route-tula", Position: position}, nil
+	_, err := store.Change(t.Context(), key, [32]byte{}, 0, func(model.Session) (model.State, error) {
+		return model.State{Stage: "travelling", RouteID: "rail-south", Position: position}, nil
 	})
 	if err != nil {
 		t.Fatal("не удалось подготовить поездку")
@@ -53,7 +54,7 @@ func mysqlTrip(t *testing.T, position int) func(method, path, body string) *http
 		r.Header.Set("Content-Type", "application/json")
 		r.AddCookie(cookie)
 		if method != "GET" {
-			r.Header.Set("X-Adventure-Generation", first.Header().Get("X-Adventure-Generation"))
+			r.Header.Set("X-Adventure-Generation", generation)
 		}
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, r)

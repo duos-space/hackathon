@@ -19,6 +19,28 @@ import (
 	"github.com/duos-space/hackathon/backend/internal/repository"
 )
 
+// При замене гостевой сессии вместе с новым токеном приходят удаления старых cookie.
+func replacementCookie(t *testing.T, w *httptest.ResponseRecorder) *http.Cookie {
+	t.Helper()
+	var active *http.Cookie
+	for _, c := range w.Result().Cookies() {
+		if c.Name != "adventure_session" {
+			t.Fatal("при замене игровой сессии затронута посторонняя cookie")
+		}
+		if c.Path != "/api/v1" && c.MaxAge < 0 {
+			continue
+		}
+		if active != nil || c.Path != "/api/v1" || c.MaxAge < 0 || c.Value == "" {
+			t.Fatal("ожидалась одна действующая игровая cookie на /api/v1")
+		}
+		active = c
+	}
+	if active == nil {
+		t.Fatal("нет новой игровой cookie")
+	}
+	return active
+}
+
 func bundledCatalog(t *testing.T) *catalog.Catalog {
 	t.Helper()
 	t.Chdir("../..") // Сервер запускается из backend.
@@ -149,7 +171,7 @@ func TestMySQLSessions(t *testing.T) {
 	h = routes(db, versions)
 	again := request(cookie, "")
 	check(again, 200, "", 0)
-	if again.Header().Get("Set-Cookie") != "" || again.Header().Get("X-Adventure-Session-Created") != "" || again.Body.String() != first.Body.String() {
+	if again.Header().Get("X-Adventure-Generation") != generation || again.Header().Get("Set-Cookie") != "" || again.Header().Get("X-Adventure-Session-Created") != "" || again.Body.String() != first.Body.String() {
 		t.Fatal("повторное чтение изменило сессию")
 	}
 	const restart = `{"revision":0}`
@@ -189,28 +211,28 @@ func TestMySQLSessions(t *testing.T) {
 			return id == pinned && (reflect.DeepEqual(state, model.InitialState()) || reflect.DeepEqual(state, trip))
 		},
 	}
-	_, err = store.Change(ctx, key, 1, func(model.Session) (model.State, error) { return trip, nil })
+	_, err = store.Change(ctx, key, [32]byte{}, 1, func(model.Session) (model.State, error) { return trip, nil })
 	if err != nil {
 		t.Fatal("не удалось сохранить маршрут")
 	}
-	_, err = store.Change(ctx, key, 2, func(model.Session) (model.State, error) { return model.InitialState(), model.ErrActionUnavailable })
+	_, err = store.Change(ctx, key, [32]byte{}, 2, func(model.Session) (model.State, error) { return model.InitialState(), model.ErrActionUnavailable })
 	if !errors.Is(err, model.ErrActionUnavailable) {
 		t.Fatal("ожидалась отмена недоступного действия")
 	}
 	cancelled, cancel := context.WithCancel(ctx)
 	defer cancel()
-	_, err = store.Change(cancelled, key, 2, func(model.Session) (model.State, error) {
+	_, err = store.Change(cancelled, key, [32]byte{}, 2, func(model.Session) (model.State, error) {
 		cancel()
 		return model.InitialState(), nil
 	})
 	if err == nil {
 		t.Fatal("отмена запроса не остановила запись")
 	}
-	saved, err := store.Read(ctx, key)
+	saved, err := store.Read(ctx, key, [32]byte{})
 	if err != nil || saved.CatalogVersion != pinned || !reflect.DeepEqual(saved.State, trip) || saved.Revision != 2 {
 		t.Fatal("откат не сохранил поездку")
 	}
-	reset, err := store.Change(ctx, key, 2, model.Restart)
+	reset, err := store.Change(ctx, key, [32]byte{}, 2, model.Restart)
 	if err != nil || reset.CatalogVersion != pinned || !reflect.DeepEqual(reset.State, model.InitialState()) || reset.Revision != 3 {
 		t.Fatal("поездка не очищена")
 	}
@@ -238,25 +260,8 @@ func TestMySQLSessions(t *testing.T) {
 		t.Fatal("не удалось восстановить тестовую ревизию")
 	}
 
-	// Берем открываемую точку закрепленной версии, чтобы проверять именно
-	// конфликт полей результата, а не ошибку неизвестного маршрута.
-	v, err := versions.Version(pinned)
-	if err != nil || len(v.Offers()) == 0 {
-		t.Fatal("нет предложения закрепленной версии")
-	}
-	route, err := v.Route(v.Offers()[0].RouteID)
-	if err != nil || len(route.Points) == 0 {
-		t.Fatal("нет первой точки маршрута")
-	}
-	damaged, err := json.Marshal(map[string]any{
-		"stage": "travelling", "position": 1, "routeId": route.ID,
-		"results": map[string]any{route.Points[0].PointID: map[string]any{
-			"attempts": 1, "result": "correct", "Result": "incorrect",
-		}},
-	})
-	if err != nil {
-		t.Fatal("не удалось подготовить поврежденный результат")
-	}
+	// Фиксируем маршрут и ID первой точки независимо от текущего демокаталога.
+	h = routes(db, testVersions(t, pinned))
 	for _, tc := range []struct {
 		schema         int
 		catalog, state string
@@ -266,7 +271,9 @@ func TestMySQLSessions(t *testing.T) {
 		{1, pinned, `{"stage":"form","position":null}`},
 		{1, pinned, `{"stage":"form","position":0,"unknown":true}`},
 		{1, pinned, `{"stage":"form","position":4}`},
-		{1, pinned, string(damaged)},
+		{1, pinned, `{"stage":"travelling","routeId":"rail-south","position":1,"results":{"tula-0":{"attempts":1,"Result":"correct"}}}`},
+		{1, pinned, `{"stage":"travelling","routeId":"rail-south","position":1,"results":{"tula-0":{"Attempts":1,"result":"correct"}}}`},
+		{1, pinned, `{"stage":"travelling","routeId":"rail-south","position":1,"results":{"tula-0":{"attempts":1,"result":"incorrect","Result":"correct"}}}`},
 	} {
 		_, err = db.ExecContext(ctx, `UPDATE adventures SET schema_version=?, catalog_version=?, state=? WHERE session_hash=?`, tc.schema, tc.catalog, tc.state, key[:])
 		if err != nil {

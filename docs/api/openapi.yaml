@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Туту Приключение
-  version: 0.3.0
+  version: 0.4.0
   description: |
     Реализованы проверка готовности, чтение сессии, подбор конвертов, раскрытие маршрута, старт, продвижение, проверка ответов, завершение и перезапуск.
 
@@ -52,7 +52,7 @@ paths:
               description: Только при создании новой гостевой сессии, включая замену потерянной сессии без промежуточного 401.
               schema: { type: string, enum: ['true'] }
             Set-Cookie:
-              description: adventure_session с HttpOnly, SameSite=Lax, Path=/api/v1 и Secure при HTTPS
+              description: adventure_session с HttpOnly, SameSite=Lax, Path=/api/v1 и Secure при HTTPS. При замене старой cookie дополнительные заголовки Set-Cookie удаляют ее на перекрывающих путях своего хоста.
               schema: { type: string }
           content:
             application/json:
@@ -84,6 +84,7 @@ paths:
   /api/v1/adventure/search:
     put:
       operationId: searchDestinations
+      description: До 16 КиБ JSON. Нужен Origin текущего сайта или при его отсутствии Sec-Fetch-Site со значением same-origin. Если Sec-Fetch-Site передан, разрешено только same-origin. Нарушение этих условий дает 422 с ошибкой в fields.body.
       summary: Подобрать до трех направлений на этапе form или offers
       security: [{ session: [] }]
       parameters:
@@ -110,6 +111,7 @@ paths:
   /api/v1/adventure/reveal:
     post:
       operationId: revealDestination
+      description: До 16 КиБ JSON. Нужен Origin текущего сайта или при его отсутствии Sec-Fetch-Site со значением same-origin. Если Sec-Fetch-Site передан, разрешено только same-origin. Нарушение этих условий дает 422 с ошибкой в fields.body.
       summary: Раскрыть один из текущих конвертов на этапе offers
       security: [{ session: [] }]
       parameters:
@@ -234,6 +236,7 @@ paths:
   /api/v1/adventure/restart:
     post:
       operationId: restartAdventure
+      description: До 16 КиБ JSON. Нужен Origin текущего сайта или при его отсутствии Sec-Fetch-Site со значением same-origin. Если Sec-Fetch-Site передан, разрешено только same-origin. Нарушение этих условий дает 422 с ошибкой в fields.body.
       summary: Вернуться к пустой анкете с увеличением revision
       security: [{ session: [] }]
       parameters:
@@ -297,10 +300,10 @@ components:
                 properties:
                   position: { type: integer, minimum: 1 }
     Unauthorized:
-      description: Нет однозначной действующей сессии. При дубликатах сервер удаляет cookie на перекрывающих путях, сохраняя /api/v1. Получить состояние через GET.
+      description: Сессия отсутствует или получено несколько cookie adventure_session. Прочитать состояние через GET. Не повторять команду автоматически.
       headers:
         Set-Cookie:
-          description: При дубликатах выдается отдельный заголовок удаления для каждого перекрывающего пути.
+          description: При дубликатах и подтвержденном источнике PUT и POST удаляют cookie на перекрывающих путях, включая /api/v1/adventure/ и путь текущей команды. Основная cookie на /api/v1 сохраняется. При неподтвержденном источнике очистки нет.
           schema: { type: string }
       content:
         application/json:
@@ -530,7 +533,7 @@ components:
       maxItems: 0
       items: { type: object }
     OfferList:
-      description: Текстовые поля конверта, включая offerId и все подсказки, не содержат кодов и названий городов из справочника.
+      description: Текстовые поля конверта, включая offerId, атмосферу и все подсказки, не содержат координат, кодов и названий городов из справочника.
       type: array
       maxItems: 3
       items:
@@ -541,7 +544,11 @@ components:
           offerId: { $ref: '#/components/schemas/Id' }
           atmosphere: { type: string }
           travelMinutes: { type: integer, minimum: 1 }
-          priceRub: { type: integer, minimum: 1 }
+          priceRub:
+            description: Цена поездки на всю группу в рублях. От 70368744177664.00 до 90071992547409.91 включительно передается десятичной строкой для сохранения копеек.
+            oneOf:
+              - { type: number, minimum: 0.01, maximum: 70368744177664, exclusiveMaximum: true, multipleOf: 0.01 }
+              - { type: string, pattern: '^[1-9][0-9]{13}\.[0-9]{2}$' }
           hints:
             type: array
             minItems: 1

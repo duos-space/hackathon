@@ -26,6 +26,9 @@ func TestRequiredNumbers(t *testing.T) {
 	d.Demo.Children = 0
 	d.Offers[2].MaxChildren = 0
 	d.Offers[2].ChildPriceRub = 0
+	d.Routes[2].Origin.Lat, d.Routes[2].Origin.Lon = 0, 0
+	d.Routes[2].Points[0].Coordinates.Lat, d.Routes[2].Points[0].Coordinates.Lon = -90, -180
+	d.Routes[2].Points[1].Coordinates.Lat, d.Routes[2].Points[1].Coordinates.Lon = 90, 180
 	data := files(t, d)
 	if c, err := Load(data, public); err != nil || !c.Ready() {
 		t.Fatalf("явные нули в данных детей и координатах допустимы: %v", err)
@@ -44,6 +47,8 @@ func TestRequiredNumbers(t *testing.T) {
 		{"demo", raw["demo"].(map[string]any), []string{"durationDays", "budgetRub", "adults", "children", "maxTravelMinutes"}},
 		{"offer", raw["offers"].([]any)[2].(map[string]any), []string{"durationDays", "travelMinutes", "maxAdults", "maxChildren", "adultPriceRub", "childPriceRub"}},
 		{"point", route["points"].([]any)[0].(map[string]any), []string{"x", "y"}},
+		{"origin", route["origin"].(map[string]any), []string{"lat", "lon"}},
+		{"coordinates", route["points"].([]any)[0].(map[string]any)["coordinates"].(map[string]any), []string{"lat", "lon"}},
 	} {
 		for _, field := range group.fields {
 			original := group.object[field]
@@ -152,7 +157,7 @@ func TestVersionPinning(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		r, err := v.Route("route-yaroslavl")
+		r, err := v.Route("rail-north")
 		dict, dictErr := c.Dictionaries(id)
 		if err != nil || r.Points[0].Story != want || dictErr != nil || dict.CatalogVersion != id {
 			t.Fatalf("подмена данных %s", id)
@@ -234,6 +239,65 @@ func TestOfferTextRejectsCityNamesAndCodes(t *testing.T) {
 	}
 }
 
+func TestOfferTextRejectsCoordinates(t *testing.T) {
+	for _, text := range []string{
+		"Место встречи (57.6261, 39.8845).",
+		"Зимний вечер (0,45; 0,65)",
+		"У реки -57.6261 +39.8845",
+		"Уютный двор 57.6261° N, 39.8845° E",
+		"На карте x=0,45, y=0,65",
+		"Широта 57.6261, долгота 39.8845",
+		"57.6261° с. ш., 39.8845° в. д.",
+		"57,6261° с. ш., 39,8845° в. д.",
+		"57,6261° с. ш, 39,8845° в. д",
+		"57.6261 СШ 39.8845 ВД",
+		"Даты ярмарки 24.12, 25.12. Место 57.6261, 39.8845",
+		"Дни ярмарки 24.12, 25.12. Координаты 24.12, 25.12",
+		"Даты 24.12, 25.1234",
+		"Даты 31.02, 25.12",
+		"24.12, 25.12",
+		"Дни ярмарки 24.12, 25.12 и 26.12. Место 57.6261, 39.8845",
+		"Координаты 24.12, 25.12",
+		"Координаты 24.12, 25.12 и 26.12",
+		"Место 57.6261, 24.12, 25.12 и 26.12",
+	} {
+		for _, field := range []string{"atmosphere", "hints"} {
+			t.Run(field+"/"+text, func(t *testing.T) {
+				d, public := fixture(t)
+				if field == "atmosphere" {
+					d.Offers[0].Atmosphere = text
+				} else {
+					d.Offers[0].Hints = []string{"Парк", text}
+				}
+				if c, err := Load(files(t, d), public); err == nil || c.Ready() {
+					t.Fatal("принят конверт с координатами")
+				}
+			})
+		}
+	}
+	for _, text := range []string{
+		"До реки 1,5 км, прогулка займет 30 минут",
+		"Дни ярмарки 24.12.2026, 25.12.2026",
+		"Дни ярмарки 24.12, 25.12 и 26.12",
+		"Дни ярмарки 24.12, 25.12",
+		"Ярмарка 24.12, 25.12 и 26.12",
+		"Ярмарка 24.12, 25.12.",
+		"Даты: 29.02, 1.03",
+		"Даты показа 24.12, 25.12, 26.12",
+		"Дни ярмарки 24.12, 25.12. Даты показа 1.01, 2.01",
+		"В пути 1,5 часа, еще 2,5 в дороге",
+	} {
+		t.Run(text, func(t *testing.T) {
+			d, public := fixture(t)
+			d.Offers[0].Atmosphere = text
+			d.Offers[0].Hints = []string{"Парк", text}
+			if _, err := Load(files(t, d), public); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func TestInvalidCatalog(t *testing.T) {
 	for name, change := range map[string]func(*dataset){
 		"duplicate city":        func(d *dataset) { d.Dictionaries.Cities[1].ID = "vladimir" },
@@ -251,6 +315,9 @@ func TestInvalidCatalog(t *testing.T) {
 		"duplicate point":       func(d *dataset) { d.Routes[1].Points[0].PointID = d.Routes[0].Points[0].PointID },
 		"missing x":             func(d *dataset) { d.Routes[0].Points[0].X = nil },
 		"outside map":           func(d *dataset) { *d.Routes[0].Points[0].Y = 1.01 },
+		"invalid latitude":      func(d *dataset) { d.Routes[0].Origin.Lat = -90.01 },
+		"invalid longitude":     func(d *dataset) { d.Routes[0].Points[2].Coordinates.Lon = 180.01 },
+		"empty segment":         func(d *dataset) { d.Routes[0].Origin = d.Routes[0].Points[0].Coordinates },
 		"source":                func(d *dataset) { d.Routes[0].Points[0].Source = "https://" },
 		"story":                 func(d *dataset) { d.Routes[0].Points[0].Story = " " },
 		"outside public":        func(d *dataset) { d.Routes[0].Points[0].Postcard.ImagePath = "/postcards/../file" },

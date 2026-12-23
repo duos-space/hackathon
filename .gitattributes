@@ -1,0 +1,2 @@
+supplier/.env.example text eol=lf
+supplier/**/*.sh text eol=lf

@@ -1,16 +1,19 @@
 package service
 
 import (
+	"context"
 	"crypto/rand"
 	"slices"
 	"strings"
 
 	"github.com/duos-space/hackathon/backend/internal/catalog"
+	"github.com/duos-space/hackathon/backend/internal/inventory"
 	"github.com/duos-space/hackathon/backend/internal/model"
 )
 
 type Adventure struct {
-	Catalog *catalog.Catalog
+	Catalog   *catalog.Catalog
+	Inventory inventory.Source
 }
 
 type ValidationError map[string]string
@@ -20,7 +23,7 @@ func (ValidationError) Error() string { return "проверьте поля за
 const maxOffers = 3
 const idBytes = 16
 
-func (a Adventure) Search(session model.Session, s model.Search) (model.State, error) {
+func (a Adventure) Search(ctx context.Context, session model.Session, s model.Search) (model.State, error) {
 	if session.State.Stage != "form" && session.State.Stage != "offers" {
 		return model.State{}, model.ErrActionUnavailable
 	}
@@ -32,20 +35,49 @@ func (a Adventure) Search(session model.Session, s model.Search) (model.State, e
 		return model.State{}, ValidationError(fields)
 	}
 
-	selection := &model.Selection{Search: s, Envelopes: make([]model.Envelope, 0, maxOffers)}
+	selection := &model.Selection{WithQuotes: true, Search: s, Envelopes: make([]model.Envelope, 0, maxOffers)}
+	source := a.Inventory
+	if source == nil {
+		source = inventory.Demo
+	}
+	seen := map[string]bool{}
+	cache := map[string][]inventory.Option{}
 	for _, o := range ranked(v, s) {
+		city := v.DestinationID(o.RouteID)
+		if seen[city] {
+			continue
+		}
+		options, ok := cache[o.RouteID]
+		if !ok {
+			options, err = source(ctx, o.RouteID)
+			if err != nil {
+				return model.State{}, err
+			}
+			cache[o.RouteID] = options
+		}
+		trip := firstTrip(v, s, o, options)
+		if trip == nil {
+			continue
+		}
+		seen[city] = true
 		id, err := newID(v, selection.Envelopes)
 		if err != nil {
 			return model.State{}, err
 		}
-		selection.Envelopes = append(selection.Envelopes, model.Envelope{ID: id, CatalogOfferID: o.ID})
+		selection.Envelopes = append(selection.Envelopes, model.Envelope{ID: id, CatalogOfferID: o.ID, Trip: trip})
+		if len(selection.Envelopes) == maxOffers {
+			break
+		}
 	}
+	// На чтении доступность у поставщика уже может измениться.
+	count := len(selection.Envelopes)
+	selection.OfferCount = &count
 	return model.State{Stage: "offers", Selection: selection}, nil
 }
 
 func ranked(v *catalog.Version, s model.Search) []model.CatalogOffer {
 	offers := slices.DeleteFunc(v.Offers(), func(o model.CatalogOffer) bool {
-		return !catalog.Matches(s, o, v.DestinationID(o.RouteID))
+		return !catalog.Eligible(s, o, v.DestinationID(o.RouteID))
 	})
 	// При равенстве сохраняем порядок каталога. Один город может иметь разные настроения.
 	slices.SortStableFunc(offers, func(a, b model.CatalogOffer) int {
@@ -57,20 +89,7 @@ func ranked(v *catalog.Version, s model.Search) []model.CatalogOffer {
 		}
 		return 1
 	})
-	seen := map[string]bool{}
-	result := make([]model.CatalogOffer, 0, maxOffers)
-	for _, o := range offers {
-		city := v.DestinationID(o.RouteID)
-		if seen[city] {
-			continue
-		}
-		seen[city] = true
-		result = append(result, o)
-		if len(result) == maxOffers {
-			break
-		}
-	}
-	return result
+	return offers
 }
 
 func newID(v *catalog.Version, existing []model.Envelope) (string, error) {
@@ -108,7 +127,11 @@ func (a Adventure) Reveal(session model.Session, id string) (model.State, error)
 			if err != nil {
 				return model.State{}, err
 			}
-			return model.State{Stage: "revealed", RouteID: o.RouteID}, nil
+			next := model.State{Stage: "revealed", RouteID: o.RouteID}
+			if e.Trip != nil {
+				next.Chosen = &model.Selection{WithQuotes: true, Search: session.State.Selection.Search, Envelopes: []model.Envelope{e}}
+			}
+			return next, nil
 		}
 	}
 	return model.State{}, model.ErrActionUnavailable

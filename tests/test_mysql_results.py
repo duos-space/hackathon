@@ -11,6 +11,12 @@ CHECKER = Path(__file__).resolve().parents[1] / "scripts/check-mysql-tests.py"
 NAMES = (
     "TestMySQLSessions", "TestMySQLOffers/revealed", "TestMySQLOffers/finished",
     "TestMySQLOffers/damaged", "TestMySQLOffers", "TestMySQLAnswer",
+    "TestMySQLOffers/revealed/ReplacedSession",
+    "TestMySQLOffers/revealed/ChosenQuote",
+    "TestMySQLOffers/revealed/ConcurrentRestartDuringSearch",
+    "TestMySQLOffers/finished/ReplacedSession",
+    "TestMySQLOffers/finished/ChosenQuote",
+    "TestMySQLAvailability",
     "TestMySQLAnswerFinish", "TestMySQLAnswerFinish/concurrent",
     "TestMySQLAnswerFinish/answer_first", "TestMySQLAnswerFinish/finish_first",
 )

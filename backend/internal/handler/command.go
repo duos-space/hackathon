@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"mime"
@@ -33,11 +34,16 @@ func sameOrigin(r *http.Request) bool {
 // Каждая команда объявляет обязательные поля и их точные имена.
 type parameters map[string]any
 
-func revisionOnly(command model.Command) func(parameters) model.Command {
-	return func(parameters) model.Command { return command }
+type action struct {
+	apply      model.Command
+	beforeLock bool
 }
 
-func (a Adventure) search(fields parameters) model.Command {
+func revisionOnly(command model.Command) func(context.Context, parameters) action {
+	return func(context.Context, parameters) action { return action{apply: command} }
+}
+
+func (a Adventure) search(ctx context.Context, fields parameters) action {
 	var s model.Search
 	fields["originCityId"] = &s.OriginCityID
 	fields["dateFrom"] = &s.DateFrom
@@ -51,25 +57,24 @@ func (a Adventure) search(fields parameters) model.Command {
 	fields["excludedCityIds"] = &s.ExcludedCityIDs
 	fields["visitedCityIds"] = &s.VisitedCityIDs
 	fields["mood"] = &s.Mood
-	return func(session model.Session) (model.State, error) { return a.Game.Search(session, s) }
+	return action{beforeLock: true, apply: func(session model.Session) (model.State, error) { return a.Game.Search(ctx, session, s) }}
 }
 
-func (a Adventure) reveal(fields parameters) model.Command {
+func (a Adventure) reveal(_ context.Context, fields parameters) action {
 	var id string
 	fields["offerId"] = &id
-	return func(session model.Session) (model.State, error) { return a.Game.Reveal(session, id) }
+	return action{apply: func(session model.Session) (model.State, error) { return a.Game.Reveal(session, id) }}
 }
 
-func (a Adventure) answer(fields parameters) model.Command {
+func (a Adventure) answer(_ context.Context, fields parameters) action {
 	var pointID string
 	var ids []string
 	fields["pointId"] = &pointID
 	fields["answerIds"] = &ids
-	return func(session model.Session) (model.State, error) { return a.Game.Answer(session, pointID, ids) }
+	return action{apply: func(session model.Session) (model.State, error) { return a.Game.Answer(session, pointID, ids) }}
 }
 
-func readCommand(w http.ResponseWriter, r *http.Request, fields parameters, revision *uint64) service.ValidationError {
-	fields["revision"] = revision
+func readCommand(w http.ResponseWriter, r *http.Request, fields parameters, optional ...string) service.ValidationError {
 	invalid := service.ValidationError{"body": "Передайте один JSON-объект с полями команды."}
 	mediaType, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || mediaType != "application/json" || len(r.Header.Values("Content-Type")) != 1 ||
@@ -77,7 +82,12 @@ func readCommand(w http.ResponseWriter, r *http.Request, fields parameters, revi
 		return invalid
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxCommandBytes)
-	d := json.NewDecoder(r.Body)
+	return readFields(r.Body, fields, optional...)
+}
+
+func readFields(body io.Reader, fields parameters, optional ...string) service.ValidationError {
+	invalid := service.ValidationError{"body": "Передайте один JSON-объект с полями команды."}
+	d := json.NewDecoder(body)
 	open, err := d.Token()
 	if err != nil || open != json.Delim('{') {
 		return invalid
@@ -104,25 +114,25 @@ func readCommand(w http.ResponseWriter, r *http.Request, fields parameters, revi
 	if _, err := d.Token(); err != io.EOF {
 		return invalid
 	}
+	for _, key := range optional {
+		delete(fields, key)
+	}
 	for key := range fields {
 		problems[key] = "Заполните поле."
 	}
-	if *revision > model.MaxRevision {
-		problems["revision"] = "Ревизия не должна превышать 9007199254740991."
-		problems["body"] = problems["revision"]
-	} else if problems["revision"] != "" {
+	if problems["revision"] != "" {
 		problems["body"] = "Передайте целую неотрицательную ревизию."
 	}
 	return problems
 }
 
-func (a Adventure) command(prepare func(parameters) model.Command) http.HandlerFunc {
+func (a Adventure) command(prepare func(context.Context, parameters) action) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if a.rejectDuplicateCookies(w, r) {
-			return
-		}
 		key, ok := sessionKey(r)
 		if !ok {
+			if len(r.CookiesNamed(sessionCookie)) > 1 && sameOrigin(r) {
+				clearOverlappingCookies(w, r)
+			}
 			a.respond(w, model.Session{}, model.ErrSessionRequired)
 			return
 		}
@@ -131,20 +141,49 @@ func (a Adventure) command(prepare func(parameters) model.Command) http.HandlerF
 			return
 		}
 		var revision uint64
-		fields := parameters{}
-		apply := prepare(fields)
-		if problems := readCommand(w, r, fields, &revision); len(problems) > 0 {
+		fields := parameters{"revision": &revision}
+		cmd := prepare(r.Context(), fields)
+		if problems := readCommand(w, r, fields); len(problems) > 0 {
 			a.respond(w, model.Session{}, problems)
+			return
+		}
+		if revision > model.MaxRevision {
+			const message = "Ревизия не должна превышать 9007199254740991."
+			a.respond(w, model.Session{}, service.ValidationError{"revision": message, "body": message})
 			return
 		}
 		// После смены общей cookie ревизии двух разных поездок могут совпасть.
 		// Проверяем метку под блокировкой после проверки существования сессии.
 		values := r.Header.Values(generationHeader)
-		session, err := a.Store.Change(r.Context(), key, revision, func(s model.Session) (model.State, error) {
+		if cmd.beforeLock {
+			// Вызов поставщика не удерживает транзакцию. Change повторно проверяет
+			// ревизию после получения блокировки, в том числе после перезапуска игры.
+			current, err := a.Store.Read(r.Context(), key, accountToken(r))
+			if err != nil {
+				a.respond(w, model.Session{}, err)
+				return
+			}
+			if current.Revision != revision || len(values) != 1 || values[0] != generation(key) {
+				a.respond(w, model.Session{}, model.ErrRevisionConflict)
+				return
+			}
+			next, err := cmd.apply(current)
+			if err != nil {
+				a.respond(w, model.Session{}, err)
+				return
+			}
+			cmd.apply = func(s model.Session) (model.State, error) {
+				if s.CatalogVersion != current.CatalogVersion {
+					return model.State{}, model.ErrRevisionConflict
+				}
+				return next, nil
+			}
+		}
+		session, err := a.Store.Change(r.Context(), key, accountToken(r), revision, func(s model.Session) (model.State, error) {
 			if len(values) != 1 || values[0] != generation(key) {
 				return model.State{}, model.ErrRevisionConflict
 			}
-			return apply(s)
+			return cmd.apply(s)
 		})
 		a.respond(w, session, err)
 	}

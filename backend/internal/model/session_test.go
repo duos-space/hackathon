@@ -22,6 +22,9 @@ func TestDecodeStateNestedFields(t *testing.T) {
 	}
 	for _, tc := range []struct{ data, field, replacement string }{
 		{string(offers), `"search":`, `"Search":`},
+		{string(offers), `"search":`, `"offerCount":null,"search":`},
+		{string(offers), `"search":`, `"OfferCount":1,"search":`},
+		{string(offers), `"id":"a"`, `"trip":null,"id":"a"`},
 		{string(offers), `"children":0`, `"Children":1,"children":0`},
 		{string(offers), `"children":0`, `"children":null`},
 		{string(offers), `"children":0,`, ""},
