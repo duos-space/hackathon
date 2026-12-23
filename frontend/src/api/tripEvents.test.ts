@@ -40,17 +40,24 @@ function setup(position = 0) {
     game: journey('travelling', position),
     sequence: position,
     map: structuredClone(trip.map),
+    tripMap: structuredClone(trip.map),
+    position: { tripId: trip.tripId, routeVersion: trip.routeVersion, revision: 3 + position },
+    positionStatus: 200,
     status: 200,
   }
   const fetcher = vi.fn(async (url: string) => {
     switch (url) {
       case '/api/v1/adventure': return readResponse(server.game)
       case '/api/v1/adventure/advance': return Response.json(server.game)
+      case '/api/v1/adventure/finish': return Response.json({ ...journey('finished', 5), revision: server.game.revision + 1 })
       case '/api/v1/session': return Response.json(server.session, { status: server.status })
       case '/api/v1/trips?period=current':
         return Response.json({ items: [{ ...server.game, destination: 'Ярославль', tripId: trip.tripId }] })
       case '/api/v1/trips/' + trip.tripId:
-        return Response.json({ ...trip, adventure: server.game, map: server.map, sequence: server.sequence })
+        return Response.json({ ...trip, adventure: server.game, map: server.tripMap, sequence: server.game.position })
+      case '/api/v1/trips/' + trip.tripId + '/position':
+        return Response.json({ ...server.position, updatedAt: trip.updatedAt, map: server.map,
+          sequence: server.sequence }, { status: server.positionStatus })
       default: throw new Error(url)
     }
   })
@@ -59,22 +66,32 @@ function setup(position = 0) {
   return { server, client, state: client.getSnapshot, calls: () => fetcher.mock.calls.map(([url]) => url) }
 }
 
-it('подписывается на своем домене, после шага обновляет время один раз и игнорирует старые и чужие кадры', async () => {
+const reads = ['/api/v1/adventure', '/api/v1/session', '/api/v1/trips/trip-01', '/api/v1/trips/trip-01/position']
+
+it('после POST сверяет кадр с координатами /position без новой подписки и игнорирует старые и чужие кадры', async () => {
   const { client, server, state, calls } = setup()
+  const coordinates = { lat: 56.30197, lon: 38.13663 }
+  Object.assign(server.tripMap.points[0]!, { lat: 56.31, lon: 38.13 })
+  server.tripMap.line[1] = { lat: 56.31, lon: 38.13 }
+  Object.assign(server.map.points[0]!, coordinates)
+  server.map.line[1] = coordinates
   await client.load()
+  expect(state().tracking?.map.points[0]).toMatchObject(coordinates)
   const ws = Socket.all[0]!
   expect(ws.url).toBe('wss://nomads.devs.li/api/v1/trip-events')
   expect(ws.send).toHaveBeenCalledWith(JSON.stringify({ type: 'subscribe', tripId: trip.tripId, after: 0 }))
   server.game = journey('travelling', 1)
   await client.send(state().adventure!, { action: 'advance' })
-  ws.emit(event)
+  ws.emit({ ...event, coordinates })
   expect(state()).toMatchObject({ positionTime: event.occurredAt, tracking: { sequence: 1 }, adventure: { position: 1 } })
   const snapshot = state()
   ws.emit(event)
   ws.emit({ ...event, sequence: 0 })
   ws.emit({ ...event, tripId: 'other', sequence: 2 })
   expect(state()).toBe(snapshot)
-  expect(calls()).toHaveLength(4)
+  expect(calls()).toEqual([...reads, '/api/v1/adventure/advance'])
+  expect(ws.close).not.toHaveBeenCalled()
+  expect(Socket.all).toHaveLength(1)
   client.dispose()
   expect(ws.close).toHaveBeenCalledOnce()
 })
@@ -86,11 +103,12 @@ it.each([event, { ...event, sequence: 3 }, { ...event, revision: 9 }])(
     Socket.all[0]!.emit(frame)
     expect(state()).toMatchObject({ paused: true, adventure: { position: 0 } })
     server.game = journey('travelling', 1)
+    server.position.revision = server.game.revision
     server.sequence = 1
     await vi.advanceTimersByTimeAsync(0)
     expect(state()).toMatchObject({ paused: false, adventure: { position: 1 } })
     expect(Socket.all[1]!.send).toHaveBeenCalledWith(JSON.stringify({ type: 'subscribe', tripId: trip.tripId, after: 1 }))
-    expect(calls().slice(3)).toEqual(['/api/v1/adventure', '/api/v1/session', '/api/v1/trips/trip-01'])
+    expect(calls()).toEqual([...reads, ...reads])
     client.dispose()
   })
 
@@ -103,7 +121,7 @@ it('после обрыва сохраняет время и позицию, с�
   await client.send(state().adventure!, { action: 'advance' })
   expect(state()).toMatchObject({ paused: true, positionTime: trip.updatedAt, adventure: { position: 1 } })
   await vi.advanceTimersByTimeAsync(1000)
-  expect(calls().slice(4)).toEqual(['/api/v1/adventure', '/api/v1/session', '/api/v1/trips/trip-01'])
+  expect(calls().slice(5)).toEqual(reads)
   expect(state().paused).toBe(false)
   Socket.all[1]!.onclose!({ code: 1008 })
   await vi.advanceTimersByTimeAsync(60000)
@@ -127,15 +145,71 @@ it.each(['binding', 'account', '401', '403', '404', 'expiry'])('закрывае
   expect(state().tracking).toBeUndefined()
 })
 
-it.each(['order', 'coordinate', 'sequence'])('не возобновляет движение с поврежденным снимком (%s)', async problem => {
+it.each(['order', 'coordinate', 'sequence', 'revision', 'routeVersion', 'tripId', '403'])('не возобновляет движение с поврежденным снимком (%s)', async problem => {
   const { client, server, state } = setup(1)
   await client.load()
   if (problem === 'order') server.map.points.reverse()
   if (problem === 'coordinate') server.map.line[0]!.lat = 100
   if (problem === 'sequence') server.sequence = 0
+  if (problem === 'revision') server.position.revision++
+  if (problem === 'routeVersion') server.position.routeVersion = 'other'
+  if (problem === 'tripId') server.position.tripId = 'other'
+  if (problem === '403') server.positionStatus = 403
   await client.load()
-  expect(state()).toMatchObject({ paused: true, adventure: { position: 1 } })
+  expect(state().paused).toBe(true)
+  if (problem === '403' || problem === 'tripId') expect(state().adventure).toBeUndefined()
+  else expect(state().adventure?.position).toBe(1)
   expect(state().warning).toBeTruthy()
   expect(Socket.all).toHaveLength(1)
+  client.dispose()
+})
+
+it.each(['idleExpiresAt', 'expiresAt'] as const)('закрывает финал точно в %s после пятой точки без новых действий', async limit => {
+  const { server, client, state, calls } = setup(5)
+  server.session[limit] = new Date(Date.now() + 5000).toISOString()
+  await client.load()
+  await client.send(state().adventure!, { action: 'finish' })
+  expect(Socket.all[0]!.close).toHaveBeenCalledOnce()
+  expect(state().tracking).toBeUndefined()
+  await vi.advanceTimersByTimeAsync(4999)
+  expect(state().adventure?.stage).toBe('finished')
+  await vi.advanceTimersByTimeAsync(1)
+  expect(state().adventure).toBeUndefined()
+  expect(calls()).toEqual([...reads, '/api/v1/adventure/finish'])
+})
+
+it('при загрузке сразу на финале проверяет срок без подписки', async () => {
+  const { server, client, state, calls } = setup(5)
+  server.game = journey('finished', 5)
+  await client.load()
+  expect(state().adventure?.stage).toBe('finished')
+  expect(Socket.all).toHaveLength(0)
+  await vi.advanceTimersByTimeAsync(Date.parse(session.idleExpiresAt) - Date.now())
+  expect(state().adventure).toBeUndefined()
+  expect(calls()).toEqual(['/api/v1/adventure', '/api/v1/session'])
+})
+
+it('повторяет сверку без прогресса через 1 и 2 секунды и снимает задержку после нового шага', async () => {
+  const { client, server, calls } = setup()
+  await client.load()
+  const gap = () => Socket.all.at(-1)!.emit({ ...event, sequence: 4 })
+  gap()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(Socket.all).toHaveLength(2)
+  for (const [i, delay] of [1000, 2000].entries()) {
+    gap()
+    await vi.advanceTimersByTimeAsync(delay - 1)
+    expect(calls()).toHaveLength(reads.length * (i + 2))
+    if (i === 1) {
+      server.game = journey('travelling', 1)
+      server.sequence = 1
+      server.position.revision = server.game.revision
+    }
+    await vi.advanceTimersByTimeAsync(1)
+    expect(Socket.all).toHaveLength(i + 3)
+  }
+  gap()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(Socket.all).toHaveLength(5)
   client.dispose()
 })

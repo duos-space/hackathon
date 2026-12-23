@@ -11,6 +11,8 @@
 !frontend/index.html
 !frontend/src/**
 !frontend/public/**
+!docs/api/fixtures/mvp/position.json
+!docs/api/fixtures/mvp/session.json
 !docs/api/fixtures/form.json
 !docs/api/fixtures/search.json
 !docs/api/fixtures/offers-1.json
@@ -19,8 +21,8 @@
 !docs/api/fixtures/travelling.json
 !docs/api/fixtures/finished.json
 !docs/api/fixtures/mvp/trip.json
-!docs/api/fixtures/mvp/position.json
-!docs/api/fixtures/mvp/session.json
+!docs/api/fixtures/mvp/partial.json
+!docs/api/fixtures/mvp/cases.json
 
 **/.git
 **/.gitkeep

@@ -53,10 +53,26 @@ export function layout(map: Geometry, width: number, height: number) {
         labels.some(p => Math.abs(p.x - x) < radius + p.name.length * 4 && Math.abs(p.y - y) < 32)) continue
     labels.push({ x, y, name: place.name })
   }
-  // Подсвечиваем именно пройденную часть серверной линии, включая промежуточные вершины.
-  const progress = map.points.map(stop => {
-    const index = map.line.findIndex(p => p.lat === stop.lat && p.lon === stop.lon)
-    return index >= 0 ? path(map.line.slice(0, index + 1)) : undefined
+  // На обратном пути та же точка может встретиться снова. Ищем только вперед
+  // от предыдущей остановки, включая остаток ее отрезка.
+  const line = map.line.map(project)
+  let cursor = 0
+  const progress = stops.map((stop, index) => {
+    for (let i = Math.floor(cursor); i < line.length - 1; i++) {
+      const a = line[i]!
+      const b = line[i + 1]!
+      const dx = b.x - a.x
+      const dy = b.y - a.y
+      if (!dx && !dy) continue
+      const t = Math.abs(dx) > Math.abs(dy) ? (stop.x - a.x) / dx : (stop.y - a.y) / dy
+      if (t < 0 || t > 1 || i + t < cursor) continue
+      // Учитываем погрешность проекции в пикселях.
+      if (Math.hypot(a.x + t * dx - stop.x, a.y + t * dy - stop.y) > 1e-6) continue
+      cursor = i + t
+      const prefix = map.line.slice(0, i + 1)
+      return path(t === 0 ? prefix : [...prefix, map.points[index]!])
+    }
+    return undefined
   })
   return { stops, pins, start, originName: map.originName, labels, progress,
     route: path(map.line), roads: roads.map(path), rivers: rivers.map(path) }

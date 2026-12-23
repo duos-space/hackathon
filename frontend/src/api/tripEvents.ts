@@ -3,11 +3,14 @@ import { isText, parseAdventure, type Journey } from './adventure'
 export type Coordinate = { lat: number; lon: number }
 export type Geometry = { points: (Coordinate & { pointId: string })[]; line: Coordinate[]; originName?: string }
 export type Travelling = Extract<Journey, { stage: 'travelling' }>
-export type Tracking = {
-  tripId: string
+export type OwnerAccess = {
+  tripId?: string
   accountId: string
   offlineBinding: string
   expires: number
+}
+export type Tracking = {
+  tripId: string
   sequence: number
   updatedAt: string
   map: Geometry
@@ -60,7 +63,7 @@ async function currentTrip(destination: string, signal: AbortSignal) {
   }
 }
 
-export async function readTracking(game: Travelling, signal: AbortSignal, previous?: Tracking) {
+export async function readOwner(signal: AbortSignal, previous?: OwnerAccess): Promise<OwnerAccess | undefined> {
   const session = await get('session', signal, !previous)
   if (session === undefined) return
   const { accountId, offlineBinding, expiresAt, idleExpiresAt } = session
@@ -69,19 +72,30 @@ export async function readTracking(game: Travelling, signal: AbortSignal, previo
       (previous && (accountId !== previous.accountId || offlineBinding !== previous.offlineBinding))) {
     throw new AccessLost()
   }
-  const tripId = session.tripId ?? previous?.tripId ?? await currentTrip(game.route.destination, signal)
+  return { accountId, offlineBinding, expires, tripId: session.tripId }
+}
+
+export async function readTracking(game: Travelling, signal: AbortSignal, owner: OwnerAccess, previous?: Tracking) {
+  const tripId = owner.tripId ?? previous?.tripId ?? await currentTrip(game.route.destination, signal)
   if (!isText(tripId) || tripId === '.' || tripId === '..' || (previous && previous.tripId !== tripId)) {
     throw new AccessLost()
   }
-  const trip = await get('trips/' + encodeURIComponent(tripId), signal)
-  const { map, updatedAt, sequence } = trip
+  const path = 'trips/' + encodeURIComponent(tripId)
+  const trip = await get(path, signal)
+  if (trip.tripId !== tripId || owner.expires <= Date.now()) throw new AccessLost()
   const snapshot = parseAdventure(trip.adventure)
-  if (trip.tripId !== tripId || expires <= Date.now()) throw new AccessLost()
   if (snapshot.stage !== 'travelling' || snapshot.revision !== game.revision ||
-      !validMap(map, game) || !Number.isFinite(time(updatedAt)) ||
-      !Number.isSafeInteger(sequence) || sequence < (previous?.sequence ?? 0)) throw new Error()
+      !isText(trip.routeVersion) || trip.sequence !== game.position) throw new Error()
+
+  // Полный снимок может округлять координаты. Карта и кадры используют одну геометрию движения.
+  const position = await get(path + '/position', signal)
+  if (position.tripId !== tripId || owner.expires <= Date.now()) throw new AccessLost()
+  const { map, updatedAt, sequence } = position
+  if (position.routeVersion !== trip.routeVersion || position.revision !== game.revision ||
+      sequence !== game.position || sequence < (previous?.sequence ?? 0) ||
+      !validMap(map, game) || !Number.isFinite(time(updatedAt))) throw new Error()
   const from = trip.itinerary?.legs?.[0]?.from
-  const tracking: Tracking = { tripId, accountId, offlineBinding, expires, sequence, updatedAt,
+  const tracking: Tracking = { tripId, sequence, updatedAt,
     map: { ...map, originName: isText(from) ? from : undefined } }
   return { tracking, snapshot }
 }
@@ -94,7 +108,7 @@ export function positionEvent(data: string, trip: Tracking, game: Travelling) {
   const point = trip.map.points[game.position - 1]
   // Событие может опередить ответ POST или прийти из другой вкладки.
   // Принимаем только метаданные уже подтвержденного шага, иначе перечитываем игру.
-  if (event.sequence !== trip.sequence + 1 || event.revision !== game.revision ||
+  if (event.sequence !== trip.sequence + 1 || event.sequence !== game.position || event.revision !== game.revision ||
       event.position !== game.position || !point || event.pointId !== point.pointId ||
       event.coordinates?.lat !== point.lat || event.coordinates?.lon !== point.lon ||
       !Number.isFinite(time(event.occurredAt))) throw new Error()
