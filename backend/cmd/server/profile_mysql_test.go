@@ -73,8 +73,9 @@ func TestMySQLProfile(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	register := func() client {
-		w := request(client{}, "POST", "/accounts", fmt.Sprintf(`{"login":%q,"password":%q}`, rand.Text(), rand.Text()), "", 200)
+	credentials := func() string { return fmt.Sprintf(`{"login":%q,"password":%q}`, rand.Text(), rand.Text()) }
+	register := func(body string) client {
+		w := request(client{}, "POST", "/accounts", body, "", 200)
 		var session model.AccountSession
 		read(w, &session)
 		id := session.AccountID
@@ -95,7 +96,8 @@ func TestMySQLProfile(t *testing.T) {
 		t.Cleanup(func() { exec("DELETE FROM adventures WHERE session_hash=?", hash[:]) })
 		return c
 	}
-	one, two := newGame(register()), register()
+	login := credentials()
+	one, two := newGame(register(login)), register(credentials())
 	request(client{guest: one.guest}, "GET", "/travellers", "", "", 401)
 	request(one, "GET", "/checkout", "", "", 200)
 	request(one, "POST", "/travellers", `{"demoProfileId":"other"}`, "x", 422)
@@ -184,6 +186,11 @@ func TestMySQLProfile(t *testing.T) {
 	var trip service.TripView
 	read(request(one, "POST", "/trips", bind, "bind", 200), &trip)
 	path := "/trips/" + trip.ID
+	secondLogin := one
+	secondLogin.account = request(client{}, "POST", "/session", login, "", 200).Result().Cookies()[0]
+	request(secondLogin, "POST", "/trips", bind, "bind", 409)
+	request(secondLogin, "POST", "/trips", bind, "other-key", 409)
+	request(secondLogin, "POST", "/adventure/start", `{"revision":2}`, "", 401)
 	var again service.TripView
 	read(request(one, "POST", "/trips", bind, "again", 200), &again)
 	if again.ID != trip.ID || len(list(one, "current")) != 1 || len(list(two, "current")) != 0 {
@@ -257,11 +264,15 @@ func TestMySQLProfile(t *testing.T) {
 	request(one, "POST", path+"/resume", selection(one.id, 5), "cancelled", 409)
 	exec("UPDATE account_trips SET order_status='complete' WHERE id=?", trip.ID)
 	request(one, "POST", path+"/resume", selection(one.id, 5), "r1", 200)
-	resumed := newGame(one)
+	resumed := newGame(secondLogin)
 	for range 2 {
 		read(request(resumed, "POST", path+"/resume", selection(one.id, 0), "r2", 200), &again)
 	}
 	command(one, "advance", 6, 401)
+	wrongPair := resumed
+	wrongPair.account = one.account
+	command(wrongPair, "advance", int(again.Adventure.Revision), 401)
+	request(wrongPair, "POST", path+"/resume", selection(one.id, 0), "r2", 409)
 	abandoned := request(client{guest: one.guest}, "GET", "/adventure", "", "", 200)
 	var fresh service.View
 	read(abandoned, &fresh)
@@ -284,7 +295,45 @@ func TestMySQLProfile(t *testing.T) {
 	if finished.Sequence != 5 || finished.Adventure.Summary == nil || finished.Adventure.Summary.CompletedCount != 0 || len(finished.Adventure.Passport) != 0 {
 		t.Fatal("добавлены награды за пропуски")
 	}
-	exec("DELETE FROM account_sessions WHERE token_hash=?", token[:])
+	resumedToken := sha256.Sum256([]byte(resumed.account.Value))
+	exec("DELETE FROM account_sessions WHERE token_hash=?", resumedToken[:])
 	request(resumed, "GET", path, "", "", 401)
 	request(resumed, "POST", path+"/resume", selection(one.id, 0), "r2", 401)
+
+	loginLegacy := credentials()
+	// До появления расчета сохранялись только выбранный маршрут и прогресс.
+	legacy := newGame(register(loginLegacy))
+	hash := sha256.Sum256([]byte(legacy.guest.Value))
+	exec(`UPDATE adventures SET revision=2,state=JSON_OBJECT('stage','revealed','position',0,'routeId','rail-south') WHERE session_hash=?`, hash[:])
+	bound := request(legacy, "POST", "/session", strings.TrimSuffix(loginLegacy, "}")+`,"guestRevision":2}`, "", 200)
+	var owner model.AccountSession
+	read(bound, &owner)
+	legacy.account = bound.Result().Cookies()[0]
+	command(legacy, "start", 2, 200)
+	command(legacy, "advance", 3, 200)
+	command(legacy, "restart", 4, 200)
+	if trips := list(legacy, "current"); owner.TripID == "" || len(trips) != 1 || trips[0].ID != owner.TripID {
+		t.Fatal("после сброса потеряна старая поездка")
+	}
+	legacyPath := "/trips/" + owner.TripID
+	checkLegacy := func(w *httptest.ResponseRecorder) {
+		t.Helper()
+		var snapshot service.TripView
+		read(w, &snapshot)
+		if snapshot.ID != owner.TripID || snapshot.Sequence != 1 || snapshot.Adventure.Position != 1 ||
+			len(snapshot.Map.Points) != 5 || snapshot.Map.Points[0].ID != "t1" ||
+			snapshot.Adventure.Route == nil || len(snapshot.Adventure.Route.Points) != 5 ||
+			snapshot.Adventure.Route.Points[0].Task == nil || snapshot.Adventure.Route.Points[1].Task != nil ||
+			strings.Contains(w.Body.String(), `"itinerary":`) {
+			t.Fatal("изменился маршрут, прогресс или состав данных старой поездки")
+		}
+	}
+	checkLegacy(request(legacy, "GET", legacyPath, "", "", 200))
+	checkLegacy(request(legacy, "POST", legacyPath+"/resume", selection(legacy.id, 5), "legacy", 200))
+	var restored service.View
+	read(request(legacy, "GET", "/adventure", "", "", 200), &restored)
+	if restored.Stage != "travelling" || restored.Position != 1 {
+		t.Fatal("прогресс старой поездки не восстановлен")
+	}
+	command(legacy, "advance", int(restored.Revision), 200)
 }
