@@ -30,8 +30,8 @@ type Payment struct {
 
 func intent(ctx context.Context, tx *sql.Tx, s checkout.Snapshot) (any, error) {
 	id := newID()
-	_, err := tx.ExecContext(ctx, `INSERT INTO payments(payment_id,order_id,quote_version,amount_kopecks)
- VALUES(?,?,?,?)`, id, s.Trip.OrderID, s.Trip.Quote.Version, s.Trip.Quote.TotalKopecks)
+	_, err := tx.ExecContext(ctx, `INSERT INTO payments(payment_id,order_id,quote_version,amount_kopecks,creation_attempted)
+ VALUES(?,?,?,?,FALSE)`, id, s.Trip.OrderID, s.Trip.Quote.Version, s.Trip.Quote.TotalKopecks)
 	return id, err
 }
 
@@ -69,12 +69,13 @@ func (b Billing) Start(ctx context.Context, token [32]byte, key, id string, a ch
 	return result, err
 }
 
-const paymentFields = `SELECT payment_id,quote_version,amount_kopecks,status,IF(status='pending'
- AND NOT EXISTS(SELECT 1 FROM quotes q WHERE q.order_id=payments.order_id AND q.quote_version>payments.quote_version)
+const currentReservation = `NOT EXISTS(SELECT 1 FROM quotes q WHERE q.order_id=payments.order_id AND q.quote_version>payments.quote_version)
  AND EXISTS(SELECT 1 FROM checkout_holds h JOIN checkout_versions v USING(order_id)
  WHERE v.order_id=payments.order_id AND v.quote_version=payments.quote_version
- AND h.booking_id=v.snapshot->>'$.BookingID' AND h.state='held' AND h.deadline>UTC_TIMESTAMP(6)),
- COALESCE(checkout_url,''),'') FROM payments`
+ AND h.booking_id=v.snapshot->>'$.BookingID' AND h.state='held' AND h.deadline>UTC_TIMESTAMP(6))`
+
+const paymentFields = `SELECT payment_id,quote_version,amount_kopecks,status,
+ IF(status='pending' AND ` + currentReservation + `,COALESCE(checkout_url,''),'') FROM payments`
 
 func scanPayment(row *sql.Row, p *Payment) error {
 	p.Currency = "RUB"
@@ -116,6 +117,9 @@ func (b Billing) sync(ctx context.Context, key string, refund bool) error {
 	if op.verified {
 		return b.decide(ctx, op)
 	}
+	if !refund && op.ProviderID == "" {
+		return b.createOrRecover(ctx, op)
+	}
 	if op.expired && op.ProviderID == "" {
 		return b.transfer(ctx, op, "unknown_operation")
 	}
@@ -125,6 +129,52 @@ func (b Billing) sync(ctx context.Context, key string, refund bool) error {
 	}
 	if refund {
 		return b.saveRefund(ctx, op, result)
+	}
+	return b.savePayment(ctx, op, result)
+}
+
+// До POST фиксируем попытку отдельно от намерения. После перезапуска
+// отказ повторного запроса уже не доказывает отсутствие первого платежа.
+func (b Billing) createOrRecover(ctx context.Context, op operation) error {
+	var attempted, current bool
+	var created time.Time
+	err := b.DB.QueryRowContext(ctx, `SELECT creation_attempted,created_at,`+currentReservation+`
+ FROM payments WHERE payment_id=? AND provider_id IS NULL AND status='checking'`, op.Key).Scan(&attempted, &created, &current)
+	if err != nil {
+		return err
+	}
+	if !attempted && (!current || op.expired) {
+		return b.savePayment(ctx, op, payments.Result{Status: "canceled"})
+	}
+	if op.expired {
+		return b.transfer(ctx, op, "unknown_operation")
+	}
+	if !current {
+		// Повтор POST мог бы впервые создать платеж по недействительной брони.
+		// Из списка берем только ID для последующего прямого GET.
+		id, err := b.Provider.FindPayment(ctx, op.Operation, created)
+		if err != nil || id == "" {
+			_, err = b.DB.ExecContext(ctx, `UPDATE payments SET next_check=UTC_TIMESTAMP(6)+INTERVAL 5 MINUTE
+ WHERE payment_id=? AND provider_id IS NULL AND status='checking' AND next_check IS NOT NULL`, op.Key)
+			return err
+		}
+		return b.savePayment(ctx, op, payments.Result{ID: id, Status: "checking"})
+	}
+	if !attempted {
+		res, err := b.DB.ExecContext(ctx, `UPDATE payments SET creation_attempted=TRUE
+ WHERE payment_id=? AND creation_attempted=FALSE AND provider_id IS NULL AND status='checking' AND `+currentReservation, op.Key)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil || n != 1 {
+			return err
+		}
+	}
+	result, err := b.Provider.Sync(ctx, op.Operation)
+	if !attempted && errors.Is(err, payments.ErrCreationRejected) {
+		result = payments.Result{Status: "canceled"}
+	} else if err != nil || result.ID == "" {
+		result = payments.Result{}
 	}
 	return b.savePayment(ctx, op, result)
 }
@@ -284,7 +334,12 @@ func (b Billing) transfer(ctx context.Context, op operation, status string) erro
 		return err
 	}
 	defer tx.Rollback()
-	if err = event(ctx, tx, op, "support", status, "open_order"); err != nil {
+	// Не создаем второе обращение по тому же возврату при остановке повторов.
+	reason := status
+	if op.PaymentID != "" && status == "unknown_operation" {
+		reason = "refund_unconfirmed"
+	}
+	if err = event(ctx, tx, op, "support", reason, "open_order"); err != nil {
 		return err
 	}
 	if status == "unknown_operation" {

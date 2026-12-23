@@ -12,6 +12,7 @@ import (
 	"os"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/duos-space/hackathon/backend/internal/checkout"
 	"github.com/duos-space/hackathon/backend/internal/inventory"
@@ -54,15 +55,29 @@ func paymentOwner(t *testing.T, db *sql.DB, guest [32]byte, games repository.Ses
 }
 
 type testProvider struct {
-	mu     sync.Mutex
-	status string
-	calls  []payments.Operation
+	mu      sync.Mutex
+	status  string
+	calls   []payments.Operation
+	lookups int
+}
+
+func (p *testProvider) FindPayment(_ context.Context, op payments.Operation, created time.Time) (string, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.lookups++
+	if created.IsZero() || op.ProviderID != "" || op.PaymentID != "" || p.status == "" {
+		return "", errors.New("платеж не найден")
+	}
+	return "test-" + op.Key, nil
 }
 
 func (p *testProvider) Sync(_ context.Context, op payments.Operation) (payments.Result, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.calls = append(p.calls, op)
+	if p.status == "rejected" {
+		return payments.Result{}, payments.ErrCreationRejected
+	}
 	if p.status == "" {
 		return payments.Result{}, errors.New("ответ потерян")
 	}
@@ -77,7 +92,10 @@ func TestMySQLPayments(t *testing.T) {
 	if os.Getenv("TEST_MYSQL_SCHEMA") != "ready" {
 		t.Skip("нужна изолированная MySQL")
 	}
-	for _, outcome := range []string{"issue", "failed", "late", "changed", "version", "unknown", "window"} {
+	for _, outcome := range []string{
+		"issue", "failed", "release", "late", "changed", "version", "unknown", "window",
+		"rejected", "retry-rejected", "expired", "superseded", "refund-window", "unsent",
+	} {
 		t.Run(outcome, func(t *testing.T) { checkCheckout(t, "payment-"+outcome) })
 	}
 }
@@ -154,6 +172,33 @@ func checkPayment(t *testing.T, b repository.Billing, provider *testProvider, ho
 		}
 		group.Wait()
 	}
+	if outcome == "payment-unsent" {
+		// Остановка после фиксации согласия, до первого запроса к магазину.
+		_, err := b.Approve(ctx, token, "pay", id, checkout.Approval{Version: 2, Total: total, Currency: "RUB"}, func(ctx context.Context, tx *sql.Tx, s checkout.Snapshot) (any, error) {
+			_, err := tx.ExecContext(ctx, `INSERT INTO payments(payment_id,order_id,quote_version,amount_kopecks,creation_attempted)
+ VALUES(LOWER(HEX(RANDOM_BYTES(16))),?,?,?,FALSE)`, id, s.Trip.Quote.Version, total)
+			return id, err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		exec("UPDATE checkout_holds SET deadline=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND WHERE booking_id=?", holds.ID)
+		advance()
+		if o := read(); o.Status != "draft" || o.Payment.Status != "failed" || len(provider.calls) != 0 || provider.lookups != 0 || holds.held {
+			t.Fatal("первичный запрос после истечения брони", o)
+		}
+		return
+	}
+	if outcome == "payment-rejected" {
+		provider.status = "rejected"
+		request("POST", path+"/payments", body, "pay", 200, nil)
+		advance()
+		request("POST", path+"/payments", body, "pay", 200, nil)
+		if o := read(); o.Status != "draft" || o.Payment.Status != "failed" || len(provider.calls) != 1 || holds.held || len(o.Notifications) != 1 {
+			t.Fatal("явный отказ при создании", o.Status, o.Payment.Status, len(provider.calls))
+		}
+		return
+	}
 	var first repository.Payment
 	request("POST", path+"/payments", body, "pay", 200, &first)
 	if first.Status != "checking" || first.ID == "" || len(provider.calls) != 1 || provider.calls[0].Key != first.ID || provider.calls[0].Amount != total {
@@ -161,6 +206,41 @@ func checkPayment(t *testing.T, b repository.Billing, provider *testProvider, ho
 	}
 	request("POST", path+"/payments", body, "second", 409, nil)
 	request("POST", path+"/payments", fmt.Sprintf(`{"quoteVersion":2,"totalKopecks":%d,"currency":"RUB"}`, total+1), "pay", 409, nil)
+	if outcome == "payment-retry-rejected" {
+		provider.status = "rejected"
+		advance()
+		if o := read(); o.Status != "paying" || o.Payment.Status != "checking" || !holds.held || len(provider.calls) != 2 {
+			t.Fatal("отказ при повторе не исключает предыдущую оплату", o)
+		}
+		return
+	}
+	replaceQuote := func() {
+		exec(`INSERT INTO quotes (order_id,quote_version,supplier_version,currency,total_kopecks,valid_until)
+ SELECT order_id,3,supplier_version,currency,total_kopecks,valid_until FROM quotes WHERE order_id=? AND quote_version=2`, id)
+		exec(`INSERT INTO checkout_versions(order_id,quote_version,snapshot)
+ SELECT order_id,3,JSON_SET(snapshot,'$.Trip.Quote.version',3) FROM checkout_versions WHERE order_id=? AND quote_version=2`, id)
+	}
+	if outcome == "payment-expired" || outcome == "payment-superseded" {
+		if outcome == "payment-expired" {
+			exec("UPDATE checkout_holds SET deadline=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND WHERE booking_id=?", holds.ID)
+		} else {
+			replaceQuote()
+		}
+		advance()
+		if o := read(); len(provider.calls) != 1 || provider.lookups != 1 || o.Payment.Status != "checking" || o.Payment.URL != "" {
+			t.Fatal("повторное создание при просрочке", len(provider.calls), provider.lookups, o.Payment.Status)
+		}
+		provider.status = "succeeded"
+		advance()
+		if o := read(); len(provider.calls) != 1 || o.PaidKopecks != 0 {
+			t.Fatal("поиск заменил проверку по ID")
+		}
+		advance()
+		if o := read(); len(provider.calls) != 2 || provider.calls[1].ProviderID != "test-"+first.ID || o.Status != "cancelled" || len(o.Refunds) != 1 || o.Refunds[0].AmountKopecks != total {
+			t.Fatal("не восстановлен поздний платеж", o)
+		}
+		return
+	}
 	if outcome == "payment-window" {
 		exec("UPDATE payments SET created_at=UTC_TIMESTAMP(6)-INTERVAL 24 HOUR WHERE order_id=?", id)
 		advance()
@@ -196,23 +276,46 @@ func checkPayment(t *testing.T, b repository.Billing, provider *testProvider, ho
 	switch outcome {
 	case "payment-failed":
 		provider.status = "canceled"
+	case "payment-release":
+		provider.status = "canceled"
+		holds.scenario = "lost"
 	case "payment-late":
 		exec("UPDATE checkout_holds SET deadline=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND WHERE order_id=? AND state='held'", id)
-	case "payment-changed":
+	case "payment-changed", "payment-refund-window":
 		holds.scenario = "fee"
 	case "payment-unknown":
 		holds.scenario = "unknown"
 	case "payment-version":
-		exec(`INSERT INTO quotes (order_id,quote_version,supplier_version,currency,total_kopecks,valid_until)
- SELECT order_id,3,supplier_version,currency,total_kopecks,valid_until FROM quotes WHERE order_id=? AND quote_version=2`, id)
-		exec(`INSERT INTO checkout_versions(order_id,quote_version,snapshot)
- SELECT order_id,3,JSON_SET(snapshot,'$.Trip.Quote.version',3) FROM checkout_versions WHERE order_id=? AND quote_version=2`, id)
+		replaceQuote()
 		if read().Payment.URL != "" {
 			t.Fatal("ссылка на оплату старой версии")
 		}
 	}
 	advance()
 	o := read()
+	if outcome == "payment-release" {
+		checkRelease := func(order paidOrder, want string) {
+			t.Helper()
+			if order.Status != "draft" || order.Payment.Status != "failed" || len(order.Services) != 4 {
+				t.Fatal("отказ в оплате", order)
+			}
+			for _, service := range order.Services {
+				if service.Reservation.Status != want {
+					t.Fatalf("состояние брони %q вместо %q", service.Reservation.Status, want)
+				}
+			}
+		}
+		if !holds.held {
+			t.Fatal("поставщик не сохранил бронь при сбое снятия")
+		}
+		checkRelease(o, "releasing")
+		holds.scenario = ""
+		if err := b.Checkout.Reconcile(ctx); err != nil || holds.held {
+			t.Fatal("повторное снятие брони", err)
+		}
+		checkRelease(read(), "released")
+		return
+	}
 	if outcome == "payment-failed" {
 		if o.Payment.Status != "failed" || o.PaidKopecks != 0 || o.Status != "draft" || holds.held {
 			t.Fatal("неверный отказ", o)
@@ -221,7 +324,8 @@ func checkPayment(t *testing.T, b repository.Billing, provider *testProvider, ho
 		exec(`INSERT INTO checkout_holds(booking_id,order_id,state,deadline)
  VALUES(REPLACE(UUID(),'-',''),?,'releasing',UTC_TIMESTAMP(6))`, id)
 		advance()
-		if len(o.Notifications) != 2 || len(read().Notifications) != len(o.Notifications) {
+		current := read()
+		if current.Services[0].Reservation.Status != "released" || len(o.Notifications) != 2 || len(current.Notifications) != len(o.Notifications) {
 			t.Fatal("лишнее обращение по другой брони")
 		}
 		return
@@ -280,7 +384,10 @@ func checkPayment(t *testing.T, b repository.Billing, provider *testProvider, ho
 	}
 	if outcome == "payment-late" {
 		// Перезапуск после фиксации отмены до попытки освобождения.
-		exec("UPDATE checkout_holds SET state='releasing' WHERE order_id=? AND state='released' LIMIT 1", id)
+		exec("UPDATE checkout_holds SET state='releasing' WHERE order_id=? AND booking_id=? AND state='released'", id, holds.ID)
+		if read().Services[0].Reservation.Status != "releasing" {
+			t.Fatal("не показано незавершенное снятие брони при отмене")
+		}
 	}
 	provider.status = ""
 	advance()
@@ -292,6 +399,20 @@ func checkPayment(t *testing.T, b repository.Billing, provider *testProvider, ho
 	}
 	if pending.RefundedKopecks != 0 || len(pending.Notifications) != wantEvents || pending.Payment.Status != "refund_pending" {
 		t.Fatal("передача поддержке", pending)
+	}
+	if outcome == "payment-refund-window" {
+		exec("UPDATE payment_refunds SET created_at=UTC_TIMESTAMP(6)-INTERVAL 24 HOUR WHERE payment_id=?", first.ID)
+		advance()
+		advance()
+		var cases int
+		if err := db.QueryRow(`SELECT COUNT(*) FROM manager_case_assignments m JOIN payment_events e ON e.event_id=m.case_id
+ JOIN payment_refunds r ON r.refund_id=e.operation_id WHERE r.payment_id=? AND r.next_check IS NULL`, first.ID).Scan(&cases); err != nil {
+			t.Fatal(err)
+		}
+		if cases != 1 || len(read().Notifications) != wantEvents || len(provider.calls) != 5 {
+			t.Fatal("повтор обращения по возврату", cases, len(provider.calls))
+		}
+		return
 	}
 	provider.status = "succeeded"
 	advance()

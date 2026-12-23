@@ -31,12 +31,17 @@ type Result struct {
 
 type Provider interface {
 	Sync(context.Context, Operation) (Result, error)
+	FindPayment(context.Context, Operation, time.Time) (string, error)
 }
 
 type yookassa struct {
 	shop, secret, returnURL string
 	client                  http.Client
 }
+
+// ErrCreationRejected относится только к текущему POST создания платежа.
+// Отказ при повторе не исключает успех предыдущего запроса с тем же ключом.
+var ErrCreationRejected = errors.New("ЮKassa отклонила запрос создания платежа")
 
 var (
 	shopIDPattern = regexp.MustCompile(`^[0-9]+$`)
@@ -102,10 +107,14 @@ func (o Operation) value() string {
 	return fmt.Sprintf("%d.%02d", o.Amount/100, o.Amount%100)
 }
 
+func (o Operation) valid() bool {
+	return keyPattern.MatchString(o.Key) && idPattern.MatchString(o.OrderID) && o.Amount > 0 && o.Amount <= 1<<53-1 &&
+		o.Version > 0 && o.Version <= 1<<53-1 && (o.PaymentID == "" || idPattern.MatchString(o.PaymentID)) &&
+		(o.ProviderID == "" || idPattern.MatchString(o.ProviderID))
+}
+
 func (y *yookassa) Sync(ctx context.Context, o Operation) (Result, error) {
-	if !keyPattern.MatchString(o.Key) || !idPattern.MatchString(o.OrderID) || o.Amount <= 0 || o.Amount > 1<<53-1 ||
-		o.Version == 0 || o.Version > 1<<53-1 || o.PaymentID != "" && !idPattern.MatchString(o.PaymentID) ||
-		o.ProviderID != "" && !idPattern.MatchString(o.ProviderID) {
+	if !o.valid() {
 		return Result{}, errors.New("неверные параметры операции")
 	}
 	if o.ProviderID == "" {
@@ -158,16 +167,35 @@ func (y *yookassa) request(ctx context.Context, o Operation) (Result, error) {
 		return Result{}, errUnverified
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return Result{}, errUnverified
-	}
 	const limit = 64 << 10
 	b, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil || len(b) > limit {
+		return Result{}, errUnverified
+	}
+	if resp.StatusCode != http.StatusOK {
+		if method == http.MethodPost && o.PaymentID == "" && creationRejected(resp.StatusCode, b) {
+			return Result{}, ErrCreationRejected
+		}
+		return Result{}, errUnverified
+	}
 	var obj operationObject
-	if err != nil || len(b) > limit || json.Unmarshal(b, &obj) != nil {
+	if json.Unmarshal(b, &obj) != nil {
 		return Result{}, errUnverified
 	}
 	return y.verify(o, obj)
+}
+
+func creationRejected(status int, body []byte) bool {
+	var problem struct {
+		Type string `json:"type"`
+		Code string `json:"code"`
+	}
+	if json.Unmarshal(body, &problem) != nil || problem.Type != "error" {
+		return false
+	}
+	return status == http.StatusBadRequest && problem.Code == "invalid_request" ||
+		status == http.StatusUnauthorized && problem.Code == "invalid_credentials" ||
+		status == http.StatusForbidden && problem.Code == "forbidden"
 }
 
 func (y *yookassa) verify(o Operation, obj operationObject) (Result, error) {

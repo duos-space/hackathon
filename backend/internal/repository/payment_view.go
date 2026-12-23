@@ -45,14 +45,17 @@ func (p Profile) paymentView(o order, history []checkout.Event) (any, error) {
 		o.Snapshot = original
 	}
 	view := o.View(o.ID, o.OrderStatus, history)
-	if o.OrderStatus == "cancelled" {
-		var releasing bool
-		if err = p.tx.QueryRowContext(p.ctx, "SELECT EXISTS(SELECT 1 FROM checkout_holds WHERE order_id=? AND state='releasing')", o.OrderID).Scan(&releasing); err != nil {
+	if o.OrderStatus == "cancelled" || o.OrderStatus == "draft" && payment.Status == "failed" {
+		// Снятие старой брони не меняет состояние услуг отображаемой версии.
+		var state string
+		err := p.tx.QueryRowContext(p.ctx, `SELECT state FROM checkout_holds
+ WHERE order_id=? AND booking_id=? AND state IN ('releasing','released')`, o.OrderID, o.BookingID).Scan(&state)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return nil, err
 		}
-		if releasing {
+		if err == nil {
 			for _, s := range view["services"].([]map[string]any) {
-				s["reservation"] = map[string]any{"status": "releasing"}
+				s["reservation"] = map[string]any{"status": state}
 			}
 		}
 	}
