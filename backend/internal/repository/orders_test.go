@@ -66,6 +66,20 @@ func TestMySQLOrder(t *testing.T) {
 		Hotel: "Демо-отель", Room: "101",
 		Nights: []model.Night{{Date: "2026-12-24", RateKopecks: 40}, {Date: "2026-12-25", RateKopecks: 60}},
 	}
+	// Полностью покрытый скидкой заказ с согласованными строками и долями.
+	free := trip
+	free.Quote = pricing.Quote{Version: 1, Currency: "RUB", Adjustments: []pricing.Adjustment{{
+		ID: "sale", Kind: "discount", Recipient: "Туту", AmountKopecks: 300,
+	}}}
+	for _, line := range q.Lines {
+		line.TotalKopecks = 0
+		free.Quote.Lines = append(free.Quote.Lines, line)
+		sale := &free.Quote.Adjustments[0]
+		sale.Shares = append(sale.Shares, pricing.Share{ServiceID: line.ServiceID, AmountKopecks: line.BaseKopecks})
+	}
+	if err := CreateOrder(ctx, tx, key, "demo-v1", free); err != model.ErrInvalidState {
+		t.Fatalf("нулевой заказ: %v", err)
+	}
 	trip.Quote.TotalKopecks++
 	if err := CreateOrder(ctx, tx, key, "demo-v1", trip); err != model.ErrInvalidState {
 		t.Fatal("принята сумма, не совпадающая со строками")
@@ -137,6 +151,11 @@ func TestMySQLOrder(t *testing.T) {
 	check("SELECT COUNT(*) FROM passengers WHERE order_id = ?", 2)
 	shares()
 
+	free.Quote.Version = 2
+	if err := AppendQuote(ctx, tx, free); err != model.ErrInvalidState {
+		t.Fatalf("нулевой итог при обновлении: %v", err)
+	}
+	check("SELECT COUNT(*) FROM quotes WHERE order_id=?", 1)
 	next := trip
 	next.SupplierVersion++
 	next.Nights = append([]model.Night(nil), trip.Nights...)

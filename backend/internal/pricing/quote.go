@@ -115,7 +115,8 @@ func CalculateVersion(version uint64, bases map[string]int64, adjustments []Adju
 	for _, line := range q.Lines {
 		unassigned -= line.TotalKopecks
 	}
-	if unassigned != 0 || q.TotalKopecks > maxMoney {
+	// Полная скидка на отдельную услугу допустима, на весь заказ - нет.
+	if unassigned != 0 || q.TotalKopecks < 1 || q.TotalKopecks > maxMoney {
 		return Quote{}, ErrInvalidQuote
 	}
 	return q, nil

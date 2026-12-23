@@ -68,6 +68,38 @@ func TestOnlyCompleteTrips(t *testing.T) {
 	}
 }
 
+func TestSearchMinimumPrice(t *testing.T) {
+	a, session, search := setupSearch(t)
+	discount := int64(900000)
+	a.Inventory = func(ctx context.Context, route string) ([]inventory.Option, error) {
+		options, err := inventory.Demo(ctx, route)
+		if route == "rail-north" {
+			options[0].Adjustments = []pricing.Adjustment{{
+				ID: "sale", Kind: "discount", AmountKopecks: discount, Recipient: "Демо",
+			}}
+		}
+		return options, err
+	}
+	state, err := a.Search(t.Context(), session, search)
+	if err != nil || len(state.Selection.Envelopes) != 2 {
+		t.Fatalf("полная скидка должна исключить одно направление: %v", err)
+	}
+	for _, e := range state.Selection.Envelopes {
+		if e.Trip.RouteID == "rail-north" {
+			t.Fatal("бесплатная поездка попала в выдачу")
+		}
+	}
+	discount--
+	session.State, err = a.Search(t.Context(), session, search)
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, err := a.View(session)
+	if err != nil || len(view.Offers) != 3 || view.Offers[0].PriceRub != "0.01" {
+		t.Fatalf("ожидалась цена в одну копейку: %v, %v", view.Offers, err)
+	}
+}
+
 func TestFirstAvailableWithTransfers(t *testing.T) {
 	a, session, s := setupSearch(t)
 	v, _ := a.Catalog.Version(session.CatalogVersion)

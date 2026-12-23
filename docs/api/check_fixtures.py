@@ -194,10 +194,10 @@ class Contract(unittest.TestCase):
     def test_exact_prices(self):
         page = state("offers-1")
         page["search"]["budgetRub"] = 90071992547410
-        for price in [0, 0.01, 2.55, 35184372088832.02, "70368744177664.00", "90071992547409.90", "90071992547409.91"]:
+        for price in [0.01, 2.55, 35184372088832.02, "70368744177664.00", "90071992547409.90", "90071992547409.91"]:
             page["offers"][0]["priceRub"] = price
             check_state(page)
-        for price in [-1, 1.005, 2**46, "5999", "70368744177663.99", "90071992547409.92"]:
+        for price in [-1, 0, 0.001, 1.005, 2**46, "5999", "70368744177663.99", "90071992547409.92"]:
             page["offers"][0]["priceRub"] = price
             with self.subTest(price=price), self.assertRaises((ValueError, ValidationError)):
                 check_state(page)
@@ -361,6 +361,8 @@ def check_quote(quote):
     if (totals != {line["serviceId"]: line["totalKopecks"] for line in quote["lines"]}
             or sum(totals.values()) != quote["totalKopecks"]):
         raise ValueError("Итоги строк не соответствуют начислениям")
+    if quote["totalKopecks"] < 1:
+        raise ValueError("Итог заказа меньше одной копейки")
     return totals
 
 
@@ -792,12 +794,36 @@ class MVPContract(unittest.TestCase):
                       recipient="Сервис", shares=[dict(serviceId="a", amountKopecks=0),
                                                  dict(serviceId="b", amountKopecks=10)])
         quote["adjustments"] = [common, individual, fee]
-        self.assertEqual(check_quote(quote), {"a": 0, "b": 0})
+        # TC-11.3. Ровно вся стоимость после индивидуальной скидки.
+        with self.assertRaisesRegex(ValueError, "копейки"):
+            check_quote(quote)
+        with self.assertRaises(ValidationError):
+            check_mvp({"$ref": "#/components/schemas/Quote"}, quote)
         for adjustment, error in [(individual, "Индивидуальная скидка"), (common, "Общая скидка")]:
             adjustment["amountKopecks"] += 1
             with self.subTest(discount=adjustment["id"]), self.assertRaisesRegex(ValueError, error):
                 check_quote(quote)
             adjustment["amountKopecks"] -= 1
+
+        common["amountKopecks"] -= 1
+        common["shares"][1]["amountKopecks"] -= 1
+        quote["lines"][1]["totalKopecks"] = quote["totalKopecks"] = 1
+        self.assertEqual(check_quote(quote), {"a": 0, "b": 1})
+        check_mvp({"$ref": "#/components/schemas/Quote"}, quote)
+
+    def test_minimum_order_amount(self):
+        for schema, fixture_name, field in [
+            ("Itinerary", "itinerary", "totalKopecks"), ("Approval", "approve", "totalKopecks"),
+            ("Payment", "payment", "amountKopecks"),
+        ]:
+            with self.subTest(schema=schema):
+                ref = {"$ref": f"#/components/schemas/{schema}"}
+                value = sample(fixture_name)
+                value[field] = 1
+                check_mvp(ref, value)
+                value[field] = 0
+                with self.assertRaises(ValidationError):
+                    check_mvp(ref, value)
 
     def test_paid_orders(self):
         for name in ["ready", "partial", "cancelled"]:

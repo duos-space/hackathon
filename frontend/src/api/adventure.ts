@@ -87,7 +87,7 @@ function positive(value: number) {
 // С 2^46 рублей расстояние между соседними числами превышает копейку.
 function validPrice(price: unknown) {
   if (typeof price === 'number') {
-    return price >= 0 && price < 2 ** 46 && Number(price.toFixed(2)) === price
+    return price >= 0.01 && price < 2 ** 46 && Number(price.toFixed(2)) === price
   }
   return typeof price === 'string' && /^[1-9]\d{13}\.\d{2}$/.test(price) &&
     price >= '70368744177664.00' && price <= '90071992547409.91'

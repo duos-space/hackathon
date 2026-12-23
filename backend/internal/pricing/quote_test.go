@@ -110,8 +110,25 @@ func TestBounds(t *testing.T) {
 	q, err = Calculate(map[string]int64{"a": 1}, []Adjustment{
 		charge("x", "discount", "a", 3), charge("y", "supplier_fee", "a", 2), charge("z", "discount", "", 0),
 	})
-	if err != nil || q.TotalKopecks != 0 {
-		t.Fatalf("нулевой итог: %+v, %v", q, err)
+	if err == nil || !reflect.DeepEqual(q, Quote{}) {
+		t.Fatalf("принят нулевой итог: %+v, %v", q, err)
+	}
+}
+
+// TC-11.3. Нулевая услуга допустима, если по заказу остается хотя бы копейка.
+func TestMinimumQuote(t *testing.T) {
+	bases := map[string]int64{"a": 10, "b": 10}
+	adjustments := []Adjustment{charge("individual", "discount", "a", 10), charge("all", "discount", "", 10)}
+	for _, version := range []uint64{1, 2} {
+		adjustments[1].AmountKopecks = 10
+		if q, err := CalculateVersion(version, bases, adjustments); err == nil || !reflect.DeepEqual(q, Quote{}) {
+			t.Fatalf("полная скидка принята для версии %d", version)
+		}
+		adjustments[1].AmountKopecks--
+		q, err := CalculateVersion(version, bases, adjustments)
+		if err != nil || q.TotalKopecks != 1 || !slices.Equal(q.Lines, []Line{{"a", 10, 0}, {"b", 10, 1}}) {
+			t.Fatalf("отклонен допустимый расчет: %+v, %v", q, err)
+		}
 	}
 }
 
