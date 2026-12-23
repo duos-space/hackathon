@@ -189,28 +189,28 @@ func TestMySQLSessions(t *testing.T) {
 			return id == pinned && (reflect.DeepEqual(state, model.InitialState()) || reflect.DeepEqual(state, trip))
 		},
 	}
-	_, err = store.Change(ctx, key, 1, func(model.Session) (model.State, error) { return trip, nil })
+	_, err = store.Change(ctx, key, [32]byte{}, 1, func(model.Session) (model.State, error) { return trip, nil })
 	if err != nil {
 		t.Fatal("не удалось сохранить маршрут")
 	}
-	_, err = store.Change(ctx, key, 2, func(model.Session) (model.State, error) { return model.InitialState(), model.ErrActionUnavailable })
+	_, err = store.Change(ctx, key, [32]byte{}, 2, func(model.Session) (model.State, error) { return model.InitialState(), model.ErrActionUnavailable })
 	if !errors.Is(err, model.ErrActionUnavailable) {
 		t.Fatal("ожидалась отмена недоступного действия")
 	}
 	cancelled, cancel := context.WithCancel(ctx)
 	defer cancel()
-	_, err = store.Change(cancelled, key, 2, func(model.Session) (model.State, error) {
+	_, err = store.Change(cancelled, key, [32]byte{}, 2, func(model.Session) (model.State, error) {
 		cancel()
 		return model.InitialState(), nil
 	})
 	if err == nil {
 		t.Fatal("отмена запроса не остановила запись")
 	}
-	saved, err := store.Read(ctx, key)
+	saved, err := store.Read(ctx, key, [32]byte{})
 	if err != nil || saved.CatalogVersion != pinned || !reflect.DeepEqual(saved.State, trip) || saved.Revision != 2 {
 		t.Fatal("откат не сохранил поездку")
 	}
-	reset, err := store.Change(ctx, key, 2, model.Restart)
+	reset, err := store.Change(ctx, key, [32]byte{}, 2, model.Restart)
 	if err != nil || reset.CatalogVersion != pinned || !reflect.DeepEqual(reset.State, model.InitialState()) || reset.Revision != 3 {
 		t.Fatal("поездка не очищена")
 	}
