@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -13,6 +14,9 @@ import (
 )
 
 type ids map[string]bool
+
+// В тексте конверта нельзя раскрывать широту с долготой или пару координат карты.
+var coordinatePair = regexp.MustCompile(`(?i)(?:^|[^\d.])\d{1,3}[.,]\d+(?:[\s\p{Z}]*°)?(?:[\s\p{Z}]*[NS])?(?:[\s\p{Z}]*[,;][\s\p{Z}]*|[\s\p{Z}]+)(?:y[\s\p{Z}]*=[\s\p{Z}]*)?[+−-]?\d{1,3}[.,]\d+`)
 
 func validID(id string) bool { return id != "" && strings.TrimSpace(id) == id }
 
@@ -115,6 +119,9 @@ func (v *Version) validate(public fs.FS) error {
 		}
 		if v.MentionsCity(o.Atmosphere) || slices.ContainsFunc(o.Hints, v.MentionsCity) {
 			return fmt.Errorf("предложение %d: город в тексте конверта", i+1)
+		}
+		if coordinatePair.MatchString(o.Atmosphere) || slices.ContainsFunc(o.Hints, coordinatePair.MatchString) {
+			return fmt.Errorf("предложение %d: координаты в тексте конверта", i+1)
 		}
 		if Matches(demo, o, route.DestinationCityID) {
 			destinations[route.DestinationCityID] = true

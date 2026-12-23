@@ -234,6 +234,35 @@ func TestOfferTextRejectsCityNamesAndCodes(t *testing.T) {
 	}
 }
 
+func TestOfferTextRejectsCoordinates(t *testing.T) {
+	for _, text := range []string{
+		"Место встречи (57.6261, 39.8845).",
+		"Зимний вечер (0,45; 0,65)",
+		"У реки -57.6261 +39.8845",
+		"Уютный двор 57.6261° N, 39.8845° E",
+		"На карте x=0,45, y=0,65",
+	} {
+		for _, field := range []string{"atmosphere", "hints"} {
+			t.Run(field+"/"+text, func(t *testing.T) {
+				d, public := fixture(t)
+				if field == "atmosphere" {
+					d.Offers[0].Atmosphere = text
+				} else {
+					d.Offers[0].Hints = []string{"Парк", text}
+				}
+				if c, err := Load(files(t, d), public); err == nil || c.Ready() {
+					t.Fatal("принят конверт с координатами")
+				}
+			})
+		}
+	}
+	d, public := fixture(t)
+	d.Offers[0].Hints = []string{"До реки 1,5 км, прогулка займет 30 минут", "Дни ярмарки 24.12.2026, 25.12.2026"}
+	if _, err := Load(files(t, d), public); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestInvalidCatalog(t *testing.T) {
 	for name, change := range map[string]func(*dataset){
 		"duplicate city":        func(d *dataset) { d.Dictionaries.Cities[1].ID = "vladimir" },
