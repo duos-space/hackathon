@@ -1,11 +1,17 @@
-import type { ReactNode } from 'react'
+import { useRef, type ReactNode, type RefObject } from 'react'
 import { CircleHelp, TrainFront, X } from 'lucide-react'
 import { Dialog } from 'radix-ui'
 import { Button } from '@/components/ui/button'
 
-function AboutGame() {
+function AboutGame({ main, onOpenChange }: {
+  main: RefObject<HTMLElement | null>
+  onOpenChange?: (open: boolean) => void
+}) {
+  const initialHeading = useRef<HTMLHeadingElement | null>(null)
+  const pageHeading = () => main.current?.querySelector<HTMLHeadingElement>('h1[tabindex="-1"]') ?? null
+
   return (
-    <Dialog.Root>
+    <Dialog.Root onOpenChange={onOpenChange}>
       <Dialog.Trigger asChild>
         <Button variant="outline" size="sm" className="shrink-0 gap-2 bg-[#142451] px-3 sm:px-5">
           <CircleHelp size={19} aria-hidden="true" />
@@ -14,7 +20,18 @@ function AboutGame() {
       </Dialog.Trigger>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 bg-slate-950/65" />
-        <Dialog.Content className="fixed inset-0 m-auto h-fit max-h-[90dvh] w-[min(28rem,90vw)] overflow-auto rounded-3xl bg-white p-6 text-foreground sm:p-8">
+        <Dialog.Content
+          onOpenAutoFocus={() => { initialHeading.current = pageHeading() }}
+          onCloseAutoFocus={event => {
+            const heading = pageHeading()
+            const previous = initialHeading.current
+            initialHeading.current = null
+            if (heading && heading !== previous) {
+              event.preventDefault()
+              heading.focus()
+            }
+          }}
+          className="fixed inset-0 m-auto h-fit max-h-[90dvh] w-[min(28rem,90vw)] overflow-auto rounded-3xl bg-white p-6 text-foreground sm:p-8">
           <Dialog.Title className="pr-10 text-3xl font-bold">Как играть</Dialog.Title>
           <Dialog.Description className="mt-4 leading-relaxed">
             Выберите даты, бюджет и настроение поездки. Откройте один из конвертов,
@@ -38,22 +55,22 @@ function AboutGame() {
   )
 }
 
-export function AppShell({ children, actions }: { children: ReactNode; actions?: ReactNode }) {
+type Props = { children: ReactNode; onAboutChange?: (open: boolean) => void }
+
+export function AppShell({ children, onAboutChange }: Props) {
+  const main = useRef<HTMLElement>(null)
   return (
     <div className="flex min-h-svh flex-col">
-      <header className="flex items-center justify-between gap-2 px-3 py-[clamp(0.5rem,3.5svh,1.75rem)] sm:px-[5vw]">
-        <div className="flex items-center gap-2.5 text-base max-[25rem]:text-sm max-[25rem]:leading-tight font-bold tracking-tight sm:gap-3 sm:text-2xl">
+      <header className="flex items-center justify-between gap-2 px-4 py-[clamp(0.5rem,3.5svh,1.75rem)] sm:px-[5vw]">
+        <div className="flex items-center gap-2.5 text-base font-bold tracking-tight sm:gap-3 sm:text-2xl">
           <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-primary text-primary-foreground sm:size-11">
             <TrainFront className="size-6 sm:size-7" strokeWidth={2.3} aria-hidden="true" />
           </span>
           Туту Приключение
         </div>
-        <div className="flex shrink-0 items-center gap-2">
-          {actions}
-          <AboutGame />
-        </div>
+        <AboutGame main={main} onOpenChange={onAboutChange} />
       </header>
-      <main className="flex flex-1 flex-col">{children}</main>
+      <main ref={main} className="flex flex-1 flex-col">{children}</main>
     </div>
   )
 }

@@ -1,11 +1,18 @@
 import { useEffect, useState } from 'react'
 import { AppShell } from '@/components/AppShell'
 import { ConnectionStatus, type ConnectionState } from '@/components/ConnectionStatus'
-import { AdventurePage } from '@/pages/AdventurePage'
+import { SearchScreen } from '@/features/search/SearchScreen'
+import { StaffScreen } from '@/features/staff/StaffScreen'
 
 export function App() {
-  const diagnostics = new URLSearchParams(window.location.search).has('health')
-  return diagnostics ? <AppShell><HealthCheck /></AppShell> : <AdventurePage />
+  const query = new URLSearchParams(window.location.search)
+  const [aboutOpen, setAboutOpen] = useState(false)
+  if (query.has('staff')) return <StaffScreen />
+  return (
+    <AppShell onAboutChange={setAboutOpen}>
+      {query.has('search') ? <SearchScreen aboutOpen={aboutOpen} /> : <HealthCheck />}
+    </AppShell>
+  )
 }
 
 function HealthCheck() {

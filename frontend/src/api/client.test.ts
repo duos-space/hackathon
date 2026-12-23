@@ -1,5 +1,5 @@
-import { expect, it, vi } from 'vitest'
-import { empty, form, journey, newSessionResponse, offer } from '@/test/adventure'
+import { expect, it, onTestFinished, vi } from 'vitest'
+import { empty, form, generation, journey, newSessionResponse, offer, readResponse } from '@/test/adventure'
 import { demoSearch } from '@/features/search/search'
 import { createAdventureClient } from './client'
 import type { Command } from './adventure'
@@ -10,6 +10,7 @@ function setup() {
   const request = vi.fn<typeof fetch>()
   vi.stubGlobal('fetch', request)
   const client = createAdventureClient()
+  onTestFinished(() => client.dispose())
   const current = () => client.getSnapshot().adventure!
   return { request, client, current }
 }
@@ -24,7 +25,15 @@ it('подставляет подтвержденную ревизию для к
     journey('finished', 5), form,
   ]
   for (const [revision, response] of responses.entries()) {
-    request.mockResolvedValueOnce(Response.json({ ...response, revision }))
+    if (revision >= 5 && 'route' in response) {
+      const first = response.route.points[0]!
+      if ('task' in first && first.task) {
+        first.task.attempts = 1
+        first.task.result = 'incorrect'
+      }
+    }
+    const page = { ...response, revision }
+    request.mockResolvedValueOnce(revision ? Response.json(page) : readResponse(page))
   }
   await client.load()
   await client.send(current(), { action: 'search', data: empty.search })
@@ -44,6 +53,7 @@ it('подставляет подтвержденную ревизию для к
     expect(options?.credentials).toBe('same-origin')
     if (!index) return
     expect(options?.method).toBe(index === 1 ? 'PUT' : 'POST')
+    expect(new Headers(options?.headers).get('X-Adventure-Generation')).toBe(generation)
     const data = JSON.parse(String(options?.body))
     expect(data.revision).toBe(index - 1)
     if (index === 5) expect(data).toEqual({ revision: 4, pointId: 'p1', answerIds: ['a'] })
@@ -54,7 +64,7 @@ it('подставляет подтвержденную ревизию для к
 it('отсекает двойную отправку, конкурирующий перезапуск и команды от старого экрана', async () => {
   const { client, request, current } = setup()
   const pending = Promise.withResolvers<Response>()
-  request.mockResolvedValueOnce(Response.json(form)).mockReturnValueOnce(pending.promise)
+  request.mockResolvedValueOnce(readResponse(form)).mockReturnValueOnce(pending.promise)
   await client.load()
   const old = current()
   const first = client.send(old, { action: 'search', data: demoSearch })
@@ -70,14 +80,18 @@ it('отсекает двойную отправку, конкурирующий
 
 it.each(['ответ', 'ошибка', 'новая сессия'])('запоздалый GET не заменяет новое состояние, %s', async kind => {
   const { client, request, current } = setup()
-  const late = Promise.withResolvers<Response>()
-  request.mockReturnValueOnce(late.promise).mockResolvedValueOnce(Response.json(empty))
+  // Web Lock снят при получении заголовков, чтение тела может завершиться позже.
+  const late = Promise.withResolvers<unknown>()
+  const parsing = Promise.withResolvers<void>()
+  const response = kind === 'новая сессия' ? newSessionResponse() : readResponse(form)
+  response.json = () => { parsing.resolve(); return late.promise }
+  request.mockResolvedValueOnce(response).mockResolvedValueOnce(readResponse(empty))
   const oldRead = client.load()
+  await parsing.promise
   await client.load()
   expect(request.mock.calls[0]?.[1]?.signal?.aborted).toBe(true)
-  if (kind === 'ответ') late.resolve(Response.json({ ...form, revision: 100 }))
-  else if (kind === 'новая сессия') late.resolve(newSessionResponse())
-  else late.reject(new TypeError())
+  if (kind === 'ошибка') late.reject(new TypeError())
+  else late.resolve(kind === 'новая сессия' ? form : { ...form, revision: 100 })
   await oldRead
   expect(current()).toEqual(empty)
   expect(client.getSnapshot().warning).toBeFalsy()
@@ -86,11 +100,11 @@ it.each(['ответ', 'ошибка', 'новая сессия'])('запозд
 it.each([409, 503, 'обрыв'])('сохраняет поездку и блокирует движение до GET при ошибке %s', async error => {
   const { client, request, current } = setup()
   const initial = journey('travelling', 2)
-  request.mockResolvedValueOnce(Response.json(initial))
+  request.mockResolvedValueOnce(readResponse(initial))
   if (typeof error === 'number') request.mockResolvedValueOnce(new Response(null, { status: error }))
   else request.mockRejectedValueOnce(new TypeError('offline'))
   request.mockResolvedValueOnce(new Response(null, { status: 503 }))
-    .mockResolvedValueOnce(Response.json(journey('travelling', 3)))
+    .mockResolvedValueOnce(readResponse(journey('travelling', 3)))
   await client.load()
   await client.send(current(), { action: 'advance' })
   expect(client.getSnapshot().paused).toBe(true)
@@ -106,24 +120,24 @@ it.each([409, 503, 'обрыв'])('сохраняет поездку и блок
 
 it('игнорирует меньшую ревизию до явной потери сессии и принимает новую сессию с нуля', async () => {
   const { client, request, current } = setup()
-  request.mockResolvedValueOnce(Response.json(empty)).mockResolvedValueOnce(Response.json(form))
-    .mockResolvedValueOnce(Response.json(empty)).mockResolvedValueOnce(new Response(null, { status: 401 }))
-    .mockResolvedValueOnce(Response.json(form))
+  request.mockResolvedValueOnce(readResponse(empty)).mockResolvedValueOnce(readResponse(form))
+    .mockResolvedValueOnce(readResponse(empty)).mockResolvedValueOnce(new Response(null, { status: 401 }))
+    .mockResolvedValueOnce(readResponse(form))
   await client.load()
   await client.load()
   expect(current()).toEqual(empty)
   await client.load()
   await client.send(current(), { action: 'restart' })
-  expect(client.getSnapshot().warning).toContain('Сессия завершилась')
+  expect(client.getSnapshot().warning).toContain('Не удалось подтвердить сессию')
   await client.load()
   expect(current()).toEqual(form)
 })
 
 it('отклоняет меньшую ревизию после 503 без признака создания сессии', async () => {
   const { client, request, current } = setup()
-  request.mockResolvedValueOnce(Response.json(empty))
+  request.mockResolvedValueOnce(readResponse(empty))
     .mockResolvedValueOnce(new Response(null, { status: 503 }))
-    .mockResolvedValueOnce(Response.json(form))
+    .mockResolvedValueOnce(readResponse(form))
   await client.load()
   await client.send(current(), { action: 'restart' })
   await client.load()
@@ -135,9 +149,9 @@ it('отклоняет меньшую ревизию после 503 без пр�
 
 it.each([empty, { ...form, revision: 1 }, {}])('скрывает прежнюю поездку при неверном ответе о новой сессии, случай %#', async data => {
   const { client, request, current } = setup()
-  request.mockResolvedValueOnce(Response.json(journey('travelling', 3)))
+  request.mockResolvedValueOnce(readResponse(journey('travelling', 3)))
     .mockResolvedValueOnce(newSessionResponse(data))
-    .mockResolvedValueOnce(Response.json(form))
+    .mockResolvedValueOnce(readResponse(form))
   await client.load()
   const old = current()
   await client.load()
@@ -154,6 +168,7 @@ it('отменяет запрос при уходе, поздний ответ �
   const pending = Promise.withResolvers<Response>()
   request.mockReturnValueOnce(pending.promise)
   const read = client.load()
+  await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(1))
   client.dispose()
   expect(request.mock.calls[0]?.[1]?.signal?.aborted).toBe(true)
   pending.resolve(Response.json(empty))
@@ -162,12 +177,12 @@ it('отменяет запрос при уходе, поздний ответ �
 })
 
 it('по тайм-ауту блокирует запись, запоздалое подтверждение не заменяет успешное чтение', async () => {
-  vi.useFakeTimers()
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   const { client, request, current } = setup()
   const late = Promise.withResolvers<Response>()
-  request.mockResolvedValueOnce(Response.json(empty))
+  request.mockResolvedValueOnce(readResponse(empty))
     .mockReturnValueOnce(late.promise)
-    .mockResolvedValueOnce(Response.json({ ...empty, revision: 3 }))
+    .mockResolvedValueOnce(readResponse({ ...empty, revision: 3 }))
   await client.load()
   const command = client.send(current(), { action: 'restart' })
   await vi.advanceTimersByTimeAsync(8000)
@@ -182,10 +197,26 @@ it('по тайм-ауту блокирует запись, запоздалое
   expect(request.mock.calls.map(([, o]) => o?.method ?? 'GET')).toEqual(['GET', 'POST', 'GET'])
 })
 
+it('отклоняет подтверждение ответа без зарегистрированной попытки и ждет чтения', async () => {
+  const { client, request, current } = setup()
+  const initial = journey('travelling', 1)
+  request.mockResolvedValueOnce(readResponse(initial))
+    .mockResolvedValueOnce(Response.json({ ...initial, revision: initial.revision + 1 }))
+    .mockResolvedValueOnce(readResponse(initial))
+  await client.load()
+  await client.send(current(), { action: 'answer', data: { pointId: 'p1', answerIds: ['a'] } })
+  expect(current()).toEqual(initial)
+  expect(client.getSnapshot().paused).toBe(true)
+  await client.send(current(), { action: 'advance' })
+  await client.load()
+  expect(client.getSnapshot().paused).toBe(false)
+  expect(request.mock.calls.map(([, o]) => o?.method ?? 'GET')).toEqual(['GET', 'POST', 'GET'])
+})
+
 it('не принимает подтверждение движения, пропускающее остановку', async () => {
   const { client, request, current } = setup()
   const initial = journey('travelling', 1)
-  request.mockResolvedValueOnce(Response.json(initial))
+  request.mockResolvedValueOnce(readResponse(initial))
     .mockResolvedValueOnce(Response.json({ ...journey('travelling', 3), revision: initial.revision + 1 }))
   await client.load()
   await client.send(current(), { action: 'advance' })
@@ -202,7 +233,7 @@ it.each<[object, Command]>([
   [journey('travelling', 5), { action: 'advance' }],
 ])('не отправляет недоступную команду, случай %#', async (page, command) => {
   const { client, request, current } = setup()
-  request.mockResolvedValueOnce(Response.json(page))
+  request.mockResolvedValueOnce(readResponse(page))
   await client.load()
   await client.send(current(), command)
   expect(request).toHaveBeenCalledTimes(1)
@@ -215,7 +246,7 @@ it('не заменяет поездку ответом с открыткой з
   const first = journey('travelling', 1)
   const broken = { ...journey('travelling', 2),
     passport: [{ pointId: 'p1', title: 'Снег', imagePath: '/snow.svg' }] }
-  request.mockResolvedValueOnce(Response.json(first)).mockResolvedValueOnce(Response.json(broken))
+  request.mockResolvedValueOnce(readResponse(first)).mockResolvedValueOnce(Response.json(broken))
   await client.load()
   await client.send(current(), { action: 'advance' })
   expect(current()).toEqual(first)
@@ -231,7 +262,7 @@ it('после пятой точки останавливает движение
     ...trip, route: { ...trip.route, points },
     passport: [{ pointId: 'p1', title: 'Снег', imagePath: '/snow.svg' }],
   }
-  request.mockResolvedValueOnce(Response.json(last))
+  request.mockResolvedValueOnce(readResponse(last))
   await client.load()
   expect(current()).toEqual(last)
   expect(client.getSnapshot().paused).toBe(true)

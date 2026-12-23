@@ -1,29 +1,14 @@
-import { origins, searchErrors, type Dictionaries, type Search } from '@/api/search'
+import { searchErrors, type Dictionaries, type Search } from '@/api/search'
 export { origins, type Choice, type Dictionaries, type Errors, type Search } from '@/api/search'
 
 export type Field = keyof Search
 
-export const demoSearch: Search = {
-  originCityId: 'moscow',
-  dateFrom: '2026-12-24',
-  dateTo: '2026-12-26',
-  durationDays: 3,
-  budgetRub: 12000,
-  adults: 2,
-  children: 1,
-  maxTravelMinutes: 240,
-  transport: 'train',
-  excludedCityIds: ['kaluga'],
-  visitedCityIds: [],
-  mood: 'discovery',
-}
+declare const __DEMO_FORM__: { catalogVersion: string; search: Search }
+export const demoSearch = __DEMO_FORM__.search
 
 export function hasDemo(data: Dictionaries) {
-  return data.catalogVersion === 'demo-v1' &&
-    origins(data).some(city => city.id === demoSearch.originCityId) &&
-    data.transports.some(item => item.id === demoSearch.transport) &&
-    data.moods.some(item => item.id === demoSearch.mood) &&
-    demoSearch.excludedCityIds.every(id => data.cities.some(city => city.id === id))
+  return data.catalogVersion === __DEMO_FORM__.catalogVersion &&
+    Object.keys(searchErrors(demoSearch, data)).length === 0
 }
 
 export function readSearch(form: FormData, data: Dictionaries) {
