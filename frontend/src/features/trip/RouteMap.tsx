@@ -1,7 +1,8 @@
-import { useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { Check, LockKeyhole } from 'lucide-react'
 import type { Journey } from '@/api/adventure'
 import train from './train.svg'
+import { trainOffset } from './trainOffset'
 
 type Props = {
   points: Journey['route']['points']
@@ -25,8 +26,31 @@ export function RouteMap({ points, position, onSelect }: Props) {
   const path = [start, ...points].map(({ x, y }) => x * 100 + ',' + y * 100)
   const route = path.join(' ')
   const current = points[position - 1]
+  const { x, y } = current ?? start
+  const mapRef = useRef<HTMLDivElement>(null)
+  const trainRef = useRef<HTMLImageElement>(null)
+  useLayoutEffect(() => {
+    const map = mapRef.current!
+    const image = trainRef.current!
+    const track = image.parentElement!
+    function placeTrain() {
+      const area = track.getBoundingClientRect()
+      const pins = Array.from(track.querySelectorAll('button'), pin => pin.getBoundingClientRect())
+      pins.push(map.querySelector('.route-simulation')!.getBoundingClientRect())
+      const offset = trainOffset(area.left + area.width * x, area.top + area.height * y,
+        image.getBoundingClientRect(), map.getBoundingClientRect(), pins)
+      image.style.transform = `translate(${offset.x}px, ${offset.y}px)`
+    }
+    placeTrain()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(placeTrain)
+    observer.observe(track)
+    observer.observe(image)
+    return () => observer.disconnect()
+  }, [points, x, y])
+
   return (
-    <div className="route-map" role="group" aria-label="Карта маршрута">
+    <div ref={mapRef} className="route-map" role="group" aria-label="Карта маршрута">
       <span className="route-simulation">Симуляция</span>
       <div className="route-track">
         <svg className="route-rails" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
@@ -48,7 +72,7 @@ export function RouteMap({ points, position, onSelect }: Props) {
             </button>
           )
         })}
-        <img className="route-train" src={train} style={place(current ?? start)} data-animate={move.animate}
+        <img ref={trainRef} className="route-train" src={train} style={place(current ?? start)} data-animate={move.animate}
           alt={current ? 'Поезд на остановке «' + current.name + '»' : 'Поезд в начале пути'} />
       </div>
     </div>

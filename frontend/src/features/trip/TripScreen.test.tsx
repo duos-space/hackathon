@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 import { App } from '@/App'
-import { journey, readResponse } from '@/test/adventure'
+import { generation, journey, readResponse } from '@/test/adventure'
 import started from '../../../../docs/api/fixtures/started.json'
 import travelling from '../../../../docs/api/fixtures/travelling.json'
 
@@ -268,6 +268,28 @@ it.each(['К маршруту', 'Escape'])('после обрыва во вре�
   await user.keyboard('{Enter}')
   expect(step()).toBeEnabled()
   expect(request.mock.calls.map(([url]) => url)).toEqual([endpoint, endpoint])
+})
+
+it.each([generation, 'b'.repeat(43)])('после 409 ждет запуска и отправляет поколение последнего GET (%s)', async id => {
+  vi.useFakeTimers()
+  const initial = journey('travelling', 3)
+  const request = await open(initial)
+  request.mockResolvedValueOnce(new Response(null, { status: 409 }))
+    .mockResolvedValueOnce(readResponse(initial, id))
+    .mockResolvedValueOnce(Response.json(journey('travelling', 4)))
+  fireEvent.click(button('Ускоренная скорость'))
+  fireEvent.click(button('Продолжить'))
+  await tick(5000)
+  expect(request.mock.calls[1]?.[1]?.headers).toMatchObject({ 'X-Adventure-Generation': generation })
+  fireEvent.click(button('Обновить данные'))
+  await tick(0)
+  await tick(15000)
+  expect(request.mock.calls.map(([url]) => url)).toEqual([endpoint, endpoint + '/advance', endpoint])
+  fireEvent.click(button('Продолжить'))
+  await tick(15000)
+  expect(request.mock.calls[3]?.[1]?.headers).toMatchObject({ 'X-Adventure-Generation': id })
+  expect(request).toHaveBeenCalledTimes(4)
+  expect(screen.getByText('4 из 5')).toBeVisible()
 })
 
 it('после смены маршрута при восстановлении ждет решения пользователя о движении', async () => {

@@ -151,13 +151,12 @@
 .route-train {
   position: absolute;
   width: clamp(3.5rem, 6vw, 5.3rem);
-  transform: translate(-50%, calc(-100% - 1.1rem));
+  aspect-ratio: 102 / 65;
   filter: drop-shadow(0 4px 3px #10214944);
-  pointer-events: none;
 }
 
 .route-train[data-animate="true"] {
-  transition: left 950ms ease-in-out, top 950ms ease-in-out;
+  transition: left 950ms ease-in-out, top 950ms ease-in-out, transform 950ms ease-in-out;
 }
 
 .journey-controls {
