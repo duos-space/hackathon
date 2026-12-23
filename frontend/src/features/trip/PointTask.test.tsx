@@ -1,4 +1,4 @@
-import { act, fireEvent, screen, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 import { generation, newSessionResponse } from '@/test/adventure'
@@ -50,7 +50,7 @@ it('отправляет single один раз, позволяет исправ
   fireEvent.click(check)
   fireEvent.click(check)
   expect(check).toBeDisabled()
-  expect(request).toHaveBeenCalledTimes(2)
+  await waitFor(() => expect(request).toHaveBeenCalledTimes(2))
   expect(request).toHaveBeenLastCalledWith(endpoint + '/answer', expect.objectContaining({
     headers: expect.objectContaining({ 'X-Adventure-Generation': generation }),
     method: 'POST', body: JSON.stringify({ pointId: 'p1', answerIds: ['a'], revision: 9 }),

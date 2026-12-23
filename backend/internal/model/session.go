@@ -22,6 +22,8 @@ type Envelope struct {
 }
 
 type Selection struct {
+	// Для старых выдач число доступных поездок на момент поиска неизвестно.
+	OfferCount *int       `json:"offerCount,omitempty"`
 	WithQuotes bool       `json:"withQuotes,omitempty"`
 	Search     Search     `json:"search"`
 	Envelopes  []Envelope `json:"envelopes"`
@@ -88,12 +90,11 @@ func DecodeState(data []byte) (State, error) {
 			return State{}, ErrInvalidState
 		}
 		for _, result := range results {
-			if len(result) != 2 || result["attempts"] == nil || result["result"] == nil {
+			if !exactFields(result, "attempts", "result") {
 				return State{}, ErrInvalidState
 			}
 		}
 	}
-	// Ноль детей допустим, но пропуск поля или null не равны нулю.
 	if state.Selection != nil && state.Chosen != nil {
 		return State{}, ErrInvalidState
 	}
@@ -101,12 +102,7 @@ func DecodeState(data []byte) (State, error) {
 		if selection == nil {
 			continue
 		}
-		var saved struct {
-			Search struct {
-				Children *int `json:"children"`
-			} `json:"search"`
-		}
-		if json.Unmarshal(fields[name], &saved) != nil || saved.Search.Children == nil {
+		if !validSelectionFields(fields[name]) {
 			return State{}, ErrInvalidState
 		}
 		for _, e := range selection.Envelopes {
@@ -124,6 +120,54 @@ func DecodeState(data []byte) (State, error) {
 	}
 	return state, nil
 }
+
+// encoding/json сопоставляет поля структур без учета регистра. В MySQL
+// ключи result и Result различны, и при перезаписи один из них потеряется.
+func exactFields(object map[string]json.RawMessage, names ...string) bool {
+	if len(object) != len(names) {
+		return false
+	}
+	for _, name := range names {
+		if raw := object[name]; raw == nil || string(raw) == "null" {
+			return false
+		}
+	}
+	return true
+}
+
+func validSelectionFields(raw json.RawMessage) bool {
+	var selection, search map[string]json.RawMessage
+	var envelopes []map[string]json.RawMessage
+	if json.Unmarshal(raw, &selection) != nil {
+		return false
+	}
+	for _, optional := range []string{"withQuotes", "offerCount"} {
+		if string(selection[optional]) == "null" {
+			return false
+		}
+		delete(selection, optional)
+	}
+	if !exactFields(selection, "search", "envelopes") ||
+		json.Unmarshal(selection["search"], &search) != nil ||
+		!exactFields(search, "originCityId", "dateFrom", "dateTo", "durationDays", "budgetRub", "adults",
+			"children", "maxTravelMinutes", "transport", "excludedCityIds", "visitedCityIds", "mood") ||
+		json.Unmarshal(selection["envelopes"], &envelopes) != nil {
+		return false
+	}
+	for _, envelope := range envelopes {
+		if string(envelope["trip"]) == "null" {
+			return false
+		}
+		delete(envelope, "trip")
+		if !exactFields(envelope, "id", "catalogOfferId") {
+			return false
+		}
+	}
+	return true
+}
+
+// MaxRevision совпадает с Number.MAX_SAFE_INTEGER в клиенте.
+const MaxRevision = 1<<53 - 1
 
 type Session struct {
 	CatalogVersion string

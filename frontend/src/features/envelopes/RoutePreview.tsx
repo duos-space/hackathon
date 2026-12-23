@@ -4,9 +4,9 @@ import type { Journey } from '@/api/adventure'
 import { EnvelopeFlap } from './EnvelopeFlap'
 import './envelopes.css'
 
-type Props = { route: Journey['route']; envelopeNumber?: number }
+type Props = { route: Journey['route']; envelopeNumber?: number; demo?: boolean }
 
-export function RoutePreview({ route, envelopeNumber }: Props) {
+export function RoutePreview({ route, envelopeNumber, demo }: Props) {
   const title = useRef<HTMLHeadingElement>(null)
   const animate = envelopeNumber !== undefined && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
   useEffect(() => {
@@ -42,7 +42,7 @@ export function RoutePreview({ route, envelopeNumber }: Props) {
               </li>
             ))}
           </ol>
-          <p>Истории и задания откроются в пути. Начать поездку можно после оформления и начала посадки.</p>
+          {!demo && <p>Истории и задания откроются в пути. Начать поездку можно после оформления и начала посадки.</p>}
         </div>
       </div>
     </section>
