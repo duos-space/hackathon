@@ -23,18 +23,21 @@ export const test = base.extend({
   },
 })
 
-// На экране показа доходим до кнопок клавишей Tab, включая кнопки внутри диалогов.
+// Tab должен достигать самого элемента или одной из радиокнопок группы.
+export async function tabTo(locator) {
+  const page = locator.page()
+  for (let i = 0; i < 40; i++) {
+    await page.keyboard.press('Tab')
+    if (await locator.evaluateAll(nodes => nodes.includes(document.activeElement))) return
+  }
+  throw Error('Элемент недоступен по Tab: ' + locator)
+}
+
 export async function activate(locator) {
   await expect(locator).toBeEnabled()
-  const page = locator.page()
   if (test.info().project.use.hasTouch) return locator.tap()
-  for (let i = 0; i < 40; i++) {
-    if (await locator.evaluate(el => el === document.activeElement)) {
-      return page.keyboard.press('Enter')
-    }
-    await page.keyboard.press('Tab')
-  }
-  throw Error('Кнопка недоступна с клавиатуры: ' + locator)
+  if (!await locator.evaluate(el => el === document.activeElement)) await tabTo(locator)
+  await locator.page().keyboard.press('Enter')
 }
 
 export async function snapshot(page) {
@@ -80,7 +83,7 @@ export async function search(page, prices = [9000, 6000, 12000]) {
   return state
 }
 
-export async function reveal(page, index) {
+export async function reveal(page, index, mode) {
   const state = await search(page)
   expect(state.search).toEqual(catalog.demo)
   const offer = catalog.offers[index]
@@ -95,10 +98,35 @@ export async function reveal(page, index) {
     duration.filter(Boolean).join(' '), state.offers[index].priceRub.toLocaleString('ru-RU') + ' ₽',
   ])
   const choice = button(page, 'Открыть конверт ' + (index + 1) + ', ' + atmosphere)
+  if (mode === 'reduced') await page.emulateMedia({ reducedMotion: 'reduce' })
+  // Удерживаем первый прозрачный кадр, чтобы проверить ввод даже на медленном CI.
+  const pause = mode === 'early' && await page.addStyleTag({
+    content: '.route-preview[data-envelope] .route-ticket { animation-play-state: paused !important }',
+  })
   await activate(choice)
   const heading = page.getByRole('heading', { name: destination, exact: true })
   await expect(heading).toBeAttached()
-  await page.reload()
+  if (mode === 'restore') await page.reload()
+  const ticket = page.locator('.route-ticket')
+  if (pause) {
+    const start = button(page, 'Начать путешествие')
+    await expect(ticket).toHaveCSS('opacity', '0')
+    if (test.info().project.use.hasTouch) {
+      // Обычный tap ждал бы разблокировки кнопки.
+      await start.tap({ force: true })
+    } else {
+      await expect(heading).toBeFocused()
+      await page.keyboard.press('Tab')
+      await page.keyboard.press('Enter')
+      await page.keyboard.press('Escape')
+    }
+    await expect(start).toBeDisabled()
+    expect((await snapshot(page)).state.stage).toBe('revealed')
+    await pause.evaluate(el => el.remove())
+  } else {
+    await expect(ticket).toHaveCSS('animation-name', 'none')
+  }
+  await expect(ticket).toHaveCSS('opacity', '1')
   await expect(heading).toBeVisible()
   await expect(page.getByRole('list', { name: 'Остановки по порядку' }).getByRole('listitem'))
     .toHaveText(route.points.map(point => point.name))

@@ -1,5 +1,5 @@
 import { expect } from '@playwright/test'
-import { activate, api, button, cities, command, reveal, snapshot, test } from './adventure.js'
+import { activate, api, button, cities, command, reveal, snapshot, tabTo, test } from './adventure.js'
 
 async function selectAnswer(dialog, { type, options, answer }) {
   if (type === 'order') {
@@ -15,13 +15,28 @@ async function selectAnswer(dialog, { type, options, answer }) {
     }
     return
   }
+  const touch = test.info().project.use.hasTouch
+  const keyboard = dialog.page().keyboard
+  if (!touch && type === 'single') {
+    const target = dialog.getByLabel(options.find(o => answer.includes(o.id)).text, { exact: true })
+    await tabTo(dialog.getByRole('radio'))
+    for (let i = 1; i < options.length && !await target.evaluate(el => el === document.activeElement); i++) {
+      await keyboard.press('ArrowDown')
+    }
+    await expect(target).toBeFocused()
+    if (!await target.isChecked()) await keyboard.press('Space')
+    await expect(target).toBeChecked()
+    return
+  }
   for (const option of options) {
     if (type === 'single' && !answer.includes(option.id)) continue
     const input = dialog.getByLabel(option.text, { exact: true })
+    if (!touch) await tabTo(input)
     if (answer.includes(option.id) !== await input.isChecked()) {
-      if (test.info().project.use.hasTouch) await input.tap()
-      else await input.press('Space')
+      if (touch) await input.tap()
+      else await keyboard.press('Space')
     }
+    await expect(input).toBeChecked({ checked: answer.includes(option.id) })
   }
 }
 
@@ -105,13 +120,21 @@ async function checkPosition(page, points, position) {
 }
 
 async function travel(page, index, skipped) {
-  const { points, destination } = await reveal(page, index)
+  const diagnostic = test.info().project.metadata.apiStart
+  const mode = diagnostic || skipped.length || index === 2 ? 'restore' : index === 0 ? 'early' : 'reduced'
+  const starts = []
+  page.on('request', request => {
+    if (request.url().endsWith(api + '/start')) starts.push(request.method())
+  })
+  const { points, destination } = await reveal(page, index, mode)
+  expect(starts).toEqual([])
   expect(new Set(points.map(p => p.task.type))).toEqual(new Set(['single', 'multiple', 'order']))
-  if (test.info().project.metadata.apiStart) {
+  if (diagnostic) {
     await command(page, 'start', {}, 200)
     await page.reload()
   } else {
     const start = button(page, /Начать (поездку|путешествие)/)
+    await expect(page.getByText(/после оформления и начала посадки/)).toHaveCount(0)
     await expect(start, 'После раскрытия нужен доступный переход к поездке').toBeVisible()
     const [response] = await Promise.all([
       page.waitForResponse('**' + api + '/start', { timeout: 8000 }),
@@ -124,6 +147,7 @@ async function travel(page, index, skipped) {
     expect(state.route.points.map(p => p.pointId)).toEqual(points.map(p => p.pointId))
   }
   await expect(page.getByRole('heading', { name: 'Поездка идет' })).toBeVisible()
+  if (!diagnostic) expect(starts).toEqual(['POST'])
   await page.clock.install()
   await checkPosition(page, points, 0)
   await command(page, 'answer', { pointId: points[0].pointId, answerIds: points[0].task.answer }, 409)

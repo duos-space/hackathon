@@ -6,6 +6,7 @@ import type { Errors, Search } from '@/api/search'
 import { Button } from '@/components/ui/button'
 import { FinishedScreen } from '@/features/trip/FinishedScreen'
 import { TripScreen } from '@/features/trip/TripScreen'
+import { DemoRoute } from './DemoRoute'
 import { SearchForm } from './SearchForm'
 import './search.css'
 
@@ -128,19 +129,12 @@ export function SearchScreen({ aboutOpen = false }: { aboutOpen?: boolean }) {
           <FinishedScreen page={page} blocked={!!pending || !!warning} restarting={pending === 'restart'}
             onRestart={() => client.send(page, { action: 'restart' })} />
         ) : (
-          <JourneyStatus page={page} />
+          <DemoRoute key={[sessionVersion, page.revision].join(':')}
+            blocked={!!pending || !!warning} starting={pending === 'start'}
+            onStart={() => void client.send(page, { action: 'start' })}>
+            <JourneyStatus page={page} />
+          </DemoRoute>
         )
-      )}
-      {page?.stage === 'revealed' && (
-        <div className="mx-auto mt-5 max-w-xl rounded-3xl bg-[#0a2053]/95 p-5 text-center text-white">
-          <p id="demo-start-info" className="mb-3 text-sm text-blue-100">
-            Демо игры по выбранному маршруту. Билеты не оформляются.
-          </p>
-          <Button type="button" disabled={!!pending || !!warning} aria-describedby="demo-start-info"
-            onClick={() => void client.send(page, { action: 'start' })}>
-            {pending === 'start' ? 'Начинаем путешествие…' : 'Начать путешествие'}
-          </Button>
-        </div>
       )}
     </div>
   )

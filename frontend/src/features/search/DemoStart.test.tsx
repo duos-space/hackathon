@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { act, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { expect, it, vi } from 'vitest'
 import { SearchScreen } from './SearchScreen'
@@ -14,6 +14,34 @@ function open() {
   render(<SearchScreen />)
   return request
 }
+
+it.each(['показа', 'отмены'])('блокирует старт до %s анимации маршрута', async mode => {
+  const user = userEvent.setup()
+  const ticket = Promise.withResolvers<void>()
+  // В jsdom нет Web Animations API.
+  const previous = Object.getOwnPropertyDescriptor(Element.prototype, 'getAnimations')
+  Object.defineProperty(Element.prototype, 'getAnimations', {
+    configurable: true,
+    value: () => [{ animationName: 'show-ticket', finished: ticket.promise }],
+  })
+  try {
+    const request = open().mockResolvedValueOnce(Response.json(started))
+    const button = await start()
+    expect(button).toBeDisabled()
+    await user.click(button)
+    expect(request).toHaveBeenCalledTimes(1)
+    await act(async () => {
+      if (mode === 'показа') ticket.resolve()
+      else ticket.reject(new DOMException('Отключена анимация', 'AbortError'))
+    })
+    expect(button).toBeEnabled()
+    await user.click(button)
+    expect(request.mock.calls.map(([, options]) => options?.method ?? 'GET')).toEqual(['GET', 'POST'])
+  } finally {
+    if (previous) Object.defineProperty(Element.prototype, 'getAnimations', previous)
+    else Reflect.deleteProperty(Element.prototype, 'getAnimations')
+  }
+})
 
 it('начинает показанную поездку только по команде, блокирует повтор до подтверждения', async () => {
   const user = userEvent.setup()
