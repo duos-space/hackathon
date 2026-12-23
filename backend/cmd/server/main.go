@@ -41,6 +41,14 @@ func run() error {
 	if err != nil {
 		log.Printf("Каталог недоступен: %v", err)
 	}
+	h := routes(db, routesCatalog)
+	dist, err := os.OpenRoot("../frontend/dist")
+	if err == nil {
+		defer dist.Close()
+		h = withFrontend(h, dist.FS())
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	listener, err := net.Listen("tcp", ":"+cfg.Port)
@@ -48,7 +56,7 @@ func run() error {
 		return err
 	}
 	log.Printf("HTTP-сервер слушает порт %s", cfg.Port)
-	return serve(ctx, listener, routes(db, routesCatalog))
+	return serve(ctx, listener, h)
 }
 
 func loadCatalog() (*catalog.Catalog, error) {
