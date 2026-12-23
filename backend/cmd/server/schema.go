@@ -18,7 +18,9 @@ var (
 // В MySQL 8.4 CHECK_CLAUSE содержит нормализованное выражение с кавычками.
 const schemaQuery = `
 SELECT
-    @@GLOBAL.read_only OR @@GLOBAL.innodb_read_only OR @@SESSION.transaction_read_only,
+    @@GLOBAL.read_only OR @@GLOBAL.innodb_read_only OR @@SESSION.transaction_read_only
+    OR EXISTS (SELECT 1 FROM information_schema.schemata_extensions
+        WHERE schema_name = DATABASE() AND options LIKE '%READ ONLY=1%'),
     EXISTS (SELECT 1 FROM information_schema.tables
         WHERE table_schema = DATABASE() AND table_name = 'adventures' AND engine = 'InnoDB')
     AND (SELECT COUNT(*) = 17 FROM information_schema.tables

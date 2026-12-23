@@ -64,11 +64,15 @@ jobs:
           # Режим меняет администратор внутри тестового контейнера.
           # Сервер и тест готовности используют только права приложения.
           admin() {
-            docker compose exec -T db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql --protocol=SOCKET -u root'
+            docker compose exec -T db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql --protocol=SOCKET -u root "$MYSQL_DATABASE"'
           }
           admin <<< 'SET GLOBAL read_only = ON'
           health read-only
           admin <<< 'SET GLOBAL read_only = OFF'
+          health ready
+          admin <<< 'ALTER DATABASE READ ONLY = 1'
+          health schema-read-only
+          admin <<< 'ALTER DATABASE READ ONLY = 0'
           health ready
           query <<'SQL'
           ALTER TABLE adventures MODIFY COLUMN catalog_version VARCHAR(64)
