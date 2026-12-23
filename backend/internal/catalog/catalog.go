@@ -26,13 +26,14 @@ type Catalog struct {
 }
 
 type Version struct {
-	data   dataset
-	routes map[string]model.CatalogRoute
+	data          dataset
+	routes        map[string]model.CatalogRoute
+	offerAlphabet string
 }
 
 type dataset struct {
 	Dictionaries model.Dictionaries   `json:"dictionaries"`
-	Demo         model.DemoSearch     `json:"demo"`
+	Demo         model.Search         `json:"demo"`
 	Offers       []model.CatalogOffer `json:"offers"`
 	Routes       []model.CatalogRoute `json:"routes"`
 }
@@ -44,7 +45,7 @@ func (d *dataset) decode(raw []byte) error {
 		Dictionaries model.Dictionaries   `json:"dictionaries"`
 		Routes       []model.CatalogRoute `json:"routes"`
 		Demo         struct {
-			model.DemoSearch
+			model.Search
 			Children *int `json:"children"`
 		} `json:"demo"`
 		Offers []struct {
@@ -65,7 +66,7 @@ func (d *dataset) decode(raw []byte) error {
 		return errors.New("демоанкета: укажите children")
 	}
 	d.Dictionaries, d.Routes = input.Dictionaries, input.Routes
-	d.Demo = input.Demo.DemoSearch
+	d.Demo = input.Demo.Search
 	d.Demo.Children = *input.Demo.Children
 	d.Offers = make([]model.CatalogOffer, len(input.Offers))
 	for i, offer := range input.Offers {
@@ -189,4 +190,19 @@ func (c *Catalog) Dictionaries(id string) (model.Dictionaries, error) {
 		return model.Dictionaries{}, err
 	}
 	return v.Dictionaries(), nil
+}
+
+// DestinationID не копирует закрытое содержание точек при подборе.
+func (v *Version) DestinationID(routeID string) string {
+	return v.routes[routeID].DestinationCityID
+}
+
+func (v *Version) Offer(id string) (model.CatalogOffer, error) {
+	for _, o := range v.data.Offers {
+		if o.ID == id {
+			o.Hints = slices.Clone(o.Hints)
+			return o, nil
+		}
+	}
+	return model.CatalogOffer{}, ErrUnavailable
 }

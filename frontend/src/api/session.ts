@@ -2,7 +2,7 @@ export class WebLocksUnavailable extends Error {}
 
 const generationKey = 'tutu:adventure:generation'
 
-export function sessionGeneration(): string | null {
+export function sessionMarker(): string | null {
   try {
     return localStorage.getItem(generationKey)
   } catch {
@@ -35,6 +35,6 @@ export async function readAdventure(signal?: AbortSignal) {
         // Запрет записи не должен мешать вкладке, которая получила заголовок.
       }
     }
-    return { response, created, generation: sessionGeneration() }
+    return { response, marker: sessionMarker() }
   })
 }

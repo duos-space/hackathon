@@ -1,8 +1,9 @@
 import { canSend, isText, parseAdventure, resultStage, type Adventure, type Command } from './adventure'
-import { readAdventure, sessionGeneration, WebLocksUnavailable, withSessionLock } from './session'
+import { readAdventure, sessionMarker, WebLocksUnavailable, withSessionLock } from './session'
 import type { Errors } from './search'
 
 const endpoint = '/api/v1/adventure'
+const generationHeader = 'X-Adventure-Generation'
 type Pending = 'read' | Command['action'] | null
 type Snapshot = {
   adventure?: Adventure
@@ -35,11 +36,12 @@ function failureMessage(action?: Command['action']) {
 export function createAdventureClient() {
   let state: Snapshot = { pending: null, warning: '', sessionVersion: 0, paused: true }
   let active: AbortController | undefined
+  let generation: string | undefined
   const listeners = new Set<() => void>()
-  let generation: string | null = null
+  let localMarker: string | null = null
 
   function replacedByAnotherTab(current: string | null) {
-    return current !== null && current !== generation
+    return current !== null && current !== localMarker
   }
 
   function publish(change: Partial<Snapshot>) {
@@ -67,24 +69,25 @@ export function createAdventureClient() {
         credentials: 'same-origin', cache: 'no-store', signal: controller.signal,
       }
       if (command) {
+        if (!generation) throw new Error()
         options.method = action === 'search' ? 'PUT' : 'POST'
-        options.headers = { 'Content-Type': 'application/json' }
+        options.headers = { 'Content-Type': 'application/json', [generationHeader]: generation }
         const data = 'data' in command ? command.data : {}
         options.body = JSON.stringify({ ...data, revision: previous?.revision })
       }
       const result = action
         ? await withSessionLock(controller.signal, async () => {
             if (active !== controller || state.adventure !== previous || state.warning) return
-            if (replacedByAnotherTab(sessionGeneration())) {
+            if (replacedByAnotherTab(sessionMarker())) {
               publish({ warning: 'В другой вкладке началась новая сессия. Обновите данные.' })
               return
             }
             const response = await fetch(endpoint + '/' + action, options)
-            return { response, created: false, generation }
+            return { response, marker: localMarker }
           })
         : await readAdventure(controller.signal)
       if (!result || active !== controller) return
-      const { response, created, generation: current } = result
+      const { response, marker } = result
       if (response.status === 401) {
         publish({ adventure: undefined, warning: command
           ? 'Не удалось подтвердить сессию. Обновите данные.'
@@ -103,12 +106,15 @@ export function createAdventureClient() {
         return
       }
       if (response.status !== 200) throw new Error()
-      const replaced = created || replacedByAnotherTab(current)
-      if (current !== null) generation = current
+      const created = !command && response.headers.get('X-Adventure-Session-Created') === 'true'
+      const nextGeneration = command ? generation : response.headers.get(generationHeader)
+      const validGeneration = !!nextGeneration && /^[A-Za-z0-9_-]{43}$/.test(nextGeneration)
+      const replaced = created || (validGeneration && nextGeneration !== generation)
       if (replaced && previous) {
-        // Cookie уже сменилась, даже если чтение тела ответа завершится ошибкой.
+        // Другая вкладка могла заменить cookie, пока текущая показывала прежнюю поездку.
         publish({ adventure: undefined, warning: '', sessionVersion: state.sessionVersion + 1 })
       }
+      if (!validGeneration) throw new Error()
       const next = parseAdventure(await response.json())
       if (active !== controller) return
       if (created && (next.stage !== 'form' || next.revision !== 0)) throw new Error()
@@ -119,6 +125,8 @@ export function createAdventureClient() {
         publish({ warning: 'Получен устаревший ответ. Обновите данные. Если сессия завершилась, перезагрузите страницу.' })
         return
       }
+      localMarker = marker
+      generation = nextGeneration
       publish({ adventure: next, warning: '' })
     } catch (error) {
       if (active !== controller) return
