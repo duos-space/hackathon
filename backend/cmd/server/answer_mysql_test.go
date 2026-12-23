@@ -55,20 +55,35 @@ func TestMySQLAnswer(t *testing.T) {
 		h.ServeHTTP(w, r)
 		return w
 	}
+	checkConflict := func(w *httptest.ResponseRecorder, want string) {
+		t.Helper()
+		var problem struct {
+			Code string `json:"code"`
+		}
+		if w.Code != 409 || json.Unmarshal(w.Body.Bytes(), &problem) != nil || problem.Code != want {
+			t.Fatalf("ожидали HTTP 409 %s, получили HTTP %d %q", want, w.Code, problem.Code)
+		}
+	}
 	const answer = `{"revision":1,"pointId":"tula-1","answerIds":["c","a"]}`
 	start := make(chan struct{})
-	status := make(chan int, 2)
+	responses := make(chan *httptest.ResponseRecorder, 2)
 	for range 2 {
 		go func() {
 			<-start
-			// Клиент потерял тело ответа после записи.
-			status <- request("POST", "/answer", answer).Code
+			responses <- request("POST", "/answer", answer)
 		}()
 	}
 	close(start)
-	if a, b := <-status, <-status; !(a == 200 && b == 409 || a == 409 && b == 200) {
-		t.Fatalf("двойная отправка: %d, %d", a, b)
+	winner, loser := <-responses, <-responses
+	if winner.Code == 409 {
+		winner, loser = loser, winner
 	}
+	if winner.Code != 200 {
+		t.Fatalf("двойная отправка: %d, %d", winner.Code, loser.Code)
+	}
+	checkConflict(loser, "revision_conflict")
+
+	// Тело успешного ответа потеряно. Восстанавливаем результат только через GET.
 	w := request("GET", "", "")
 	var view service.View
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &view) != nil || view.Revision != 2 ||
@@ -78,8 +93,9 @@ func TestMySQLAnswer(t *testing.T) {
 	if task := view.Route.Points[1].Task; task == nil || task.Attempts != 1 || task.Result != "correct" {
 		t.Fatal("ожидалась одна успешная попытка")
 	}
-	if request("POST", "/answer", `{"revision":2,"pointId":"tula-1","answerIds":["a"]}`).Code != 409 ||
-		request("GET", "", "").Body.String() != w.Body.String() {
+	retry := request("POST", "/answer", `{"revision":2,"pointId":"tula-1","answerIds":["a"]}`)
+	checkConflict(retry, "action_unavailable")
+	if after := request("GET", "", ""); after.Code != 200 || after.Body.String() != w.Body.String() {
 		t.Fatal("повтор изменил решенное задание")
 	}
 }
