@@ -83,6 +83,10 @@ export function createAdventureClient() {
           : 'Сервис временно недоступен. Повторите загрузку позже.' })
         return
       }
+      if (response.status === 422 && action === 'start') {
+        publish({ warning: 'Не удалось начать поездку. Обновите данные маршрута.' })
+        return
+      }
       if (response.status === 422 && command) {
         const error = await response.json()
         if (active === controller) return fieldErrors(error?.fields)
@@ -96,6 +100,15 @@ export function createAdventureClient() {
       }
       const next = parseAdventure(await response.json())
       if (active !== controller) return
+      if (action === 'start') {
+        if (previous?.stage !== 'revealed' || next.stage !== 'travelling' ||
+            previous.route.destination !== next.route.destination ||
+            !previous.route.points.every((point, i) => {
+              const stop = next.route.points[i]
+              return stop?.pointId === point.pointId && stop.name === point.name &&
+                stop.x === point.x && stop.y === point.y
+            })) throw new Error()
+      }
       if (created && (next.stage !== 'form' || next.revision !== 0)) throw new Error()
       if (action && (!previous || !confirms(action, previous, next))) {
         throw new Error()

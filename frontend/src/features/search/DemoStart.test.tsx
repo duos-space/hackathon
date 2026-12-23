@@ -1,0 +1,52 @@
+import { render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { expect, it, vi } from 'vitest'
+import { SearchScreen } from './SearchScreen'
+import revealed from '../../../../docs/api/fixtures/revealed.json'
+import started from '../../../../docs/api/fixtures/started.json'
+
+const read = (body: unknown) => Response.json(body, { headers: { 'X-Adventure-Generation': 'a'.repeat(43) } })
+const start = () => screen.findByRole('button', { name: /Начать путешествие/ })
+
+function open() {
+  const request = vi.fn<typeof fetch>().mockResolvedValueOnce(read(revealed))
+  vi.stubGlobal('fetch', request)
+  render(<SearchScreen />)
+  return request
+}
+
+it('начинает показанную поездку только по команде, блокирует повтор до подтверждения', async () => {
+  const user = userEvent.setup()
+  const pending = Promise.withResolvers<Response>()
+  const request = open().mockReturnValueOnce(pending.promise)
+  const button = await start()
+  expect(request).toHaveBeenCalledTimes(1)
+  await user.dblClick(button)
+  expect(button).toBeDisabled()
+  expect(request).toHaveBeenCalledTimes(2)
+  expect(request.mock.calls[1]?.[0]).toBe('/api/v1/adventure/start')
+  expect(request.mock.calls[1]?.[1]?.method).toBe('POST')
+  expect(JSON.parse(String(request.mock.calls[1]?.[1]?.body))).toEqual({ revision: revealed.revision })
+  pending.resolve(Response.json(started))
+  expect(await screen.findByRole('heading', { name: 'Поездка идет' })).toBeVisible()
+  expect(screen.queryByRole('button', { name: /Начать путешествие/ })).toBeNull()
+})
+
+it.each([409, 422, 503, 'обрыв', 'подмена остановки'])('после сбоя старта (%s) читает результат без второго POST', async failure => {
+  const user = userEvent.setup()
+  const request = open()
+  if (failure === 'обрыв') request.mockRejectedValueOnce(new TypeError())
+  else if (typeof failure === 'number') request.mockResolvedValueOnce(Response.json({}, { status: failure }))
+  else {
+    const changed = structuredClone(started)
+    changed.route.points[0]!.name = 'Другая остановка'
+    request.mockResolvedValueOnce(Response.json(changed))
+  }
+  request.mockResolvedValueOnce(read(started))
+  await user.click(await start())
+  expect(await screen.findByRole('alert')).toBeVisible()
+  expect(await start()).toBeDisabled()
+  await user.click(screen.getByRole('button', { name: 'Обновить данные' }))
+  expect(await screen.findByRole('heading', { name: 'Поездка идет' })).toBeVisible()
+  expect(request.mock.calls.map(([, options]) => options?.method ?? 'GET')).toEqual(['GET', 'POST', 'GET'])
+})

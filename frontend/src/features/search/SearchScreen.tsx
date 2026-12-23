@@ -122,6 +122,17 @@ export function SearchScreen() {
           <JourneyStatus page={page} paused={paused} />
         )
       )}
+      {page?.stage === 'revealed' && (
+        <div className="mx-auto mt-5 max-w-xl rounded-3xl bg-[#0a2053]/95 p-5 text-center text-white">
+          <p id="demo-start-info" className="mb-3 text-sm text-blue-100">
+            Демо игры по выбранному маршруту. Билеты не оформляются.
+          </p>
+          <Button type="button" disabled={!!pending || !!warning} aria-describedby="demo-start-info"
+            onClick={() => void client.send(page, { action: 'start' })}>
+            {pending === 'start' ? 'Начинаем путешествие…' : 'Начать путешествие'}
+          </Button>
+        </div>
+      )}
     </div>
   )
 }
