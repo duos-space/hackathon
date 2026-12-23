@@ -5,12 +5,12 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeF
 import { tmpdir } from 'node:os'
 import { resolve } from 'node:path'
 
-const base = '3e735012fa3fcc595058d87186a324a51cd14347' // master с #68
+const base = '10344311bb65df988a82b47b94460edfbd7b8863' // master с #70
 const clientBase = '7f58ae55d15610a3a672a7edf09e32e56154c678'
-const api = '0aac2b395d1ef72421f6e98e158ab32ae1eac768' // #71
+const answers = '9c44daecb0282ebcaa693e59e4c92da4786d7bc1' // команда ответа из #71
 const envelopes = '709d70aa93e6b006a5ea70fa5f95efb49854d716' // #78
-const trip = '722b69923daeb2d8eb2044bd2ee233722836ddea' // #81
-const start = 'fdf178aee282aff209b6b73d3158eb3afc1b677c' // #84
+const trip = '28e2ae610bce93c513872cddb14b803b9dd22692' // #81 с меткой сессии из #68
+const merged = '498e8546309960a23e7e0d6409a75ea880a8568b' // #84 после слияния master
 const cwd = mkdtempSync(resolve(tmpdir(), 'adventure-23-'))
 console.log(cwd)
 const git = (...args) => execFileSync('git', args, {
@@ -20,16 +20,17 @@ function extract(commit, ...paths) {
   const input = git('archive', commit, '--', ...paths)
   execFileSync('tar', ['-xf', '-'], { cwd, input })
 }
-extract(base, 'compose.yaml', 'docs/api', 'backend')
-extract(api, 'backend/internal/handler', 'backend/internal/model', 'backend/internal/service')
+extract(merged, 'compose.yaml', 'docs/api', 'backend')
+// Сохранить обработку сессии и движение поезда из master, добавить только команду ответа.
+const answerChanges = git('diff', answers + '^', answers, '--', 'backend/internal/handler/adventure.go',
+  'backend/internal/handler/command.go', 'backend/internal/service/answer.go')
+execFileSync('git', ['apply', '--no-index', '-'], { cwd, input: answerChanges })
 extract(trip, 'frontend')
 extract(envelopes, 'frontend/src/features/envelopes', 'frontend/src/features/search',
   'frontend/src/components/AppShell.tsx', 'frontend/vite.config.ts', 'frontend/src/test/adventure.ts')
 
-for (const input of [
-  git('diff', clientBase, envelopes, '--', 'frontend/src/api/adventure.ts', 'frontend/src/api/client.ts'),
-  git('diff', '-U1', clientBase, base, '--', 'frontend/src/api/client.ts'),
-]) execFileSync('git', ['apply', '--no-index', '-'], { cwd, input })
+const envelopeChanges = git('diff', clientBase, envelopes, '--', 'frontend/src/api/adventure.ts', 'frontend/src/api/client.ts')
+execFileSync('git', ['apply', '--no-index', '-'], { cwd, input: envelopeChanges })
 
 // Сохранить выбор из #78 и экраны поездки из #81.
 const screen = 'frontend/src/features/search/SearchScreen.tsx'
@@ -61,8 +62,8 @@ for (const [file, digest] of Object.entries({
   const text = readFileSync(resolve(cwd, 'frontend/src', file), 'utf8').replaceAll('\r', '').trimEnd()
   if (createHash('sha256').update(text).digest('hex') !== digest) throw Error('Изменился ' + file)
 }
-// Применить сам коммит интерфейса. Сценарий теста не создает кнопку и не отправляет старт.
-const input = git('diff', '-U1', start + '^', start, '--', 'frontend/src')
+// Применить изменения UI из #84 относительно той версии master, которая вошла в ветку.
+const input = git('diff', '-U1', base, merged, '--', 'frontend/src')
 execFileSync('git', ['apply', '--no-index', '-'], { cwd, input })
 mkdirSync(resolve(cwd, 'tests/e2e'), { recursive: true })
 for (const file of readdirSync(import.meta.dirname).filter(file => /\.(js|json)$/.test(file))) {
