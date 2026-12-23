@@ -1,10 +1,17 @@
 import { locks } from 'node:worker_threads'
 import { afterEach, expect, it, vi } from 'vitest'
+import { parseAdventure } from './adventure'
 import { createAdventureClient } from './client'
 import { empty, form, generation, journey, newSessionResponse, readResponse } from '@/test/adventure'
 import { readAdventure } from './session'
 
 afterEach(() => vi.unstubAllGlobals())
+
+it('принимает последнюю безопасную ревизию и отклоняет следующую', () => {
+  const revision = Number.MAX_SAFE_INTEGER
+  expect(parseAdventure({ ...form, revision }).revision).toBe(revision)
+  expect(() => parseAdventure({ ...form, revision: revision + 1 })).toThrow()
+})
 
 it('две вкладки с общей cookie и задержкой первого ответа создают одну сессию', async () => {
   vi.stubGlobal('navigator', { locks })
