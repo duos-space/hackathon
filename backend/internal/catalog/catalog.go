@@ -15,7 +15,7 @@ import (
 	"github.com/duos-space/hackathon/backend/internal/model"
 )
 
-//go:embed data
+//go:embed all:data
 var bundled embed.FS
 
 var ErrUnavailable = errors.New("версия каталога или маршрут недоступны")
@@ -73,6 +73,9 @@ func Load(data, public fs.FS) (*Catalog, error) {
 		if dec.Decode(new(any)) != io.EOF {
 			return nil, fmt.Errorf("%s: лишние данные после JSON", name)
 		}
+		if err := checkChildFields(raw); err != nil {
+			return nil, fmt.Errorf("%s: %w", name, err)
+		}
 		id := v.data.Dictionaries.CatalogVersion
 		if !validID(id) || len([]rune(id)) > 64 || name != id+".json" {
 			return nil, fmt.Errorf("%s: неверная версия каталога", name)
@@ -86,6 +89,32 @@ func Load(data, public fs.FS) (*Catalog, error) {
 		return nil, ErrUnavailable
 	}
 	return c, nil
+}
+
+// Только эти целые числа допускают ноль. Указатели отличают явный 0 от пропуска и null.
+// Координаты уже представлены указателями в модели точки.
+func checkChildFields(raw []byte) error {
+	var fields struct {
+		Demo struct {
+			Children *int `json:"children"`
+		} `json:"demo"`
+		Offers []struct {
+			MaxChildren   *int `json:"maxChildren"`
+			ChildPriceRub *int `json:"childPriceRub"`
+		} `json:"offers"`
+	}
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return err
+	}
+	if fields.Demo.Children == nil {
+		return errors.New("в демоанкете обязательно число children")
+	}
+	for i, offer := range fields.Offers {
+		if offer.MaxChildren == nil || offer.ChildPriceRub == nil {
+			return fmt.Errorf("предложение %d: обязательны числа maxChildren и childPriceRub", i+1)
+		}
+	}
+	return nil
 }
 
 func (c *Catalog) Ready() bool {

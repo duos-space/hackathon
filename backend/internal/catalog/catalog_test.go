@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"reflect"
 	"strings"
@@ -60,6 +61,68 @@ func files(t *testing.T, d dataset) fstest.MapFS {
 	}
 	id := d.Dictionaries.CatalogVersion
 	return fstest.MapFS{"current.txt": {Data: []byte(id + "\n")}, id + ".json": {Data: raw}}
+}
+
+func TestBundledVersionsMatchDisk(t *testing.T) {
+	disk, err := fs.Glob(os.DirFS("."), "data/*.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	embedded, err := fs.Glob(bundled, "data/*.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(disk) == 0 || !reflect.DeepEqual(disk, embedded) {
+		t.Fatalf("версии на диске %v, в сборке %v", disk, embedded)
+	}
+}
+
+func TestRequiredNumbers(t *testing.T) {
+	d, public := fixture(t)
+	d.Demo.Children = 0
+	d.Offers[2].MaxChildren = 0
+	d.Offers[2].ChildPriceRub = 0
+	data := files(t, d)
+	if c, err := Load(data, public); err != nil || !c.Ready() {
+		t.Fatalf("явные нули в данных детей и координатах допустимы: %v", err)
+	}
+	file := data[d.Dictionaries.CatalogVersion+".json"]
+	var raw map[string]any
+	if err := json.Unmarshal(file.Data, &raw); err != nil {
+		t.Fatal(err)
+	}
+	route := raw["routes"].([]any)[2].(map[string]any)
+	for _, group := range []struct {
+		name   string
+		object map[string]any
+		fields []string
+	}{
+		{"demo", raw["demo"].(map[string]any), []string{"durationDays", "budgetRub", "adults", "children", "maxTravelMinutes"}},
+		{"offer", raw["offers"].([]any)[2].(map[string]any), []string{"durationDays", "travelMinutes", "maxAdults", "maxChildren", "adultPriceRub", "childPriceRub"}},
+		{"point", route["points"].([]any)[0].(map[string]any), []string{"x", "y"}},
+	} {
+		for _, field := range group.fields {
+			original := group.object[field]
+			for _, kind := range []string{"missing", "null"} {
+				t.Run(group.name+"/"+field+"/"+kind, func(t *testing.T) {
+					if kind == "missing" {
+						delete(group.object, field)
+					} else {
+						group.object[field] = nil
+					}
+					var err error
+					file.Data, err = json.Marshal(raw)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if c, err := Load(data, public); err == nil || c.Ready() {
+						t.Fatal("каталог принят без обязательного числа")
+					}
+				})
+			}
+			group.object[field] = original
+		}
+	}
 }
 
 func TestVersionPinning(t *testing.T) {
