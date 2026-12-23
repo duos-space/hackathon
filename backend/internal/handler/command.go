@@ -39,7 +39,9 @@ type action struct {
 	beforeLock bool
 }
 
-func restart(context.Context, parameters) action { return action{apply: model.Restart} }
+func revisionOnly(command model.Command) func(context.Context, parameters) action {
+	return func(context.Context, parameters) action { return action{apply: command} }
+}
 
 func (a Adventure) search(ctx context.Context, fields parameters) action {
 	var s model.Search

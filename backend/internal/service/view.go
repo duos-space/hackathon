@@ -17,10 +17,11 @@ type View struct {
 	Stage        string              `json:"stage"`
 	Position     int                 `json:"position"`
 	Offers       []Offer             `json:"offers"`
-	Passport     []struct{}          `json:"passport"`
+	Passport     []Postcard          `json:"passport"`
 	Dictionaries *model.Dictionaries `json:"dictionaries,omitempty"`
 	Search       *model.Search       `json:"search,omitempty"`
 	Route        *Route              `json:"route,omitempty"`
+	Summary      *Summary            `json:"summary,omitempty"`
 }
 
 type Offer struct {
@@ -71,6 +72,25 @@ type Point struct {
 	Name    string  `json:"name"`
 	X       float64 `json:"x"`
 	Y       float64 `json:"y"`
+	Story   string  `json:"story,omitempty"`
+	Task    *Task   `json:"task,omitempty"`
+}
+
+type Task struct {
+	Type     string                `json:"type"`
+	Question string                `json:"question"`
+	Options  []model.CatalogOption `json:"options"`
+	model.TaskResult
+}
+
+type Postcard struct {
+	PointID string `json:"pointId"`
+	model.CatalogPostcard
+}
+
+type Summary struct {
+	VisitedPointIDs []string `json:"visitedPointIds"`
+	CompletedCount  int      `json:"completedCount"`
 }
 
 // ValidState запрещает перезаписать снимок, который нельзя восстановить.
@@ -85,14 +105,14 @@ func (a Adventure) View(session model.Session) (View, error) {
 		return View{}, err
 	}
 	state := session.State
-	view := View{Revision: session.Revision, Stage: state.Stage, Position: state.Position, Offers: []Offer{}, Passport: []struct{}{}}
-	if state.Position != 0 {
+	view := View{Revision: session.Revision, Stage: state.Stage, Position: state.Position, Offers: []Offer{}, Passport: []Postcard{}}
+	if state.Stage != "travelling" && state.Stage != "finished" && (state.Position != 0 || state.Results != nil) {
 		return View{}, model.ErrInvalidState
 	}
 	d := v.Dictionaries()
 	switch state.Stage {
 	case "form":
-		if state != model.InitialState() {
+		if state.Selection != nil || state.Chosen != nil || state.RouteID != "" {
 			return View{}, model.ErrInvalidState
 		}
 		view.Dictionaries = &d
@@ -106,8 +126,9 @@ func (a Adventure) View(session model.Session) (View, error) {
 		if err != nil {
 			return View{}, err
 		}
-	case "revealed":
-		if state.Selection != nil {
+	case "revealed", "travelling", "finished":
+		if state.Selection != nil || state.Position < 0 || state.Position > model.RoutePointCount ||
+			(state.Stage == "finished" && state.Position != model.RoutePointCount) {
 			return View{}, model.ErrInvalidState
 		}
 		if selected := state.Chosen; selected != nil {
@@ -129,13 +150,52 @@ func (a Adventure) View(session model.Session) (View, error) {
 				break
 			}
 		}
-		for _, p := range r.Points {
-			view.Route.Points = append(view.Route.Points, Point{PointID: p.PointID, Name: p.Name, X: *p.X, Y: *p.Y})
+		if err := view.projectPoints(r.Points, state.Results); err != nil {
+			return View{}, err
 		}
 	default:
 		return View{}, model.ErrInvalidState
 	}
 	return view, nil
+}
+
+// Порядок историй, открыток и посещенных мест задает закрепленная версия маршрута.
+func (v *View) projectPoints(points []model.CatalogPoint, results map[string]model.TaskResult) error {
+	seen := 0
+	for i, p := range points {
+		point := Point{PointID: p.PointID, Name: p.Name, X: *p.X, Y: *p.Y}
+		if i >= v.Position {
+			v.Route.Points = append(v.Route.Points, point)
+			continue
+		}
+		result, ok := results[p.PointID]
+		if ok {
+			if result.Attempts <= 0 || int64(result.Attempts) > 1<<53-1 ||
+				(result.Result != "correct" && result.Result != "incorrect") {
+				return model.ErrInvalidState
+			}
+			seen++
+		} else {
+			result.Result = "unanswered"
+		}
+		point.Story = p.Story
+		point.Task = &Task{Type: p.Task.Type, Question: p.Task.Question, Options: p.Task.Options, TaskResult: result}
+		v.Route.Points = append(v.Route.Points, point)
+		if result.Result == "correct" {
+			v.Passport = append(v.Passport, Postcard{PointID: p.PointID, CatalogPostcard: p.Postcard})
+		}
+	}
+	// Чужую или еще закрытую точку нельзя молча потерять при перезаписи.
+	if seen != len(results) {
+		return model.ErrInvalidState
+	}
+	if v.Stage == "finished" {
+		v.Summary = &Summary{CompletedCount: len(v.Passport)}
+		for _, p := range v.Route.Points {
+			v.Summary.VisitedPointIDs = append(v.Summary.VisitedPointIDs, p.PointID)
+		}
+	}
+	return nil
 }
 
 // Читаем сохраненные связи в исходном порядке без повторного ранжирования.

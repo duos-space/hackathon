@@ -26,13 +26,19 @@ type Selection struct {
 	Envelopes  []Envelope `json:"envelopes"`
 }
 
+type TaskResult struct {
+	Attempts int    `json:"attempts"`
+	Result   string `json:"result"`
+}
+
 // State хранит только изменяемую часть игры. Ревизия и версии лежат в столбцах MySQL.
 type State struct {
-	Selection *Selection `json:"selection,omitempty"`
-	Chosen    *Selection `json:"chosen,omitempty"`
-	Stage     string     `json:"stage"`
-	Position  int        `json:"position"`
-	RouteID   string     `json:"routeId,omitempty"`
+	Selection *Selection            `json:"selection,omitempty"`
+	Chosen    *Selection            `json:"chosen,omitempty"`
+	Stage     string                `json:"stage"`
+	Position  int                   `json:"position"`
+	RouteID   string                `json:"routeId,omitempty"`
+	Results   map[string]TaskResult `json:"results,omitempty"`
 }
 
 func InitialState() State {
@@ -47,7 +53,7 @@ func DecodeState(data []byte) (State, error) {
 		return State{}, ErrInvalidState
 	}
 	for key, value := range fields {
-		if string(value) == "null" || (key != "stage" && key != "position" && key != "routeId" && key != "selection" && key != "chosen") {
+		if string(value) == "null" || (key != "stage" && key != "position" && key != "routeId" && key != "selection" && key != "chosen" && key != "results") {
 			return State{}, ErrInvalidState
 		}
 	}
@@ -56,6 +62,19 @@ func DecodeState(data []byte) (State, error) {
 	dec.DisallowUnknownFields()
 	if dec.Decode(&state) != nil || (fields["routeId"] != nil && state.RouteID == "") {
 		return State{}, ErrInvalidState
+	}
+	// При декодировании структуры encoding/json не различает регистр ключей.
+	// Не принимаем чужое поле за результат задания даже при наличии обоих вариантов.
+	if raw := fields["results"]; raw != nil {
+		var results map[string]map[string]json.RawMessage
+		if json.Unmarshal(raw, &results) != nil {
+			return State{}, ErrInvalidState
+		}
+		for _, result := range results {
+			if len(result) != 2 || result["attempts"] == nil || result["result"] == nil {
+				return State{}, ErrInvalidState
+			}
+		}
 	}
 	// Ноль детей допустим, но пропуск поля или null не равны нулю.
 	if state.Selection != nil && state.Chosen != nil {
