@@ -38,6 +38,7 @@ const screen = 'frontend/src/features/search/SearchScreen.tsx'
 const fromOffers = git('show', envelopes + ':' + screen).toString()
 const fromTrip = git('show', revision + ':' + screen).toString()
 const prefix = fromOffers.split('const stageTitles')[0]
+  .replace('import type { Journey, SearchPage }', 'import type { SearchPage }')
   .replace('import { SearchForm }', fromTrip.match(/import \{ FinishedScreen .+\nimport \{ TripScreen .+\nimport \{ DemoRoute .+\n/)[0] + 'import { SearchForm }')
 const component = fromTrip.indexOf('export function SearchScreen(')
 if (component === -1) throw Error('Не найден компонент SearchScreen')
@@ -65,7 +66,7 @@ writeFileSync(shell, readFileSync(shell, 'utf8')
 // Проверить составные файлы после всех замен. Компонент старта и тесты не патчим.
 for (const [file, digest] of Object.entries({
   'components/AppShell.tsx': 'e4c74d71026629d789ec19bfc8f2e8fa394fe8f1a888f1da255c17a1a2a914b5',
-  'features/search/SearchScreen.tsx': 'e567ac3c6bc8adc4782e239757843126318b3afb42c8736e4645db1d29cd3708',
+  'features/search/SearchScreen.tsx': '9dfe9f0ceb789be1dc14f61ea599025c2777b3c9a2f576951e9a9ab95811a14a',
   'features/envelopes/RoutePreview.tsx': '13b66ff4f903f46f0de8ce64959c94eaae4c3e9e802b2ae284dd7494660fc9b8',
   'api/client.ts': 'dc147399e7047299160b4b5beb4038bf2984c58c6e1b8d7d8f188170b2005ea7',
   'api/adventure.ts': '830fab17b95a81bfa4c137ae2fe7b2cab08568dd64abb4a42f31b5eef8d074d1',
