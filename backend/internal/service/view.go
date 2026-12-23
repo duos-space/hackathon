@@ -184,5 +184,14 @@ func savedOffers(v *catalog.Version, selection *model.Selection) ([]Offer, error
 		offers = append(offers, Offer{ID: e.ID, Atmosphere: o.Atmosphere, TravelMinutes: o.TravelMinutes,
 			PriceRub: o.AdultPriceRub*s.Adults + o.ChildPriceRub*s.Children, Hints: o.Hints})
 	}
+	// До лимита каждый подходящий город должен быть представлен в снимке.
+	if len(cities) < maxOffers {
+		for _, o := range v.Offers() {
+			city := v.DestinationID(o.RouteID)
+			if !cities[city] && catalog.Matches(s, o, city) {
+				return nil, model.ErrInvalidState
+			}
+		}
+	}
 	return offers, nil
 }

@@ -10,8 +10,12 @@ def main():
         "TestMySQLOffers",
         "TestMySQLOffers/revealed",
         "TestMySQLOffers/finished",
+        "TestMySQLOffers/damaged",
         "TestMySQLAnswer",
         "TestMySQLAnswerFinish",
+        "TestMySQLAnswerFinish/concurrent",
+        "TestMySQLAnswerFinish/answer_first",
+        "TestMySQLAnswerFinish/finish_first",
     ), 0)
     failed = False
     for line in sys.stdin:

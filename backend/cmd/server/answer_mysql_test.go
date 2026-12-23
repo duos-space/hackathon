@@ -96,6 +96,12 @@ func TestMySQLAnswer(t *testing.T) {
 }
 
 func TestMySQLAnswerFinish(t *testing.T) {
+	for _, order := range []string{"concurrent", "answer_first", "finish_first"} {
+		t.Run(order, func(t *testing.T) { checkAnswerFinish(t, order) })
+	}
+}
+
+func checkAnswerFinish(t *testing.T, order string) {
 	request := mysqlTrip(t, 5)
 	answer := func() *httptest.ResponseRecorder {
 		return request("POST", "/answer", `{"revision":1,"pointId":"tula-4","answerIds":["a","c"]}`)
@@ -103,7 +109,18 @@ func TestMySQLAnswerFinish(t *testing.T) {
 	finish := func() *httptest.ResponseRecorder {
 		return request("POST", "/finish", `{"revision":1}`)
 	}
-	index, winner := raceCommands(t, answer, finish)
+	var winner *httptest.ResponseRecorder
+	var index int
+	switch order {
+	case "concurrent":
+		index, winner = raceCommands(t, answer, finish)
+	case "answer_first":
+		index, winner = 0, answer()
+		checkConflict(t, finish(), "revision_conflict")
+	case "finish_first":
+		index, winner = 1, finish()
+		checkConflict(t, answer(), "revision_conflict")
+	}
 	checkConflict(t, answer(), "revision_conflict")
 	checkConflict(t, finish(), "revision_conflict")
 

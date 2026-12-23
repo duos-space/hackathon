@@ -63,7 +63,7 @@ func TestSearchValidation(t *testing.T) {
 		{"durationDays", 4}, {"durationDays", 0}, {"budgetRub", 0}, {"adults", 0}, {"children", -1},
 		{"maxTravelMinutes", 0}, {"transport", "unknown"}, {"mood", "unknown"}, {"excludedCityIds", []string{"bad"}},
 		{"visitedCityIds", []string{"tula", "tula"}}, {"excludedCityIds", []any{nil}},
-		{"children", nil}, {"adults", 1.5}, {"budgetRub", "12000"}, {"revision", -1},
+		{"children", nil}, {"adults", 1.5}, {"budgetRub", "12000"}, {"revision", -1}, {"revision", 1 << 53},
 	} {
 		var m map[string]any
 		if err := json.Unmarshal([]byte(valid), &m); err != nil {

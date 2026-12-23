@@ -2,7 +2,12 @@ openapi: 3.0.3
 info:
   title: Туту Приключение
   version: 0.3.0
-  description: Реализованы проверка готовности, чтение сессии, подбор конвертов, раскрытие маршрута, старт, продвижение, проверка ответов, завершение и перезапуск.
+  description: |
+    Реализованы проверка готовности, чтение сессии, подбор конвертов, раскрытие маршрута, старт, продвижение, проверка ответов, завершение и перезапуск.
+
+    Для всех PUT и POST тело application/json ограничено 16 КиБ (16384 байта).
+    Нужен Origin текущего сайта или при его отсутствии Sec-Fetch-Site со значением same-origin.
+    Если переданы оба заголовка, оба должны соответствовать требованиям. Нарушение дает 422.
 servers:
   - url: /
 paths:
@@ -83,6 +88,8 @@ paths:
       security: [{ session: [] }]
       parameters:
         - { $ref: '#/components/parameters/Generation' }
+        - { $ref: '#/components/parameters/Origin' }
+        - { $ref: '#/components/parameters/SecFetchSite' }
       requestBody:
         required: true
         content:
@@ -107,6 +114,8 @@ paths:
       security: [{ session: [] }]
       parameters:
         - { $ref: '#/components/parameters/Generation' }
+        - { $ref: '#/components/parameters/Origin' }
+        - { $ref: '#/components/parameters/SecFetchSite' }
       requestBody:
         required: true
         content:
@@ -139,6 +148,8 @@ paths:
       security: [{ session: [] }]
       parameters:
         - { $ref: '#/components/parameters/Generation' }
+        - { $ref: '#/components/parameters/Origin' }
+        - { $ref: '#/components/parameters/SecFetchSite' }
       requestBody: { $ref: '#/components/requestBodies/Command' }
       responses:
         '200':
@@ -159,6 +170,8 @@ paths:
       security: [{ session: [] }]
       parameters:
         - { $ref: '#/components/parameters/Generation' }
+        - { $ref: '#/components/parameters/Origin' }
+        - { $ref: '#/components/parameters/SecFetchSite' }
       requestBody: { $ref: '#/components/requestBodies/Command' }
       responses:
         '200': { $ref: '#/components/responses/InTransit' }
@@ -173,6 +186,8 @@ paths:
       security: [{ session: [] }]
       parameters:
         - { $ref: '#/components/parameters/Generation' }
+        - { $ref: '#/components/parameters/Origin' }
+        - { $ref: '#/components/parameters/SecFetchSite' }
       requestBody:
         required: true
         content:
@@ -203,6 +218,8 @@ paths:
       security: [{ session: [] }]
       parameters:
         - { $ref: '#/components/parameters/Generation' }
+        - { $ref: '#/components/parameters/Origin' }
+        - { $ref: '#/components/parameters/SecFetchSite' }
       requestBody: { $ref: '#/components/requestBodies/Command' }
       responses:
         '200':
@@ -217,11 +234,12 @@ paths:
   /api/v1/adventure/restart:
     post:
       operationId: restartAdventure
-      description: До 16 КиБ JSON. Нужен Origin текущего сайта или при его отсутствии Sec-Fetch-Site со значением same-origin. Чужой источник отклоняется с 422.
       summary: Вернуться к пустой анкете с увеличением revision
       security: [{ session: [] }]
       parameters:
         - { $ref: '#/components/parameters/Generation' }
+        - { $ref: '#/components/parameters/Origin' }
+        - { $ref: '#/components/parameters/SecFetchSite' }
       requestBody: { $ref: '#/components/requestBodies/Command' }
       responses:
         '200':
@@ -235,6 +253,16 @@ paths:
         '503': { $ref: '#/components/responses/Unavailable' }
 components:
   parameters:
+    Origin:
+      name: Origin
+      in: header
+      description: Схема, хост и порт текущего сайта. Обязателен при отсутствии Sec-Fetch-Site. Повтор заголовка запрещен.
+      schema: { type: string, format: uri }
+    SecFetchSite:
+      name: Sec-Fetch-Site
+      in: header
+      description: Обязателен при отсутствии Origin. Допустимо только одно значение same-origin, в том числе вместе с Origin.
+      schema: { type: string, enum: [same-origin] }
     Generation:
       name: X-Adventure-Generation
       in: header
@@ -269,7 +297,11 @@ components:
                 properties:
                   position: { type: integer, minimum: 1 }
     Unauthorized:
-      description: Нет действующей сессии. Получить состояние через GET.
+      description: Нет однозначной действующей сессии. При дубликатах сервер удаляет cookie на перекрывающих путях, сохраняя /api/v1. Получить состояние через GET.
+      headers:
+        Set-Cookie:
+          description: При дубликатах выдается отдельный заголовок удаления для каждого перекрывающего пути.
+          schema: { type: string }
       content:
         application/json:
           schema:
@@ -294,7 +326,7 @@ components:
             409-revision: { externalValue: ./fixtures/409-revision.json }
             409-action: { externalValue: ./fixtures/409-action.json }
     Invalid:
-      description: Ошибки запроса по именам полей в fields
+      description: Ошибки запроса по именам полей в fields. Недопустимый источник, неверный формат или превышение лимита в 16 КиБ дают ошибку в fields.body.
       content:
         application/json:
           schema:
@@ -327,7 +359,11 @@ components:
       type: string
       pattern: '^[A-Za-z0-9_-]{43}$'
     Id: { type: string, minLength: 1 }
-    Revision: { type: integer, minimum: 0 }
+    Revision:
+      type: integer
+      minimum: 0
+      maximum: 9007199254740991
+      description: Последняя допустимая ревизия доступна для чтения. Попытка увеличить ее дает 503 без изменения сессии. Ревизия выше предела в команде дает 422, в хранилище - 503.
     Count: { type: integer, minimum: 0, maximum: 5 }
     Ids:
       type: array

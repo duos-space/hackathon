@@ -108,6 +108,9 @@ func validSelectionFields(raw json.RawMessage) bool {
 	return true
 }
 
+// MaxRevision совпадает с Number.MAX_SAFE_INTEGER в клиенте.
+const MaxRevision = 1<<53 - 1
+
 type Session struct {
 	CatalogVersion string
 	Revision       uint64

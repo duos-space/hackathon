@@ -65,12 +65,12 @@ func TestMySQLOffers(t *testing.T) {
 	if os.Getenv("TEST_MYSQL_SCHEMA") != "ready" {
 		t.Skip("нужна изолированная MySQL с таблицей adventures")
 	}
-	for _, stage := range []string{"revealed", "finished"} {
-		t.Run(stage, func(t *testing.T) { checkTripRestart(t, stage) })
+	for _, stage := range []string{"revealed", "finished", "damaged"} {
+		t.Run(stage, func(t *testing.T) { checkOffers(t, stage) })
 	}
 }
 
-func checkTripRestart(t *testing.T, stage string) {
+func checkOffers(t *testing.T, stage string) {
 	db, _ := testDatabase(t)
 	h := routes(db, testVersions(t, "demo-v1"))
 	const url = "https://demo.test/api/v1/adventure"
@@ -118,6 +118,27 @@ func checkTripRestart(t *testing.T, stage string) {
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &offers) != nil || offers.Revision != 1 || len(offers.Offers) != 3 ||
 		offers.Dictionaries == nil || offers.Dictionaries.CatalogVersion != "demo-v1" {
 		t.Fatalf("неверный результат поиска, HTTP %d", w.Code)
+	}
+	if stage == "damaged" {
+		ctx := t.Context()
+		_, err := db.ExecContext(ctx, `UPDATE adventures SET state = JSON_SET(state, '$.selection.envelopes', JSON_ARRAY())
+			WHERE session_hash = ?`, key[:])
+		if err != nil {
+			t.Fatal("не удалось удалить конверты")
+		}
+		var before string
+		if err := db.QueryRowContext(ctx, "SELECT state FROM adventures WHERE session_hash = ?", key[:]).Scan(&before); err != nil {
+			t.Fatal("не удалось прочитать поврежденную выдачу")
+		}
+		get := request("GET", "", "")
+		reset := request("POST", "/restart", `{"revision":1}`)
+		var unchanged bool
+		err = db.QueryRowContext(ctx, `SELECT revision = 1 AND catalog_version = 'demo-v1' AND schema_version = 1
+			AND state = CAST(? AS JSON) FROM adventures WHERE session_hash = ?`, before, key[:]).Scan(&unchanged)
+		if get.Code != 503 || reset.Code != 503 || err != nil || !unchanged {
+			t.Fatalf("поврежденная выдача: GET %d, перезапуск %d, строка сохранена %t", get.Code, reset.Code, unchanged)
+		}
+		return
 	}
 	d.Demo.Adults = 0
 	if search(1).Code != 422 || request("GET", "", "").Body.String() != w.Body.String() {

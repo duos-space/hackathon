@@ -68,7 +68,8 @@ func (a Adventure) answer(fields parameters) model.Command {
 	return func(session model.Session) (model.State, error) { return a.Game.Answer(session, pointID, ids) }
 }
 
-func readCommand(w http.ResponseWriter, r *http.Request, fields parameters) service.ValidationError {
+func readCommand(w http.ResponseWriter, r *http.Request, fields parameters, revision *uint64) service.ValidationError {
+	fields["revision"] = revision
 	invalid := service.ValidationError{"body": "Передайте один JSON-объект с полями команды."}
 	mediaType, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || mediaType != "application/json" || len(r.Header.Values("Content-Type")) != 1 ||
@@ -106,7 +107,10 @@ func readCommand(w http.ResponseWriter, r *http.Request, fields parameters) serv
 	for key := range fields {
 		problems[key] = "Заполните поле."
 	}
-	if problems["revision"] != "" {
+	if *revision > model.MaxRevision {
+		problems["revision"] = "Ревизия не должна превышать 9007199254740991."
+		problems["body"] = problems["revision"]
+	} else if problems["revision"] != "" {
 		problems["body"] = "Передайте целую неотрицательную ревизию."
 	}
 	return problems
@@ -114,6 +118,9 @@ func readCommand(w http.ResponseWriter, r *http.Request, fields parameters) serv
 
 func (a Adventure) command(prepare func(parameters) model.Command) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if a.rejectDuplicateCookies(w, r) {
+			return
+		}
 		key, ok := sessionKey(r)
 		if !ok {
 			a.respond(w, model.Session{}, model.ErrSessionRequired)
@@ -124,9 +131,9 @@ func (a Adventure) command(prepare func(parameters) model.Command) http.HandlerF
 			return
 		}
 		var revision uint64
-		fields := parameters{"revision": &revision}
+		fields := parameters{}
 		apply := prepare(fields)
-		if problems := readCommand(w, r, fields); len(problems) > 0 {
+		if problems := readCommand(w, r, fields, &revision); len(problems) > 0 {
 			a.respond(w, model.Session{}, problems)
 			return
 		}

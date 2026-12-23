@@ -173,6 +173,51 @@ func TestSessionDuplicateCookies(t *testing.T) {
 	}
 }
 
+func TestCommandDuplicateCookies(t *testing.T) {
+	const endpoint = "https://demo.test" + path
+	u, _ := url.Parse(endpoint)
+	command, _ := url.Parse(endpoint + "/restart")
+	for _, extra := range []string{"/", path + "/", command.Path} {
+		t.Run(extra, func(t *testing.T) {
+			store := &testStore{}
+			h := testAdventure(t, store)
+			jar, _ := cookiejar.New(nil)
+			first := send(t, h, httptest.NewRequest("GET", endpoint, nil), 200, "")
+			jar.SetCookies(u, first.Result().Cookies())
+			jar.SetCookies(command, []*http.Cookie{{Name: sessionCookie, Value: strings.Repeat("A", 43), Path: extra}})
+			restart := func(gen string) *http.Request {
+				r := httptest.NewRequest("POST", command.String(), strings.NewReader(`{"revision":7}`))
+				for _, c := range jar.Cookies(command) {
+					r.AddCookie(c)
+				}
+				r.Header.Set(generationHeader, gen)
+				r.Header.Set("Content-Type", "application/json")
+				r.Header.Set("Origin", "https://demo.test")
+				return r
+			}
+			gen := first.Header().Get(generationHeader)
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, restart(gen))
+			if w.Code != 401 || store.changes != 0 || store.creates != 1 {
+				t.Fatal("команда с дубликатом затронула сессию")
+			}
+			jar.SetCookies(command, w.Result().Cookies())
+			r := httptest.NewRequest("GET", endpoint, nil)
+			for _, c := range jar.Cookies(u) {
+				r.AddCookie(c)
+			}
+			restored := send(t, h, r, 200, "")
+			if restored.Header().Get(generationHeader) != gen || store.creates != 1 {
+				t.Fatal("GET не восстановил исходную сессию")
+			}
+			after := send(t, h, restart(gen), 200, "")
+			if store.changes != 1 || !strings.Contains(after.Body.String(), `"revision":8`) {
+				t.Fatal("перезапуск не изменил исходную сессию")
+			}
+		})
+	}
+}
+
 func TestRestartValidation(t *testing.T) {
 	const valid = `{"revision":0}`
 	store := &testStore{state: model.State{Stage: "travelling", Position: 3, RouteID: "internal"}}
@@ -188,7 +233,7 @@ func TestRestartValidation(t *testing.T) {
 		return r
 	}
 	for _, body := range []string{"", "null", "{}", "[]", `{"revision":null}`, `{"revision":-1}`,
-		`{"revision":0.5}`, `{"revision":"0"}`, `{"revision":18446744073709551616}`, `{"REVISION":0}`,
+		`{"revision":9007199254740992}`, `{"revision":0.5}`, `{"revision":"0"}`, `{"revision":18446744073709551616}`, `{"REVISION":0}`,
 		`{"revision":0,"revision":1}`, `{"revision":0,"private":1}`, `{"revision":0,`, valid + "{}", valid + "x",
 		valid + strings.Repeat(" ", maxCommandBytes-len(valid)+1)} {
 		send(t, h, request(body), 422, "validation_error")

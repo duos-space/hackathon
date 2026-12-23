@@ -222,6 +222,22 @@ func TestMySQLSessions(t *testing.T) {
 	h = routes(db, versions)
 	check(request(cookie, ""), 200, "", 3)
 
+	const maxRevision = 1<<53 - 1
+	if _, err := db.ExecContext(ctx, "UPDATE adventures SET revision = ? WHERE session_hash = ?", maxRevision-1, key[:]); err != nil {
+		t.Fatal("не удалось подготовить граничную ревизию")
+	}
+	check(request(cookie, `{"revision":9007199254740990}`), 200, "", maxRevision)
+	check(request(cookie, `{"revision":9007199254740991}`), 503, "unavailable", 0)
+	check(request(cookie, ""), 200, "", maxRevision)
+	if _, err := db.ExecContext(ctx, "UPDATE adventures SET revision = ? WHERE session_hash = ?", maxRevision+1, key[:]); err != nil {
+		t.Fatal("не удалось подготовить недопустимую ревизию")
+	}
+	check(request(cookie, ""), 503, "unavailable", 0)
+	check(request(cookie, restart), 503, "unavailable", 0)
+	if _, err := db.ExecContext(ctx, "UPDATE adventures SET revision = 3 WHERE session_hash = ?", key[:]); err != nil {
+		t.Fatal("не удалось восстановить тестовую ревизию")
+	}
+
 	// Берем открываемую точку закрепленной версии, чтобы проверять именно
 	// конфликт полей результата, а не ошибку неизвестного маршрута.
 	v, err := versions.Version(pinned)

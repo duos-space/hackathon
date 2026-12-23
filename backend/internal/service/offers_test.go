@@ -110,6 +110,17 @@ func TestRankBeforeCityLimit(t *testing.T) {
 	if !slices.Equal(ids, []string{"offer-vladimir", "fourth", "second"}) {
 		t.Fatal(ids)
 	}
+	if !a.ValidState(c.CurrentVersion(), state) {
+		t.Fatal("три конверта из четырех городов должны восстанавливаться")
+	}
+	all := state.Selection.Envelopes
+	for n := range len(all) {
+		state.Selection.Envelopes = all[:n]
+		if a.ValidState(c.CurrentVersion(), state) {
+			t.Fatalf("принята неполная выдача из %d конвертов", n)
+		}
+	}
+	state.Selection.Envelopes = all
 	// Повтор города с другим ID должен блокировать восстановление.
 	state.Selection.Envelopes[0].CatalogOfferID = "offer-yaroslavl"
 	if a.ValidState(c.CurrentVersion(), state) {
