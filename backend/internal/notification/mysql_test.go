@@ -220,6 +220,93 @@ func urgentEvent(t *testing.T, db *sql.DB) (Event, int64) {
 	return e, key
 }
 
+func claimDelivery(t *testing.T, w Worker, channel string) (Event, job) {
+	t.Helper()
+	e, key := urgentEvent(t, w.DB)
+	if channel == "call" {
+		expire(t, w.DB, key)
+		process(t, w, true)
+		transaction(t, w.DB, func(tx *sql.Tx) error { return RequestCall(t.Context(), tx, key) })
+	}
+	j, err := w.claim(t.Context())
+	if err != nil || j == nil || j.channel != channel || j.key != key {
+		t.Fatalf("не удалось закрепить %s: %v", channel, err)
+	}
+	return e, *j
+}
+
+func TestMySQLRestart(t *testing.T) {
+	db := database(t)
+	for _, channel := range []string{"sms", "call"} {
+		for _, stage := range []string{"before_send", "lost_response"} {
+			t.Run(channel+"/"+stage, func(t *testing.T) {
+				p := &fakeProvider{result: Result{"accepted", "test-sid"}}
+				first := Worker{db, p}
+				_, j := claimDelivery(t, first, channel)
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				if stage == "before_send" {
+					cancel()
+				} else {
+					// Провайдер получил запрос. Сервер остановился до записи ответа.
+					p.beforeReturn = cancel
+				}
+				if err := first.dispatch(ctx, j); !errors.Is(err, context.Canceled) {
+					t.Fatalf("ожидалась отмена контекста, получено %v", err)
+				}
+				p.beforeReturn = nil
+				second := Worker{db, p}
+				process(t, second, false)
+				if stage == "before_send" {
+					if p.sms.Load()+p.calls.Load() != 0 {
+						t.Fatal("запрос до начала отправки")
+					}
+					execSQL(t, db, "UPDATE notification_deliveries SET due_at=UTC_TIMESTAMP(6) WHERE notification_id=? AND due_at IS NOT NULL", j.key)
+					next, err := second.claim(t.Context())
+					if err != nil || next == nil || next.key != j.key || next.channel != channel || next.version <= j.version {
+						t.Fatalf("задание не получило новую версию после перезапуска: %v", err)
+					}
+					if err := first.dispatch(t.Context(), j); err != nil {
+						t.Fatal(err)
+					}
+					if p.sms.Load()+p.calls.Load() != 0 {
+						t.Fatal("прежний обработчик отправил запрос после повторного захвата")
+					}
+					if err := second.dispatch(t.Context(), *next); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := first.dispatch(t.Context(), j); err != nil {
+					t.Fatal(err)
+				}
+				if channel == "call" {
+					transaction(t, db, func(tx *sql.Tx) error { return RequestCall(t.Context(), tx, j.key) })
+				} else {
+					expire(t, db, j.key)
+					process(t, second, true)
+				}
+				process(t, second, false)
+				tasks(t, db, 1)
+				var status string
+				if err := db.QueryRow("SELECT status FROM notification_deliveries WHERE notification_id=? AND channel=?", j.key, channel).Scan(&status); err != nil {
+					t.Fatal(err)
+				}
+				want := "accepted"
+				if stage == "lost_response" {
+					want = "unknown"
+				}
+				calls := p.sms.Load()
+				if channel == "call" {
+					calls = p.calls.Load()
+				}
+				if status != want || calls != 1 || p.sms.Load()+p.calls.Load() != 1 {
+					t.Fatalf("статус %s вместо %s, SMS %d, звонков %d", status, want, p.sms.Load(), p.calls.Load())
+				}
+			})
+		}
+	}
+}
+
 func TestMySQLStaleClaim(t *testing.T) {
 	db := database(t)
 	for _, tc := range []struct{ channel, change string }{
@@ -227,23 +314,10 @@ func TestMySQLStaleClaim(t *testing.T) {
 	} {
 		t.Run(tc.channel+"/"+tc.change, func(t *testing.T) {
 			ctx := t.Context()
-			e, key := urgentEvent(t, db)
 			p := &fakeProvider{result: Result{"accepted", "test-sid"}}
 			w := Worker{db, p}
-			if tc.channel == "call" {
-				expire(t, db, key)
-				process(t, w, true)
-				transaction(t, db, func(tx *sql.Tx) error { return RequestCall(ctx, tx, key) })
-			}
-			// Зафиксировать захват до смены состояния, как после первого COMMIT обработчика.
-			j := job{key: key, channel: tc.channel, version: 1, status: "created", phone: e.Phone, code: e.Type}
-			if err := db.QueryRow("SELECT deadline FROM order_notifications WHERE id=?", key).Scan(&j.deadline); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := db.Exec(`UPDATE notification_deliveries SET version=1,status='unknown',
-				due_at=UTC_TIMESTAMP(6)+INTERVAL 10 SECOND WHERE notification_id=? AND channel=?`, key, j.channel); err != nil {
-				t.Fatal(err)
-			}
+			e, j := claimDelivery(t, w, tc.channel)
+			key := j.key
 			switch tc.change {
 			case "resolve":
 				transaction(t, db, func(tx *sql.Tx) error { return Resolve(ctx, tx, e.OrderID, e.RecipientID, e.EventID) })
@@ -324,7 +398,7 @@ func TestMySQLResponseAfterResolve(t *testing.T) {
 
 func TestMySQLDelivery(t *testing.T) {
 	db := database(t)
-	for _, mode := range []string{"confirmed", "timeout", "crash", "expired", "resolved", "unverified", "foreign", "disabled"} {
+	for _, mode := range []string{"confirmed", "timeout", "legacy_unknown", "expired", "resolved", "unverified", "foreign", "disabled"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx := t.Context()
 			e := testEvent(t, db)
@@ -352,8 +426,8 @@ func TestMySQLDelivery(t *testing.T) {
 			if mode == "expired" {
 				expire(t, db, key)
 			}
-			if mode == "crash" {
-				// Restart with a committed claim whose provider response never reached MySQL.
+			if mode == "legacy_unknown" {
+				// Старая сборка могла сохранить unknown еще до запроса. Не повторяем его вслепую.
 				execSQL(t, db, `UPDATE notification_deliveries SET status='unknown',version=1 WHERE notification_id=?`, key)
 			}
 			results := make(chan error, 2)

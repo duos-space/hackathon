@@ -45,12 +45,26 @@ func (w Worker) Run(ctx context.Context) {
 	}
 }
 
-// ProcessOne commits the claim before crossing the network. The test API cannot
-// look up a lost response, so an expired claim must never replay a POST.
 func (w Worker) ProcessOne(ctx context.Context) (bool, error) {
-	tx, err := w.DB.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	j, err := w.claim(ctx)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
 	if err != nil {
 		return false, err
+	}
+	if j == nil {
+		return true, nil
+	}
+	return true, w.dispatch(ctx, *j)
+}
+
+// claim возвращает sql.ErrNoRows для пустой очереди и nil без ошибки,
+// если задание обработано в транзакции и запрос к провайдеру не нужен.
+func (w Worker) claim(ctx context.Context) (*job, error) {
+	tx, err := w.DB.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return nil, err
 	}
 	defer tx.Rollback()
 	var j job
@@ -61,49 +75,48 @@ func (w Worker) ProcessOne(ctx context.Context) (bool, error) {
  WHERE d.due_at<=UTC_TIMESTAMP(6) AND n.active
  ORDER BY d.due_at,d.notification_id,d.channel LIMIT 1 FOR UPDATE SKIP LOCKED`).
 		Scan(&j.key, &j.channel, &j.version, &j.status, &j.phone, &j.code, &j.deadline, &now)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	if j.channel == "sms" && !now.Before(j.deadline) {
 		// One durable contact task, independent of ticket issuance.
 		_, err = tx.ExecContext(ctx, `UPDATE order_notifications SET manager_at=? WHERE id=? AND manager_at IS NULL`, now, j.key)
 		if err != nil {
-			return false, err
+			return nil, err
 		}
 		// Задача менеджеру не отменяет уже начатую попытку отправки.
 		_, err = tx.ExecContext(ctx, `UPDATE notification_deliveries SET due_at=NULL,
 			status=IF(status='created','failed',status) WHERE notification_id=? AND channel='sms'`, j.key)
 		if err != nil {
-			return false, err
+			return nil, err
 		}
-		return true, tx.Commit()
+		return nil, tx.Commit()
 	}
 	if j.status != "created" {
-		// Lease expired after a crash. Wait for the SMS deadline without resending.
+		// Запрос уже мог уйти. Даже при неизвестном результате не повторяем POST.
 		_, err = tx.ExecContext(ctx, `UPDATE notification_deliveries SET version=version+1,
  due_at=IF(channel='sms',?,NULL) WHERE notification_id=? AND channel=?`, j.deadline, j.key, j.channel)
 		if err != nil {
-			return false, err
+			return nil, err
 		}
-		return true, tx.Commit()
+		return nil, tx.Commit()
 	}
 	lease := now.Add(10 * time.Second)
 	if j.channel == "sms" && lease.After(j.deadline) {
 		lease = j.deadline
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE notification_deliveries SET status='unknown',version=version+1,
- due_at=? WHERE notification_id=? AND channel=?`, lease, j.key, j.channel)
+	// До последней проверки сохраняем created. После сбоя новый обработчик
+	// сможет заново закрепить задание, а прежняя версия потеряет силу.
+	_, err = tx.ExecContext(ctx, `UPDATE notification_deliveries SET version=version+1,
+		due_at=? WHERE notification_id=? AND channel=?`, lease, j.key, j.channel)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	if err = tx.Commit(); err != nil {
-		return false, err
+		return nil, err
 	}
 	j.version++
-	return true, w.dispatch(ctx, j)
+	return &j, nil
 }
 
 func (w Worker) dispatch(ctx context.Context, j job) error {
@@ -111,8 +124,8 @@ func (w Worker) dispatch(ctx context.Context, j job) error {
 	// отправку с этой версией. Сетевой вызов выполняется без блокировки БД.
 	start, err := w.DB.ExecContext(ctx, `UPDATE notification_deliveries d
 		JOIN order_notifications n ON n.id=d.notification_id
-		SET d.version=d.version+1, d.due_at=IF(d.channel='sms',n.deadline,NULL)
-		WHERE d.notification_id=? AND d.channel=? AND d.version=? AND d.status='unknown'
+		SET d.status='unknown', d.version=d.version+1, d.due_at=IF(d.channel='sms',n.deadline,NULL)
+		WHERE d.notification_id=? AND d.channel=? AND d.version=? AND d.status='created'
 			AND d.due_at>UTC_TIMESTAMP(6) AND n.active AND n.demo_phone=? AND n.event_type=?
 			AND ((d.channel='sms' AND n.manager_at IS NULL AND n.deadline=? AND n.deadline>UTC_TIMESTAMP(6))
 				OR (d.channel='call' AND n.manager_at IS NOT NULL))`,
