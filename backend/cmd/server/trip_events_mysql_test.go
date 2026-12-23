@@ -53,23 +53,21 @@ func TestMySQLTripEvents(t *testing.T) {
 	}
 	db, _ := testDatabase(t)
 	versions := bundledCatalog(t)
-	// Временные проекции #49 существуют только на этом соединении и не
-	// изменяют таблицы аккаунтов, даже если они уже есть на стенде.
-	db.SetMaxOpenConns(1)
 	exec := func(query string, args ...any) {
 		t.Helper()
 		if _, err := db.ExecContext(t.Context(), query, args...); err != nil {
 			t.Fatal(err)
 		}
 	}
-	exec("CREATE TEMPORARY TABLE accounts(id INT PRIMARY KEY,role VARCHAR(16),deleted_at DATETIME)")
 	var busy bool
 	if err := db.QueryRow("SELECT EXISTS(SELECT 1 FROM trip_connections)").Scan(&busy); err != nil || busy {
 		t.Fatal("для проверки нужна пустая таблица trip_connections на одноразовой БД")
 	}
-	exec("CREATE TEMPORARY TABLE account_sessions(token_hash BINARY(32) PRIMARY KEY,account_id INT,trip_id CHAR(32) NULL,expires_at DATETIME(6),idle_expires_at DATETIME(6))")
-	exec("CREATE TEMPORARY TABLE account_trips(id VARBINARY(128) PRIMARY KEY,account_id INT,session_hash BINARY(32),schema_version INT,revision BIGINT,catalog_version VARCHAR(64),state JSON,updated_at DATETIME(6))")
-	exec("INSERT INTO accounts VALUES(1,'user',NULL),(2,'user',NULL)")
+	ownerID, otherID, tripID := rand.Text(), rand.Text(), rand.Text()
+	for _, id := range []string{ownerID, otherID} {
+		exec("INSERT INTO accounts(id,login,password_hash,role,permissions) VALUES(?,?,RANDOM_BYTES(32),'user',JSON_ARRAY())", id, id)
+		defer db.Exec("DELETE FROM accounts WHERE id=?", id)
+	}
 	token := func() (string, [32]byte) {
 		b := make([]byte, 32)
 		rand.Read(b)
@@ -79,13 +77,17 @@ func TestMySQLTripEvents(t *testing.T) {
 	owner, hash := token()
 	other, otherHash := token()
 	guest, key := token()
-	const ownerSession = "INSERT INTO account_sessions VALUES(?,1,'trip-01',UTC_TIMESTAMP()+INTERVAL 1 DAY,UTC_TIMESTAMP()+INTERVAL 1 HOUR)"
-	exec(ownerSession, hash[:])
-	exec("INSERT INTO account_sessions VALUES(?,2,NULL,UTC_TIMESTAMP()+INTERVAL 1 DAY,UTC_TIMESTAMP()+INTERVAL 1 HOUR)", otherHash[:])
 	exec(`INSERT INTO adventures(session_hash,revision,schema_version,catalog_version,state)
  VALUES(?,3,1,'demo-v1','{"stage":"travelling","routeId":"rail-north","position":0}')`, key[:])
 	defer db.Exec("DELETE FROM adventures WHERE session_hash=?", key[:])
-	exec("INSERT INTO account_trips SELECT 'trip-01',1,session_hash,schema_version,revision,catalog_version,state,updated_at FROM adventures WHERE session_hash=?", key[:])
+	exec(`INSERT INTO account_trips(id,account_id,session_hash,schema_version,revision,catalog_version,state,updated_at)
+ SELECT ?,?,session_hash,schema_version,revision,catalog_version,state,updated_at FROM adventures WHERE session_hash=?`, tripID, ownerID, key[:])
+	defer db.Exec("DELETE FROM account_trips WHERE id=?", tripID)
+	const sessionSQL = `INSERT INTO account_sessions(token_hash,account_id,trip_id,offline_binding,expires_at,idle_expires_at)
+ VALUES(?,?,?,?,UTC_TIMESTAMP()+INTERVAL 1 DAY,UTC_TIMESTAMP()+INTERVAL 1 HOUR)`
+	exec(sessionSQL, hash[:], ownerID, tripID, rand.Text())
+	defer db.Exec("DELETE FROM account_sessions WHERE account_id IN (?,?)", ownerID, otherID)
+	exec(sessionSQL, otherHash[:], otherID, nil, rand.Text())
 	h := withTripEvents(t.Context(), routes(db, versions), db, versions, "")
 	server := httptest.NewServer(h)
 	defer server.Close()
@@ -105,7 +107,10 @@ func TestMySQLTripEvents(t *testing.T) {
 	}
 	dial("", server.URL, 401)
 	dial(owner, "https://other.invalid", 403)
-	const sub = `{"type":"subscribe","tripId":"trip-01","after":0}`
+	subscribe := func(after int) string {
+		return fmt.Sprintf(`{"type":"subscribe","tripId":"%s","after":%d}`, tripID, after)
+	}
+	sub := subscribe(0)
 	send := func(ws *websocket.Conn, msg string) {
 		t.Helper()
 		if err := ws.WriteMessage(websocket.TextMessage, []byte(msg)); err != nil {
@@ -137,14 +142,6 @@ func TestMySQLTripEvents(t *testing.T) {
 		if w.Code != status {
 			t.Fatalf("advance %d: %d", rev, w.Code)
 		}
-		// Только гостевая версия до #95 требует имитации записи владельца.
-		// С появлением токена аккаунта в команде проверяем саму транзакцию.
-		type guestCommands interface {
-			Change(context.Context, [32]byte, uint64, model.Command) (model.Session, error)
-		}
-		if _, guestOnly := any(repository.Sessions{}).(guestCommands); guestOnly && status == 200 {
-			exec(`UPDATE account_trips t JOIN adventures a ON t.session_hash=a.session_hash SET t.revision=a.revision,t.state=a.state,t.updated_at=a.updated_at WHERE a.session_hash=?`, key[:])
-		}
 	}
 	read := func(ws *websocket.Conn, i int) string {
 		t.Helper()
@@ -155,7 +152,7 @@ func TestMySQLTripEvents(t *testing.T) {
 			OccurredAt                   time.Time
 			Coordinates                  model.Coordinate
 		}
-		if err != nil || json.Unmarshal(raw, &event) != nil || event.Type != "position" || event.TripID != "trip-01" || event.Sequence != i || event.Position != i || event.Revision != i+3 || event.PointID != fmt.Sprint("p", i) || event.OccurredAt.IsZero() || event.Coordinates.Lat < 50 {
+		if err != nil || json.Unmarshal(raw, &event) != nil || event.Type != "position" || event.TripID != tripID || event.Sequence != i || event.Position != i || event.Revision != i+3 || event.PointID != fmt.Sprint("p", i) || event.OccurredAt.IsZero() || event.Coordinates.Lat < 50 {
 			t.Fatalf("неверное событие %d: %+v, %v", i, event, err)
 		}
 		return strings.TrimSpace(string(raw))
@@ -167,7 +164,7 @@ func TestMySQLTripEvents(t *testing.T) {
 	advance(4, 200)
 	snapshot := func(account string, status int) int {
 		t.Helper()
-		req := httptest.NewRequest("GET", "/api/v1/trips/trip-01/position", nil)
+		req := httptest.NewRequest("GET", "/api/v1/trips/"+tripID+"/position", nil)
 		req.AddCookie(&http.Cookie{Name: "account_session", Value: account})
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, req)
@@ -194,7 +191,7 @@ func TestMySQLTripEvents(t *testing.T) {
 		advance(rev, 200)
 	}
 	ws = dial(owner, server.URL, 101)
-	send(ws, `{"type":"subscribe","tripId":"trip-01","after":2}`)
+	send(ws, subscribe(2))
 	read(ws, 3)
 	read(ws, 4)
 	last := read(ws, 5)
@@ -231,14 +228,7 @@ func TestMySQLTripEvents(t *testing.T) {
 	}
 	call("CONNECT", "", "", 403)
 	call("CONNECT", "", gw.Secret, 200)
-	exec("DELETE FROM account_sessions WHERE token_hash=?", hash[:])
-	call("MESSAGE", sub, gw.Secret, 403)
-	if <-client.closed != id {
-		t.Fatal("после выхода подписка осталась открыта")
-	}
-	exec(ownerSession, hash[:])
-	call("CONNECT", "", gw.Secret, 200)
-	call("MESSAGE", `{"type":"subscribe","tripId":"trip-01","after":4}`, gw.Secret, 200)
+	call("MESSAGE", subscribe(4), gw.Secret, 200)
 	select {
 	case frame := <-client.sent:
 		if frame != id+":"+last {
@@ -262,7 +252,7 @@ func TestMySQLTripEvents(t *testing.T) {
 	client.failSend.Store(true)
 	client.failDisconnect.Store(true)
 	call("CONNECT", "", gw.Secret, 200)
-	call("MESSAGE", `{"type":"subscribe","tripId":"trip-01","after":4}`, gw.Secret, 200)
+	call("MESSAGE", subscribe(4), gw.Secret, 200)
 	waitClose := func() {
 		t.Helper()
 		select {
@@ -305,7 +295,30 @@ func TestMySQLTripEvents(t *testing.T) {
 	if len(client.sent) != 1 || <-client.sent != id+":"+last {
 		t.Fatal("ожидался ровно один Send перед двумя попытками Disconnect")
 	}
-	// Закрытие неподписанного соединения тоже переживает ошибку шлюза.
+	// После выхода до подписки первый Disconnect не дошел до шлюза.
+	client.failDisconnect.Store(true)
+	call("CONNECT", "", gw.Secret, 200)
+	logout := httptest.NewRequest("DELETE", "https://demo.test/api/v1/session", nil)
+	logout.Header.Set("Origin", "https://demo.test")
+	logout.AddCookie(&http.Cookie{Name: "account_session", Value: owner})
+	response := httptest.NewRecorder()
+	h.ServeHTTP(response, logout)
+	if response.Code != http.StatusNoContent {
+		t.Fatalf("выход: %d", response.Code)
+	}
+	call("MESSAGE", sub, gw.Secret, 403)
+	waitClose()
+	// Сдвигаем оба срока, сохраняя их реальное соотношение.
+	exec("UPDATE trip_connections SET next_poll=next_poll-INTERVAL 16 SECOND,expires_at=expires_at-INTERVAL 16 SECOND WHERE connection_id=?", id)
+	waitClose()
+	waitRemoved()
+	if len(client.sent) != 0 || len(client.closed) != 0 {
+		t.Fatal("после выхода нужен только один повтор Disconnect")
+	}
+
+	// Отдельно проверяем окончательное истечение срока при отказе шлюза.
+	owner, hash = token()
+	exec(sessionSQL, hash[:], ownerID, tripID, rand.Text())
 	client.failDisconnect.Store(true)
 	call("CONNECT", "", gw.Secret, 200)
 	call("MESSAGE", "{}", gw.Secret, 403)

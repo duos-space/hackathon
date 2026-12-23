@@ -43,10 +43,13 @@ func (c Connections) Bind(ctx context.Context, id, trip string, after int) error
 	return err
 }
 
-// Повторный MESSAGE не отменяет закрытие и не сдвигает срок повтора.
+// С момента закрытия expires_at ограничивает только повторы Disconnect.
+// Срок подписки (10 секунд после CONNECT) может уже истечь до первой попытки.
+// Повторный MESSAGE не продлевает закрытие.
 func (c Connections) BeginClose(ctx context.Context, id string) (bool, error) {
 	result, err := c.DB.ExecContext(ctx, `UPDATE trip_connections
- SET closing=TRUE,next_poll=UTC_TIMESTAMP(6)+INTERVAL 15 SECOND
+ SET closing=TRUE,expires_at=UTC_TIMESTAMP(6)+INTERVAL 1 MINUTE,
+ next_poll=UTC_TIMESTAMP(6)+INTERVAL 15 SECOND
  WHERE connection_id=? AND NOT closing`, id)
 	if err != nil {
 		return false, err
