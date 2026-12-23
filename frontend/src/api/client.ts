@@ -7,6 +7,7 @@ const generationHeader = 'X-Adventure-Generation'
 type Pending = 'read' | Command['action'] | null
 type Snapshot = {
   adventure?: Adventure
+  generation?: string
   pending: Pending
   warning: string
   sessionVersion: number
@@ -64,7 +65,6 @@ function failureMessage(action?: Command['action']) {
 export function createAdventureClient() {
   let state: Snapshot = { pending: null, warning: '', sessionVersion: 0, readVersion: 0, paused: true }
   let active: AbortController | undefined
-  let generation: string | undefined
   const listeners = new Set<() => void>()
 
   function publish(change: Partial<Snapshot>) {
@@ -76,6 +76,7 @@ export function createAdventureClient() {
 
   async function request(command?: Command): Promise<Errors | undefined> {
     const previous = state.adventure
+    const generation = state.generation
     const controller = new AbortController()
     active = controller
     const action = command?.action
@@ -144,8 +145,7 @@ export function createAdventureClient() {
         publish({ warning: 'Получен устаревший ответ. Обновите данные. Если сессия завершилась, перезагрузите страницу.' })
         return
       }
-      generation = nextGeneration
-      publish({ adventure: next, warning: '', readVersion: state.readVersion + (command ? 0 : 1) })
+      publish({ adventure: next, generation: nextGeneration, warning: '', readVersion: state.readVersion + (command ? 0 : 1) })
     } catch (error) {
       if (active !== controller) return
       publish({ warning: error instanceof WebLocksUnavailable ? error.message : failureMessage(action) })
