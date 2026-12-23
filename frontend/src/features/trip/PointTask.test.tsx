@@ -1,7 +1,7 @@
 import { act, fireEvent, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
-import { newSessionResponse } from '@/test/adventure'
+import { generation, newSessionResponse } from '@/test/adventure'
 import { openTrip, tripResponse } from '@/test/trip'
 import travelling from '../../../../docs/api/fixtures/travelling.json'
 import finished from '../../../../docs/api/fixtures/finished.json'
@@ -52,6 +52,7 @@ it('отправляет single один раз, позволяет исправ
   expect(check).toBeDisabled()
   expect(request).toHaveBeenCalledTimes(2)
   expect(request).toHaveBeenLastCalledWith(endpoint + '/answer', expect.objectContaining({
+    headers: expect.objectContaining({ 'X-Adventure-Generation': generation }),
     method: 'POST', body: JSON.stringify({ pointId: 'p1', answerIds: ['a'], revision: 9 }),
   }))
   await act(async () => pending.resolve(Response.json(wrong)))
@@ -308,6 +309,32 @@ it('сохраняет запоздалую ошибку моста при ош�
   expect(screen.queryByRole('alert')).toBeNull()
   fireEvent.click(button('К маршруту'))
   expect(screen.getByRole('alert')).toHaveTextContent(/Зимний лес.*Ошибка леса/)
+})
+
+it.each(['incorrect', '422'])('после %s удержание Enter не меняет порядок, а новое нажатие перемещает один раз', async kind => {
+  const user = userEvent.setup()
+  const request = await open(travelling, 'Снежный мост')
+  const pending = Promise.withResolvers<Response>()
+  request.mockReturnValueOnce(pending.promise)
+  submit().focus()
+  await user.keyboard('{Enter>}')
+  await act(async () => pending.resolve(kind === '422'
+    ? Response.json({ fields: { answerIds: 'Исправьте порядок' } }, { status: 422 })
+    : Response.json(answered(travelling, 2, 'incorrect'))))
+
+  const down = button('Тишина, переместить вниз')
+  expect(down).toHaveFocus()
+  const order = () => within(screen.getByRole('dialog')).getAllByRole('listitem')
+  // jsdom не создает click для keydown. Воспроизводим действие браузера, если оно не отменено.
+  if (fireEvent.keyDown(down, { key: 'Enter', code: 'Enter', repeat: true })) fireEvent.click(down)
+  expect(order()[0]).toHaveTextContent('Тишина')
+  expect(screen.getByText(kind === '422' ? /Исправьте порядок/ : /Пока неверно/)).toBeVisible()
+  expect(request).toHaveBeenCalledTimes(2)
+
+  await user.keyboard('{/Enter}{Enter}')
+  expect(order()[1]).toHaveTextContent('Тишина')
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(request).toHaveBeenCalledTimes(2)
 })
 
 it.each(['incorrect', '422'])('после %s возвращает фокус к перестановке и позволяет повтор без мыши', async kind => {

@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { ArrowDown, ArrowUp, MailCheck, RotateCcw } from 'lucide-react'
 import { Dialog } from 'radix-ui'
 import type { Postcard, Task } from '@/api/adventure'
@@ -19,6 +19,11 @@ const instructions = {
   single: 'Выберите один ответ',
   multiple: 'Отметьте все верные ответы',
   order: 'Расставьте по порядку с помощью стрелок',
+}
+
+// Фокус может перейти с отправки на стрелку до отпускания клавиши.
+function preventRepeatedActivation(event: KeyboardEvent<HTMLButtonElement>) {
+  if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault()
 }
 
 function OrderOptions({ options, onChange }: {
@@ -48,10 +53,12 @@ function OrderOptions({ options, onChange }: {
           <span className="flex-1">{text}</span>
           <div className="flex">
             <Button size="icon" variant="ghost" aria-label={text + ', переместить вверх'}
+              onKeyDown={preventRepeatedActivation}
               aria-disabled={index === 0} onClick={e => move(index, -1, e.currentTarget)}>
               <ArrowUp size={19} aria-hidden="true" />
             </Button>
             <Button size="icon" variant="ghost" aria-label={text + ', переместить вниз'}
+              onKeyDown={preventRepeatedActivation}
               aria-disabled={index === options.length - 1} onClick={e => move(index, 1, e.currentTarget)}>
               <ArrowDown size={19} aria-hidden="true" />
             </Button>
@@ -149,9 +156,7 @@ export function PointTask({ task, card, blocked, answering, error, onEdit, recov
       <div className="mt-5 flex flex-wrap gap-2">
         {!card && (
           <Button size="sm" disabled={blocked || !selection.length} className="grow"
-            onKeyDown={event => {
-              if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault()
-            }}
+            onKeyDown={preventRepeatedActivation}
             onClick={event => { if (event.detail < 2) submit(event.currentTarget) }}>
             {answering ? 'Проверяем ответ…' : 'Проверить ответ'}
           </Button>

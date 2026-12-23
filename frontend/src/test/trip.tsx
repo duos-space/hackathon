@@ -2,11 +2,9 @@ import { StrictMode } from 'react'
 import { act, render } from '@testing-library/react'
 import { vi } from 'vitest'
 import { App } from '@/App'
+import { readResponse } from './adventure'
 
-// Снимки GET совместимы и с проверкой поколения сессии в API 0.3.
-export function tripResponse(state: object) {
-  return Response.json(state, { headers: { 'X-Adventure-Generation': 'a'.repeat(43) } })
-}
+export const tripResponse = readResponse
 
 export async function openTrip(state: object) {
   const request = vi.fn<typeof fetch>().mockResolvedValueOnce(tripResponse(state))
