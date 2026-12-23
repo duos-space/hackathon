@@ -11,7 +11,7 @@ import (
 
 // Bind и Change сериализуются на одной строке adventures. Уникальный ключ
 // дополнительно запрещает создание двух поездок из одного выбора.
-func (s Sessions) Bind(ctx context.Context, tx *sql.Tx, key [32]byte, revision uint64, accountID string) (string, error) {
+func (s Sessions) Bind(ctx context.Context, tx *sql.Tx, key [32]byte, revision uint64, accountID string, previous [32]byte) (string, error) {
 	game, err := s.scan(tx.QueryRowContext(ctx, selectSession+" FOR UPDATE", key[:]))
 	if errors.Is(err, model.ErrSessionRequired) {
 		return "", model.ErrRevisionConflict
@@ -27,6 +27,13 @@ func (s Sessions) Bind(ctx context.Context, tx *sql.Tx, key [32]byte, revision u
 	if err == nil {
 		if owner != accountID {
 			return "", model.ErrForbidden
+		}
+		// Повтор с ротацией токена допустим только для еще активной привязки.
+		if err := requireTripSession(ctx, tx, previous, owner, id); err != nil {
+			if errors.Is(err, model.ErrSessionRequired) {
+				return "", model.ErrRevisionConflict
+			}
+			return "", err
 		}
 		return id, nil
 	}
@@ -49,18 +56,16 @@ func lockedTrip(ctx context.Context, tx *sql.Tx, key, token [32]byte) (string, e
 	if err != nil {
 		return "", err
 	}
-	var expires, idle time.Time
-	err = tx.QueryRowContext(ctx, `SELECT expires_at,idle_expires_at FROM account_sessions
- WHERE token_hash=? AND account_id=? FOR SHARE`, token[:], owner).Scan(&expires, &idle)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", model.ErrSessionRequired
+	return id, requireTripSession(ctx, tx, token, owner, id)
+}
+
+// Новая сессия того же владельца не наследует выбор из старой вкладки.
+func requireTripSession(ctx context.Context, tx *sql.Tx, token [32]byte, owner, id string) error {
+	var session model.AccountSession
+	err := tx.QueryRowContext(ctx, `SELECT expires_at,idle_expires_at FROM account_sessions
+		WHERE token_hash=? AND account_id=? AND trip_id=? FOR UPDATE`, token[:], owner, id).Scan(&session.ExpiresAt, &session.IdleExpiresAt)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && !session.Active(time.Now()) {
+		return model.ErrSessionRequired
 	}
-	if err != nil {
-		return "", err
-	}
-	now := time.Now()
-	if !now.Before(expires) || !now.Before(idle) {
-		return "", model.ErrSessionRequired
-	}
-	return id, nil
+	return err
 }

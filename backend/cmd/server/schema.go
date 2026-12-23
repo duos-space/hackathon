@@ -30,8 +30,13 @@ SELECT
     AND (SELECT COUNT(*) = 4 FROM information_schema.columns WHERE table_schema=DATABASE()
         AND ((table_name='account_trips' AND column_name IN ('order_id','order_status','past'))
           OR (table_name='passengers' AND column_name='display_name')))
-    AND (SELECT COUNT(*) = 18 FROM information_schema.tables
+    AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE()
+        AND table_name='account_sessions' AND column_name='trip_id' AND column_type='char(32)' AND is_nullable='YES')
+    AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE()
+        AND table_name='manager_audit' AND column_name='action' AND column_type LIKE '%''list''%')
+    AND (SELECT COUNT(*) = 20 FROM information_schema.tables
         WHERE table_schema = DATABASE() AND engine = 'InnoDB' AND table_name IN (
+            'order_notifications', 'notification_deliveries',
             'orders', 'quotes', 'passengers', 'services', 'order_slots', 'service_slots', 'tickets',
             'segments', 'flight_segments', 'rail_segments', 'ticket_segments', 'hotel_stays',
             'room_nights', 'fare_lines', 'fees', 'discounts', 'fee_allocations', 'discount_allocations'))

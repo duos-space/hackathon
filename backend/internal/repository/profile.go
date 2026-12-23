@@ -22,6 +22,7 @@ type Profile struct {
 	ctx   context.Context
 	tx    *sql.Tx
 	owner string
+	token [32]byte
 	games Sessions
 }
 
@@ -30,7 +31,7 @@ func (a Accounts) WithProfile(ctx context.Context, token [32]byte, run func(Prof
 		if s.Role != "user" {
 			return model.ErrForbidden
 		}
-		if err := run(Profile{ctx, tx, s.AccountID, a.Games}); err != nil {
+		if err := run(Profile{ctx: ctx, tx: tx, owner: s.AccountID, token: token, games: a.Games}); err != nil {
 			return err
 		}
 		// Срок мог закончиться во время ожидания блокировки поездки.

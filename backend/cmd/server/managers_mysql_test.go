@@ -135,35 +135,76 @@ func TestMySQLManagers(t *testing.T) {
 	}
 
 	first, second := login("manager"), login("manager")
+	remove := path + "/" + manager.ID
+	// Новый ключ занят и при отказе. Его повтор не добавляет второй отказ в журнал.
+	var problem struct{ Code string }
+	expectConflict := func(w *httptest.ResponseRecorder) {
+		t.Helper()
+		problem.Code = ""
+		check(w, 409, &problem)
+		if problem.Code != "key_conflict" {
+			t.Fatalf("ожидался key_conflict, получен %q", problem.Code)
+		}
+	}
+	createConflicts := func() int {
+		t.Helper()
+		var n int
+		if err := db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM manager_audit
+			WHERE actor_id=? AND action='create' AND result='key_conflict'`, owner.AccountID).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	before := createConflicts()
+	for range 2 {
+		expectConflict(request("POST", path, supervisor, "occupied", create))
+	}
+	if n := createConflicts() - before; n != 1 {
+		t.Errorf("занятый логин: записей журнала %d вместо одной", n)
+	}
+	expectConflict(request("DELETE", remove, supervisor, "occupied", ""))
+	expectConflict(request("POST", path, supervisor, "occupied", create))
+	if createConflicts() != before+1 {
+		t.Fatal("смена действия перезаписала исходный отказ")
+	}
+	for _, session := range []*http.Cookie{first, second} {
+		check(request("GET", "/session", session, "", ""), 200, nil)
+	}
+	// Отказ в доступе к объекту также не освобождает ключ для другого действия.
+	check(request("DELETE", path+"/"+owner.AccountID, supervisor, "missing", ""), 403, nil)
+	expectConflict(request("DELETE", remove, supervisor, "missing", ""))
+	check(request("DELETE", path+"/"+owner.AccountID, supervisor, "missing", ""), 403, nil)
 	edit := path + "/" + manager.ID + "/permissions"
 	const grant = `{"permissionsVersion":1,"permissions":["view","edit"]}`
 	check(request("GET", path, first, "", ""), 403, nil)
+	var denied int
+	if err := db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM manager_audit
+		WHERE actor_id=? AND created_at IS NOT NULL AND action='list'
+		AND result='forbidden' AND manager_id IS NULL AND permissions IS NULL`, manager.ID).Scan(&denied); err != nil || denied != 1 {
+		t.Errorf("ожидалась одна запись об отказе в чтении списка без данных менеджеров, получено %d, ошибка %v", denied, err)
+	}
 	check(request("PUT", edit, first, "self", grant), 403, nil)
 	check(request("PUT", edit, supervisor, "invalid", `{"permissionsVersion":1,"permissions":["view","view"]}`), 422, nil)
 
 	// Параллельная запись из двух вкладок с разными ключами одной версии.
-	done := make(chan *httptest.ResponseRecorder, 2)
+	type attempt struct {
+		key string
+		*httptest.ResponseRecorder
+	}
+	done := make(chan attempt, 2)
 	for _, key := range []string{"tab1", "tab2"} {
-		go func() { done <- request("PUT", edit, supervisor, key, grant) }()
+		go func() { done <- attempt{key, request("PUT", edit, supervisor, key, grant)} }()
 	}
 	success, conflict := <-done, <-done
 	if success.Code == 409 {
 		success, conflict = conflict, success
 	}
-	check(success, 200, &replay)
-	var problem struct{ Code string }
-	check(conflict, 409, &problem)
+	check(success.ResponseRecorder, 200, &replay)
+	check(conflict.ResponseRecorder, 409, &problem)
 	if replay.Version != 2 || problem.Code != "revision_conflict" {
 		t.Fatal("нет защиты от устаревшей записи")
 	}
-	var s model.AccountSession
-	check(request("GET", "/session", first, "", ""), 200, &s)
-	if !repository.Allowed(s, "edit") || repository.Allowed(s, "protected") {
-		t.Fatal("ошибка проверки прав менеджера")
-	}
-
 	store := repository.Accounts{DB: db}
-	token := sha256.Sum256([]byte(first.Value))
 	open, closed := "open-"+suffix, "closed-"+suffix
 	exec("INSERT INTO manager_case_assignments(case_id) VALUES (?)", open)
 	defer exec("DELETE FROM manager_case_assignments WHERE case_id IN (?,?)", open, closed)
@@ -171,8 +212,47 @@ func TestMySQLManagers(t *testing.T) {
 		_, err := tx.ExecContext(t.Context(), "UPDATE manager_case_assignments SET manager_id=? WHERE case_id=?", staff.AccountID, open)
 		return err
 	}
+	for _, old := range []*http.Cookie{first, second} {
+		oldToken := sha256.Sum256([]byte(old.Value))
+		if err := store.WithStaffAccess(t.Context(), oldToken, "edit", assign); !errors.Is(err, model.ErrLoginRequired) {
+			t.Error("старый токен получил расширенные права")
+		}
+		if w := request("GET", "/session", old, "", ""); w.Code != 401 {
+			t.Errorf("старая сессия после выдачи прав вернула HTTP %d вместо 401", w.Code)
+		}
+	}
+	first, second = login("manager"), login("manager")
+	// Повтор уже выполненной выдачи не отзывает новые сессии менеджера.
+	for _, original := range []attempt{success, conflict} {
+		w := request("PUT", edit, supervisor, original.key, grant)
+		if w.Code != original.Code || w.Body.String() != original.Body.String() {
+			t.Fatal("повтор изменил результат одной из вкладок")
+		}
+	}
+	var s model.AccountSession
+	check(request("GET", "/session", first, "", ""), 200, &s)
+	if !repository.Allowed(s, "edit") || repository.Allowed(s, "protected") {
+		t.Fatal("ошибка проверки прав менеджера")
+	}
+	token := sha256.Sum256([]byte(first.Value))
 	if err := store.WithStaffAccess(t.Context(), token, "edit", assign); err != nil {
 		t.Fatal(err)
+	}
+	const revoke = `{"permissionsVersion":2,"permissions":["view"]}`
+	for range 2 {
+		check(request("PUT", edit, supervisor, "stale", grant), 409, &problem)
+		if problem.Code != "revision_conflict" {
+			t.Fatal("повтор запроса с устаревшей версией должен вернуть исходный конфликт")
+		}
+	}
+	var conflicts int
+	if err := db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM manager_audit WHERE actor_id=?
+		AND manager_id=? AND action='permissions' AND result='revision_conflict'`, owner.AccountID, manager.ID).Scan(&conflicts); err != nil || conflicts != 2 {
+		t.Errorf("ожидался один конфликт конкурирующих вкладок и один по ключу stale, получено %d", conflicts)
+	}
+	check(request("PUT", edit, supervisor, "stale", revoke), 409, &problem)
+	if problem.Code != "key_conflict" {
+		t.Fatal("измененная команда с прежним ключом после конфликта версии")
 	}
 	server := httptest.NewServer(h)
 	defer server.Close()
@@ -190,7 +270,6 @@ func TestMySQLManagers(t *testing.T) {
 		}
 		channels = append(channels, conn)
 	}
-	const revoke = `{"permissionsVersion":2,"permissions":["view"]}`
 	check(request("PUT", edit, supervisor, "revoke", revoke), 200, &replay)
 	check(request("PUT", edit, supervisor, "revoke", revoke), 200, &replay)
 	if replay.Version != 3 {
@@ -214,7 +293,6 @@ func TestMySQLManagers(t *testing.T) {
 	}
 
 	exec("INSERT INTO manager_case_assignments(case_id,manager_id,closed_at) VALUES (?,?,UTC_TIMESTAMP(6))", closed, manager.ID)
-	remove := path + "/" + manager.ID
 	check(request("DELETE", remove, first, "remove", ""), 403, nil)
 	check(request("DELETE", remove, supervisor, "remove", ""), 204, nil)
 	check(request("DELETE", remove, supervisor, "remove", ""), 204, nil)

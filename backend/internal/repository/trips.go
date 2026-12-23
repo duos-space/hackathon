@@ -88,13 +88,22 @@ func (p Profile) SelectTrip(key string, guest [32]byte, in SelectionRequest, gam
 	if in.ExpectedAccountID != p.owner || in.Generation == "" {
 		return nil, model.ErrRevisionConflict
 	}
-	var owner string
-	err = p.tx.QueryRowContext(p.ctx, "SELECT account_id FROM account_trips WHERE session_hash=? FOR UPDATE", guest[:]).Scan(&owner)
+	var owner, bound string
+	err = p.tx.QueryRowContext(p.ctx, "SELECT account_id,id FROM account_trips WHERE session_hash=? FOR UPDATE", guest[:]).Scan(&owner, &bound)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
 	if owner != "" && owner != p.owner {
 		return nil, model.ErrForbidden
+	}
+	// В том числе при повторе нельзя использовать cookie игры с другим входом владельца.
+	if bound != "" {
+		if err := requireTripSession(p.ctx, p.tx, p.token, p.owner, bound); err != nil {
+			if errors.Is(err, model.ErrSessionRequired) {
+				return nil, model.ErrRevisionConflict
+			}
+			return nil, err
+		}
 	}
 	return p.Once(key, in, func() (any, error) {
 		if current.Revision != in.Revision {
@@ -102,11 +111,14 @@ func (p Profile) SelectTrip(key string, guest [32]byte, in SelectionRequest, gam
 		}
 		id := in.TripID
 		if id == "" {
-			id, err = p.games.Bind(p.ctx, p.tx, guest, in.Revision, p.owner)
+			id, err = p.games.Bind(p.ctx, p.tx, guest, in.Revision, p.owner, p.token)
 		} else {
 			err = p.resume(guest, current.Revision, id)
 		}
 		if err != nil {
+			return nil, err
+		}
+		if _, err := p.tx.ExecContext(p.ctx, "UPDATE account_sessions SET trip_id=? WHERE token_hash=? AND account_id=?", id, p.token[:], p.owner); err != nil {
 			return nil, err
 		}
 		t, err := p.Trip(id)
@@ -122,6 +134,11 @@ func (p Profile) SelectTrip(key string, guest [32]byte, in SelectionRequest, gam
 func (p Profile) resume(guest [32]byte, revision uint64, id string) error {
 	if !validProfileID(id) {
 		return model.ErrForbidden
+	}
+	// Снимаем доступ других входов до смены гостевой cookie. Ошибка откатит обе привязки.
+	if _, err := p.tx.ExecContext(p.ctx, `UPDATE account_sessions SET trip_id=NULL
+ WHERE account_id=? AND trip_id=? AND token_hash<>?`, p.owner, id, p.token[:]); err != nil {
+		return err
 	}
 	// Подобно игровой команде блокируем прежнюю игру до строки поездки.
 	// Владельца сериализует WithProfile. Параллельный restart может лишь

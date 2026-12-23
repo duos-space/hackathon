@@ -67,12 +67,19 @@ func TestMySQLAccounts(t *testing.T) {
 		}
 		return s
 	}
-	guest := request("GET", "/adventure", "", "")
-	game := cookie(guest)
-	key := sha256.Sum256([]byte(game.Value))
-	defer exec("DELETE FROM adventures WHERE session_hash=?", key[:])
-	gen := guest.Header().Get("X-Adventure-Generation")
-	exec(`UPDATE adventures SET revision=2,state=JSON_OBJECT('stage','revealed','position',0,'routeId','rail-south') WHERE session_hash=?`, key[:])
+	revealed := func() (*http.Cookie, string) {
+		guest := request("GET", "/adventure", "", "")
+		game := cookie(guest)
+		key := sha256.Sum256([]byte(game.Value))
+		exec(`UPDATE adventures SET revision=2,state=JSON_OBJECT('stage','revealed','position',0,'routeId','rail-south') WHERE session_hash=?`, key[:])
+		return game, guest.Header().Get("X-Adventure-Generation")
+	}
+	removeGame := func(game *http.Cookie) {
+		key := sha256.Sum256([]byte(game.Value))
+		exec("DELETE FROM adventures WHERE session_hash=?", key[:])
+	}
+	game, gen := revealed()
+	defer removeGame(game)
 	credentials := func(name string, bind bool) string {
 		extra := ""
 		if bind {
@@ -125,6 +132,27 @@ func TestMySQLAccounts(t *testing.T) {
 	if !old.HttpOnly || !old.Secure || old.SameSite != http.SameSiteLaxMode || old.Path != "/api/v1" || old.MaxAge <= 0 || old.Expires.IsZero() || strings.Contains(win.w.Body.String(), old.Value) {
 		t.Fatal("параметры постоянной cookie")
 	}
+	// Если Set-Cookie потеряна, повтор с одной игровой cookie не возвращает поездку.
+	lost := request("POST", "/session", credentials(win.name, true), gen, game)
+	check(lost, 409)
+	var conflict struct{ Code string }
+	if json.Unmarshal(lost.Body.Bytes(), &conflict) != nil || conflict.Code != "revision_conflict" || len(lost.Result().Cookies()) != 0 {
+		t.Fatal("повтор без cookie входа должен вернуть revision_conflict без выдачи сессии")
+	}
+	plain := request("POST", "/session", credentials(win.name, false), "", game)
+	if account := read(plain); account.AccountID != s.AccountID || account.TripID != "" {
+		t.Fatal("вход без выбора не должен привязывать игру")
+	}
+	blank := request("GET", "/adventure", "", "", game, cookie(plain))
+	defer removeGame(cookie(blank))
+	if blank.Header().Get("X-Adventure-Session-Created") != "true" || !strings.Contains(blank.Body.String(), `"stage":"form"`) {
+		t.Fatal("ожидалась новая форма для восстановления через список поездок")
+	}
+	var count int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM account_trips WHERE account_id=?`, s.AccountID).Scan(&count); err != nil || count != 1 {
+		t.Fatal("после потери ответа должна остаться одна поездка")
+	}
+	// С полученной cookie повтор разрешен и возвращает ту же поездку.
 	again := request("POST", "/session", credentials(win.name, true), gen, game, old)
 	active := cookie(again)
 	session := read(again)
@@ -149,8 +177,7 @@ func TestMySQLAccounts(t *testing.T) {
 		check(request("POST", "/adventure/restart", `{"revision":2}`, gen, game, auth), 401)
 		blank := request("GET", "/adventure", "", "", game, auth)
 		fresh := cookie(blank)
-		freshKey := sha256.Sum256([]byte(fresh.Value))
-		defer exec("DELETE FROM adventures WHERE session_hash=?", freshKey[:])
+		defer removeGame(fresh)
 		if blank.Header().Get("X-Adventure-Session-Created") != "true" || !strings.Contains(blank.Body.String(), `"stage":"form"`) {
 			t.Fatal("чужая поездка раскрыта")
 		}
@@ -169,6 +196,56 @@ func TestMySQLAccounts(t *testing.T) {
 		t.Fatal("cookie не удалена")
 	}
 	check(request("GET", "/session", "", "", active), 401)
+	// Браузер еще хранит игровую cookie. Повторный вход того же владельца
+	// без выбора не должен оживлять команды другой вкладки.
+	checkDetached := func(reason string) {
+		t.Log("Смена сессии", reason)
+		guest, generation := revealed()
+		defer removeGame(guest)
+		login := request("POST", "/session", credentials(win.name, true), generation, guest)
+		bound := cookie(login)
+		tripID := read(login).TripID
+		cookies := []*http.Cookie{guest}
+		switch reason {
+		case "logout":
+			check(request("DELETE", "/session", "", "", guest, bound), 204)
+		case "expiry":
+			token := sha256.Sum256([]byte(bound.Value))
+			exec("UPDATE account_sessions SET idle_expires_at=UTC_TIMESTAMP(6) WHERE token_hash=?", token[:])
+		case "switch":
+			switched := cookie(request("POST", "/session", credentials(lose.name, false), "", guest, bound))
+			cookies = append(cookies, switched)
+		}
+		fresh := cookie(request("POST", "/session", credentials(win.name, false), "", cookies...))
+		stale := request("POST", "/adventure/start", `{"revision":2}`, generation, guest, fresh)
+		var problem struct{ Code string }
+		if stale.Code != 401 || json.Unmarshal(stale.Body.Bytes(), &problem) != nil || problem.Code != "session_required" {
+			t.Fatalf("старая команда вернула %d вместо 401 session_required", stale.Code)
+		}
+		blank := request("GET", "/adventure", "", "", guest, fresh)
+		next := cookie(blank)
+		defer removeGame(next)
+		var view struct {
+			Stage    string
+			Revision uint64
+		}
+		newGeneration := blank.Header().Get("X-Adventure-Generation")
+		if blank.Header().Get("X-Adventure-Session-Created") != "true" || newGeneration == "" || newGeneration == generation ||
+			json.Unmarshal(blank.Body.Bytes(), &view) != nil || view.Stage != "form" || view.Revision != 0 {
+			t.Fatal("не создана новая пустая игра")
+		}
+		// Нельзя вернуть доступ и повторной отправкой старой пары.
+		check(request("POST", "/session", credentials(win.name, true), generation, guest, fresh), 409)
+		check(request("GET", "/session", "", "", fresh), 200)
+		var saved int
+		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM account_trips WHERE id=? AND account_id=?
+				AND revision=2 AND state->>'$.stage'='revealed'`, tripID, s.AccountID).Scan(&saved); err != nil || saved != 1 {
+			t.Fatal("снимок владельца потерян или изменен")
+		}
+	}
+	for _, reason := range []string{"logout", "expiry", "switch"} {
+		checkDetached(reason)
+	}
 	otherKey := sha256.Sum256([]byte(other.Value))
 	exec("UPDATE account_sessions SET idle_expires_at=UTC_TIMESTAMP(6) WHERE token_hash=?", otherKey[:])
 	check(request("POST", "/session/activity", "", "", other), 401)
