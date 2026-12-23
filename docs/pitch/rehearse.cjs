@@ -7,11 +7,12 @@ const assert = require('node:assert/strict')
 const origin = 'http://127.0.0.1:18225'
 const api = origin + '/api/v1/adventure'
 const [envelopes, journey, mode] = process.argv.slice(2)
-const check = mode === '--check'
+const loseStart = mode === '--check-lost-start'
+const check = mode === '--check' || loseStart
 
 async function rehearse() {
   if (!envelopes || !journey || (mode && !check)) {
-    throw new Error('Укажите каталоги dist для #15 и #20, для автопрогона добавьте --check.')
+    throw new Error('Укажите каталоги dist для #15 и #20. Режим проверки: --check или --check-lost-start.')
   }
   for (const dir of [envelopes, journey]) await access(resolve(dir, 'index.html'))
   const health = await fetch(origin + '/health', { signal: AbortSignal.timeout(5000) })
@@ -24,6 +25,9 @@ async function rehearse() {
     })
     let dist = envelopes
     let generation
+    let startRequests = 0
+    let dropped = false
+    let reread = false
     await page.route('**/*', async route => {
       const req = route.request()
       const url = new URL(req.url())
@@ -31,10 +35,21 @@ async function rehearse() {
       if (url.pathname === '/api/v1/adventure' && req.method() === 'GET') {
         const response = await route.fetch({ maxRedirects: 0 })
         generation = response.headers()['x-adventure-generation']
+        if (dropped && dist === envelopes) reread = true
         return route.fulfill({ response })
       }
       if (req.url().startsWith(api + '/') && generation) {
-        return route.continue({ headers: { ...req.headers(), 'x-adventure-generation': generation } })
+        const headers = { ...req.headers(), 'x-adventure-generation': generation }
+        if (req.url() === api + '/start') {
+          startRequests++
+          if (loseStart) {
+            // Сервер завершает запись, браузер не получает ответ.
+            const response = await route.fetch({ headers, maxRedirects: 0 })
+            dropped = response.ok()
+            return route.abort('connectionreset')
+          }
+        }
+        return route.continue({ headers })
       }
       const file = url.pathname === '/' ? '/index.html' : url.pathname
       if (!/^\/(index\.html|favicon\.ico|(assets|postcards)\/[\w-]+\.[\w]+)$/.test(file)) {
@@ -62,21 +77,41 @@ async function rehearse() {
     await page.getByText('Направление открыто').waitFor({ timeout: check ? 15000 : 0 })
     if (check) await page.keyboard.press('Control+Enter')
     await page.waitForFunction(() => window.startRequested, null, { timeout: check ? 5000 : 0 })
-    const stage = await page.evaluate(async api => {
-      const current = await fetch(api, { cache: 'no-store' })
-      if (!current.ok) throw new Error('Не удалось проверить маршрут.')
-      const { revision, stage, route } = await current.json()
+    await page.evaluate(async ({ api, generation }) => {
+      async function readSession() {
+        const response = await fetch(api, { cache: 'no-store', signal: AbortSignal.timeout(8000) })
+        if (!response.ok) throw new Error('Не удалось проверить маршрут.')
+        if (!generation || response.headers.get('X-Adventure-Generation') !== generation) {
+          throw new Error('Сессия изменилась. Перейдите к резервному показу.')
+        }
+        return response.json()
+      }
+
+      const { revision, stage, route } = await readSession()
       if (stage !== 'revealed' || document.querySelector('.route-ticket h1')?.textContent !== route.destination) {
         throw new Error('Сессия изменилась. Проверьте маршрут перед стартом.')
       }
-      const response = await fetch(api + '/start', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ revision }),
-      })
-      if (!response.ok) throw new Error('Старт не подтвержден. HTTP ' + response.status)
-      return (await response.json()).stage
-    }, api)
-    assert.equal(stage, 'travelling')
+      function started(state) {
+        const points = state?.route?.points
+        return state?.stage === 'travelling' && state.revision > revision &&
+          state.route?.destination === route.destination && Array.isArray(points) &&
+          points.length === route.points.length &&
+          points.every((point, i) => point.pointId === route.points[i].pointId)
+      }
+
+      try {
+        const response = await fetch(api + '/start', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ revision }), signal: AbortSignal.timeout(8000),
+        })
+        if (response.ok && started(await response.json())) return
+      } catch {
+        // Даже при разрыве соединения сервер мог принять команду. Повторяем только чтение.
+      }
+      if (!started(await readSession())) throw new Error('Старт не подтвержден. Перейдите к резервному показу.')
+    }, { api, generation })
+    if (check) assert.equal(startRequests, 1)
+    if (loseStart) assert.ok(dropped && reread, 'После потери ответа нужен GET до смены клиента.')
     dist = journey
     await page.reload()
     await button('Поехали').waitFor()
