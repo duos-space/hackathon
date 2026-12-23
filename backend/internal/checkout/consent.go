@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/duos-space/hackathon/backend/internal/model"
@@ -103,7 +104,7 @@ type credentials struct {
 }
 
 var demoCredentials = map[string]credentials{
-	"profile-1": {"0000 000001", "+72000000001", "self"},
+	"profile-1": {"0000 000001", "+79000000000", "self"},
 	"profile-2": {"0000 000002", "+72000000002", "representative"},
 	"profile-3": {"0000 000003", "+72000000003", "representative"},
 	"profile-4": {"", "+72000000004", "representative"},
@@ -172,4 +173,17 @@ func ValidateConsents(owner string, travellers map[string]string, slots []model.
 		})
 	}
 	return passengers, records, nil
+}
+
+// Contact возвращает только проверенный демономер самого покупателя.
+func (s Snapshot) Contact(owner string) string {
+	for _, c := range s.Consents {
+		if c.GrantedBy == owner && c.Authority == "self" && !c.GrantedAt.IsZero() {
+			phone := demoCredentials[c.DemoProfileID].phone
+			if strings.HasPrefix(phone, "+79") && russianPhone(phone) {
+				return phone
+			}
+		}
+	}
+	return ""
 }

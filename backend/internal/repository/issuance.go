@@ -11,6 +11,7 @@ import (
 	"github.com/duos-space/hackathon/backend/internal/checkout"
 	"github.com/duos-space/hackathon/backend/internal/inventory"
 	"github.com/duos-space/hackathon/backend/internal/model"
+	"github.com/duos-space/hackathon/backend/internal/notification"
 )
 
 const (
@@ -255,6 +256,11 @@ func (j issueJob) wait(ctx context.Context, tx *sql.Tx, now time.Time, stop bool
 	if err != nil {
 		return err
 	}
+	if j.attempt == 0 {
+		if err = j.notify(ctx, tx, "waiting", now); err != nil {
+			return err
+		}
+	}
 	if !stop && j.attempt < maxRetry {
 		j.runAt = now.Add(time.Second << j.attempt)
 		j.attempt++
@@ -268,7 +274,10 @@ func (j issueJob) wait(ctx context.Context, tx *sql.Tx, now time.Time, stop bool
 		return err
 	}
 	_, err = tx.ExecContext(ctx, `UPDATE issuance_jobs SET phase='manual',case_id=?,opened_at=?,lease_until=NULL WHERE id=?`, id, now, j.id)
-	return err
+	if err != nil {
+		return err
+	}
+	return j.notify(ctx, tx, "support", now)
 }
 
 func (j issueJob) confirm(ctx context.Context, tx *sql.Tx, number string) error {
@@ -291,5 +300,38 @@ func (j issueJob) confirm(ctx context.Context, tx *sql.Tx, number string) error 
 	if _, err = tx.ExecContext(ctx, "UPDATE issuance_jobs SET phase='done',confirmed_at=UTC_TIMESTAMP(6),lease_until=NULL WHERE id=?", j.id); err != nil {
 		return err
 	}
+	if err = j.notify(ctx, tx, "issued", time.Now().UTC()); err != nil {
+		return err
+	}
+	if j.phase == "manual" {
+		if err = j.notify(ctx, tx, "resolve", time.Now().UTC()); err != nil {
+			return err
+		}
+	}
 	return updateServiceSummary(ctx, tx, j.order)
+}
+
+func (j issueJob) notify(ctx context.Context, tx *sql.Tx, kind string, now time.Time) error {
+	var owner string
+	if err := tx.QueryRowContext(ctx, "SELECT account_id FROM account_trips WHERE order_id=?", j.order).Scan(&owner); err != nil {
+		return err
+	}
+	e := notification.Event{OrderID: j.order, RecipientID: owner, OccurredAt: now, Type: kind, EventID: j.order + "-" + j.service + "-" + kind}
+	switch kind {
+	case "issued":
+		e.EventID = j.order + "-issued"
+	case "waiting":
+		e.ServiceID = j.service
+	case "resolve":
+		return notification.Resolve(ctx, tx, j.order, owner, j.order+"-"+j.service+"-reply_required")
+	case "reply_required":
+		e.Phone = j.snapshot.Contact(owner)
+		e.Verified = e.Phone != ""
+		e.Deadline = j.deadline
+		if !e.Verified || !now.Before(j.deadline) {
+			return model.ErrActionUnavailable
+		}
+		return notification.ManagerCall(ctx, tx, e)
+	}
+	return notification.Record(ctx, tx, e)
 }

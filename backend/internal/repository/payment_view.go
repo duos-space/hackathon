@@ -126,9 +126,12 @@ func (p Profile) paymentView(o order, history []checkout.Event) (any, error) {
 	if err = events.Err(); err != nil {
 		return nil, err
 	}
-	notes, err := notification.History(p.ctx, p.tx, o.OrderID, p.owner)
-	if err != nil {
-		return nil, err
+	notes, ok := view["notifications"].([]notification.Notification)
+	if !ok {
+		notes, err = notification.History(p.ctx, p.tx, o.OrderID, p.owner)
+		if err != nil {
+			return nil, err
+		}
 	}
 	view["notifications"], view["history"] = notes, history
 	return view, nil

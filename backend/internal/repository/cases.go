@@ -216,11 +216,14 @@ func (q Issuance) HandleCase(ctx context.Context, token [32]byte, key, id, actio
 		if !active {
 			return model.ErrActionUnavailable
 		}
-		if action == "call" {
-			return c.save(ctx, tx, user.AccountID, "requested")
-		}
 		if err = j.load(ctx, tx); err != nil {
 			return err
+		}
+		if action == "call" {
+			if err = j.notify(ctx, tx, "reply_required", time.Now().UTC()); err != nil {
+				return err
+			}
+			return c.save(ctx, tx, user.AccountID, "requested")
 		}
 		// Блокировка аккаунта сериализует резервирование ключа даже для разных обращений.
 		if !c.pending {

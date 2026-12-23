@@ -7,13 +7,14 @@ import (
 
 	"github.com/duos-space/hackathon/backend/internal/checkout"
 	"github.com/duos-space/hackathon/backend/internal/model"
+	"github.com/duos-space/hackathon/backend/internal/notification"
 )
 
 type issuedLine struct {
-	id, status, phase, caseID, number   string
-	retries                             int
-	scheduled, created                  time.Time
-	waiting, opened, confirmed, contact sql.NullTime
+	id, status, phase, caseID, number string
+	retries                           int
+	scheduled, created                time.Time
+	waiting, confirmed                sql.NullTime
 }
 
 func (p Profile) issuanceView(o order, history []checkout.Event) (map[string]any, error) {
@@ -23,8 +24,7 @@ func (p Profile) issuanceView(o order, history []checkout.Event) (map[string]any
 	}
 	rows, err := p.tx.QueryContext(p.ctx, `SELECT j.service_id,s.status,j.phase,COALESCE(j.case_id,''),COALESCE(t.ticket_number,h.booking_number,''),
  COALESCE((SELECT MAX(attempt) FROM issuance_attempts WHERE job_id=j.id),0), j.run_at,j.created_at,
- a.occurred_at,j.opened_at,j.confirmed_at,
- (SELECT MIN(created_at) FROM issuance_actions WHERE case_id=j.case_id AND action='call')
+ a.occurred_at,j.confirmed_at
  FROM issuance_jobs j JOIN services s USING(order_id,service_id)
  LEFT JOIN tickets t USING(order_id,service_id)
  LEFT JOIN hotel_stays h USING(order_id,service_id)
@@ -35,34 +35,19 @@ func (p Profile) issuanceView(o order, history []checkout.Event) (map[string]any
 	}
 	defer rows.Close()
 	byID := map[string]issuedLine{}
-	var notifications []map[string]any
+
 	var first, last time.Time
 	for rows.Next() {
 		var l issuedLine
-		if err = rows.Scan(&l.id, &l.status, &l.phase, &l.caseID, &l.number, &l.retries, &l.scheduled, &l.created, &l.waiting, &l.opened, &l.confirmed, &l.contact); err != nil {
+		if err = rows.Scan(&l.id, &l.status, &l.phase, &l.caseID, &l.number, &l.retries, &l.scheduled, &l.created, &l.waiting, &l.confirmed); err != nil {
 			return nil, err
 		}
 		if len(byID) == 0 {
 			history = append(history, checkout.Event{Status: "issuing", Time: l.created})
 		}
 		byID[l.id] = l
-		notify := func(at time.Time, kind, status, action string) {
-			msg := map[string]any{"eventId": o.OrderID + "-" + l.id + "-" + kind, "occurredAt": at, "kind": kind, "status": status, "action": action, "urgent": false, "deliveries": []any{}}
-			if kind == "waiting" {
-				msg["serviceId"] = l.id
-			}
-			notifications = append(notifications, msg)
-		}
 		if l.waiting.Valid {
 			history = append(history, checkout.Event{Status: "waiting", ServiceID: l.id, Time: l.waiting.Time})
-			notify(l.waiting.Time, "waiting", "Услуга в ожидании", "Дождитесь подтверждения")
-		}
-		if l.opened.Valid {
-			notify(l.opened.Time, "support", "Обращение передано менеджеру", "Следите за статусом заказа")
-		}
-		if l.contact.Valid {
-			notify(l.contact.Time, "support", "Менеджер запросил связь", "Свяжитесь с поддержкой")
-			notifications[len(notifications)-1]["eventId"] = l.caseID + "-contact"
 		}
 		if l.confirmed.Valid {
 			issued := "issued"
@@ -86,14 +71,11 @@ func (p Profile) issuanceView(o order, history []checkout.Event) (map[string]any
 	}
 	if !first.IsZero() {
 		history = append(history, checkout.Event{Status: "partial", Time: first})
-		notifications = append(notifications, map[string]any{"eventId": o.OrderID + "-issue", "occurredAt": first, "kind": "issue", "status": "Началась выписка услуг", "action": "Проверьте заказ", "urgent": false, "deliveries": []any{}})
 	}
 	if o.OrderStatus == "complete" {
 		history = append(history, checkout.Event{Status: "complete", Time: last})
 	}
 	view["acceptedVersion"] = o.Trip.Quote.Version
-	view["paidKopecks"] = o.Trip.Quote.TotalKopecks
-	view["balanceKopecks"] = o.Trip.Quote.TotalKopecks
 	for _, item := range view["services"].([]map[string]any) {
 		l, ok := byID[item["serviceId"].(string)]
 		if !ok {
@@ -106,10 +88,11 @@ func (p Profile) issuanceView(o order, history []checkout.Event) (map[string]any
 	}
 	slices.SortStableFunc(history, func(a, b checkout.Event) int { return a.Time.Compare(b.Time) })
 	view["history"] = history
-	if len(notifications) > 0 {
-		slices.SortStableFunc(notifications, func(a, b map[string]any) int { return a["occurredAt"].(time.Time).Compare(b["occurredAt"].(time.Time)) })
-		view["notifications"] = notifications
+	notes, err := notification.History(p.ctx, p.tx, o.OrderID, p.owner)
+	if err != nil {
+		return nil, err
 	}
+	view["notifications"] = notes
 	return view, nil
 }
 

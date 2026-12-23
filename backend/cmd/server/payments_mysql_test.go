@@ -237,6 +237,7 @@ func checkPayment(t *testing.T, b repository.Billing, provider *testProvider, ho
 			t.Fatal("выписка", o)
 		}
 		if outcome == "payment-unknown" {
+			checkJobCount(t, db, id, 4)
 			return
 		}
 		refund := func(ids []string) {
@@ -263,11 +264,16 @@ func checkPayment(t *testing.T, b repository.Billing, provider *testProvider, ho
 		refund(nil)
 		advance()
 		full := read()
+		queue := repository.Issuance{Accounts: b.Accounts, Supplier: holds}
+		if worked, e := queue.ProcessOne(ctx); e != nil || worked {
+			t.Fatal("выписка после возврата", e)
+		}
 		if full.Payment.Status != "refunded" || full.BalanceKopecks != 0 || len(full.Refunds) != 2 || full.RefundedKopecks != total {
 			t.Fatal("остаток", full)
 		}
 		return
 	}
+	checkJobCount(t, db, id, 0)
 	if o.Status != "cancelled" || o.Services[0].Status != "cancelled" || holds.held || o.Payment.Status != "refund_pending" || len(o.Refunds) != 1 || o.Refunds[0].AmountKopecks != total || len(o.Refunds[0].ServiceIDs) != 4 {
 		t.Fatal("компенсация", o)
 	}

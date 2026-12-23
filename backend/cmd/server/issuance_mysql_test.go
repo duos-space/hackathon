@@ -199,6 +199,7 @@ func checkIssuance(t *testing.T, db *sql.DB, h *testHolds, id, actor string, req
 	const list = "/staff/cases"
 	path := list + "/" + caseID + "/actions"
 	command := func(action, key string, code int) repository.IssueCase {
+		t.Helper()
 		var item repository.IssueCase
 		request("POST", path, fmt.Sprintf(`{"action":%q}`, action), key, code, &item)
 		return item
@@ -214,6 +215,12 @@ func checkIssuance(t *testing.T, db *sql.DB, h *testHolds, id, actor string, req
 	command("issue", "denied", 403)
 	command("close", "early-close", 409)
 	command("call", "contact", 200)
+	command("call", "contact", 200)
+	var calls int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM notification_deliveries d JOIN order_notifications n ON n.id=d.notification_id
+    WHERE n.order_id=? AND n.active AND d.channel='call' AND d.status='created'`, id).Scan(&calls); err != nil || calls != 1 {
+		t.Fatal("тестовый звонок", calls, err)
+	}
 	command("clarify", "ask", 200)
 	command("issue", "denied", 403)
 	exec("UPDATE accounts SET permissions=JSON_ARRAY('view','edit','issue') WHERE id=?", actor)
