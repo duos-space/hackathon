@@ -32,6 +32,9 @@ paths:
         '200':
           description: Актуальное состояние. Новая сессия получает cookie.
           headers:
+            X-Adventure-Session-Created:
+              description: Только при создании новой гостевой сессии, включая замену потерянной сессии без промежуточного 401.
+              schema: { type: string, enum: ['true'] }
             Set-Cookie:
               description: adventure_session с HttpOnly, SameSite=Lax, Path=/api/v1 и Secure при HTTPS
               schema: { type: string }
