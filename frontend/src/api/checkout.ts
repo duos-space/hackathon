@@ -85,16 +85,24 @@ function checkTrip(bound: z.infer<typeof trip>, selection: Selection) {
   }
 }
 
+async function requestOrder(url: string, signal: AbortSignal, body?: object) {
+  const revision = copyRevision()
+  const response = await request(url, signal, body)
+  return { value: order.parse(await response.json()), revision }
+}
+
 async function withOrder(
-  state: CheckoutState, value: Order, signal: AbortSignal, revision: string | null, rechecking = false,
+  state: CheckoutState, signal: AbortSignal, result: { value: Order; revision: string | null }, rechecking = false,
 ): Promise<CheckoutState> {
+  const { value, revision } = result
   if (value.tripId !== state.bound?.tripId ||
       (state.bound.orderId && state.bound.orderId !== value.orderId) ||
       (state.order && value.quote.version < state.order.quote.version)) throw new Error()
   if (state.owner && await revokeUnavailableFiles(state.owner, value, { revision }) === 'recheck') {
     // Не повторяем команду. При еще одной гонке оставляем файлы до новой сверки.
     if (rechecking) throw new CheckoutError(409, 'Копия поездки снова изменилась.')
-    return restore({ ...state, order: value, bound: { ...state.bound, orderId: value.orderId } }, signal, true)
+    return withOrder({ ...state, order: value, bound: { ...state.bound, orderId: value.orderId } },
+      signal, await requestOrder(orderPath(value), signal), true)
   }
   return {
     ...state, bound: { ...state.bound, orderId: value.orderId }, order: value,
@@ -102,12 +110,10 @@ async function withOrder(
   }
 }
 
-async function restore(state: CheckoutState, signal: AbortSignal, rechecking = false) {
+async function restore(state: CheckoutState, signal: AbortSignal) {
   const id = state.bound?.orderId
   if (!id) return state
-  const revision = copyRevision()
-  const response = await request('/orders/' + path(id), signal)
-  return withOrder(state, order.parse(await response.json()), signal, revision, rechecking)
+  return withOrder(state, signal, await requestOrder('/orders/' + path(id), signal))
 }
 
 export async function readCheckout(selection: Selection, signal: AbortSignal, previous?: CheckoutState) {
@@ -146,11 +152,10 @@ export async function agree(state: CheckoutState, selection: Selection, mode: 'c
   const current = { ...state, bound, route: bound.itinerary }
   if (bound.orderId) return restore(current, signal)
   if (JSON.stringify(bound.itinerary) !== JSON.stringify(state.route)) return current
-  const saved = copyRevision()
-  const response = await request('/trips/' + path(bound.tripId) + '/orders', signal, {
+  const result = await requestOrder('/trips/' + path(bound.tripId) + '/orders', signal, {
     revision, routeVersion: bound.routeVersion, mode,
   })
-  const value = order.parse(await response.json())
+  const { value } = result
   if (mode === 'prepaid' && value.tripId !== bound.tripId) {
     if (value.payment?.status !== 'confirmed' || value.acceptedVersion !== value.quote.version ||
         value.payment.quoteVersion !== value.quote.version || value.payment.amountKopecks !== value.quote.totalKopecks ||
@@ -165,19 +170,17 @@ export async function agree(state: CheckoutState, selection: Selection, mode: 'c
         resumed.adventure.route.destination !== selection.destination) {
       throw new CheckoutError(409, 'Изменилась активная поездка.')
     }
-    // Привязка меняет ревизию всей игры. Показываем заказ только после нового чтения.
-    return 'resumed' as const
+    return withOrder({ ...state, bound: resumed, route: resumed.itinerary }, signal, result)
   }
-  return withOrder(current, value, signal, saved)
+  return withOrder(current, signal, result)
 }
 
 export async function changeOrder(state: CheckoutState, action: 'refresh' | 'cancellations', data: object, signal: AbortSignal) {
   if (!state.order) throw new Error()
-  const revision = copyRevision()
-  const response = await request(orderPath(state.order) + '/' + action, signal, {
+  const result = await requestOrder(orderPath(state.order) + '/' + action, signal, {
     quoteVersion: state.order.quote.version, ...data,
   })
-  return withOrder(state, order.parse(await response.json()), signal, revision)
+  return withOrder(state, signal, result)
 }
 
 export async function pay(value: Order, signal: AbortSignal) {

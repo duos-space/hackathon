@@ -764,6 +764,25 @@ class MVPContract(unittest.TestCase):
         self.assertLess(datetime.fromisoformat(before["idleExpiresAt"]), updated)
         self.assertLessEqual(updated, datetime.fromisoformat(after["expiresAt"]))
 
+    def test_refund_case(self):
+        schema = media(PATHS["/api/v1/staff/cases"]["get"]["responses"]["200"])["schema"]
+        issue = sample("cases")["items"][0]
+        order = sample("cancelled")
+        refund = dict(order["refunds"][0], status="failed")
+        case = dict(caseId="refund-case", orderId=order["orderId"], status="open",
+                    attempts=[], replacements=[], refund=refund)
+        payment = dict(caseId="payment-case", orderId=order["orderId"], status="open",
+                       attempts=[], replacements=[], payment={"paymentId": refund["paymentId"], "reason": "release_unknown"})
+        for reason in ("release_unknown", "unknown_operation", "payment_unconfirmed"):
+            payment["payment"]["reason"] = reason
+            check_mvp(schema, {"items": [issue, case, payment]})
+        for bad in (dict(issue, refund=refund), dict(case, deadline=issue["deadline"]),
+                    dict(issue, payment=payment["payment"]), dict(case, payment=payment["payment"]),
+                    dict(payment, payment={"paymentId": refund["paymentId"], "reason": "bad"}),
+                    dict(case, serviceId=issue["serviceId"]), dict(case, refund=None)):
+            with self.assertRaises(ValidationError):
+                check_mvp(schema, {"items": [bad]})
+
     def test_case_replacement(self):
         command = PATHS["/api/v1/staff/cases/{caseId}/actions"]["post"]
         schema = media(command["requestBody"])["schema"]

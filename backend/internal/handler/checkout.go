@@ -84,6 +84,23 @@ func (a Accounts) orderCommand(w http.ResponseWriter, r *http.Request) (any, err
 		}
 		return billing.Agree(ctx, token, key, in)
 	}
+	if strings.HasSuffix(r.URL.Path, "/cancellations") {
+		in := repository.Cancellation{OrderID: id}
+		if err = decodeAccount(w, r, parameters{"quoteVersion": &in.Version, "serviceIds": &in.ServiceIDs}); err != nil {
+			return nil, err
+		}
+		if err = in.Validate(); err != nil {
+			return nil, err
+		}
+		err = a.Store.WithProfile(ctx, token, func(p repository.Profile) error {
+			return p.CancelServices(key, in)
+		})
+		if err != nil {
+			return nil, err
+		}
+		// После фиксации отмены сверяем остальные услуги вне транзакции.
+		return billing.CheckedOrder(ctx, token, id, "", 0)
+	}
 	if strings.HasSuffix(r.URL.Path, "/payments") {
 		var in checkout.Approval
 		if err = decodeAccount(w, r, parameters{"quoteVersion": &in.Version, "totalKopecks": &in.Total, "currency": &in.Currency}); err != nil {
@@ -143,18 +160,4 @@ func (a Accounts) document(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Disposition", `attachment; filename="document.txt"`)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Write([]byte(file.(string)))
-}
-
-func (a Accounts) boardingCases(w http.ResponseWriter, r *http.Request) {
-	q, err := url.ParseQuery(r.URL.RawQuery)
-	if err != nil || !noBody(r) || len(q) > 0 && (len(q) != 1 || len(q["cursor"]) != 1 || q.Get("cursor") == "") {
-		accountError(w, model.ErrInvalidInput)
-		return
-	}
-	cases, err := a.Store.BoardingCases(r.Context(), accountToken(r), q.Get("cursor"))
-	if err != nil {
-		accountError(w, err)
-		return
-	}
-	writeJSON(w, 200, cases)
 }

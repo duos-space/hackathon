@@ -8,8 +8,9 @@ import (
 )
 
 type Event struct {
-	Status string    `json:"status"`
-	Time   time.Time `json:"occurredAt"`
+	ServiceID string    `json:"serviceId,omitempty"`
+	Status    string    `json:"status"`
+	Time      time.Time `json:"occurredAt"`
 }
 
 type Quote struct {

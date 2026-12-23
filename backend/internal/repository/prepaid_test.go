@@ -178,6 +178,25 @@ func TestMySQLPrepaid(t *testing.T) {
 			}
 		}
 		orderID := want[trip.Session.State.RouteID]
+		// Синтетический заказ без задания поставщика нельзя отменять.
+		if err := p.CancelServices(newID(), Cancellation{OrderID: orderID, Version: 2, ServiceIDs: []string{"hotel"}}); !errors.Is(err, model.ErrActionUnavailable) {
+			t.Fatalf("отмена без задания: %v", err)
+		}
+		// У нулевой строки статус платежа остается confirmed даже после отмены.
+		for _, status := range []string{"cancelling", "cancelled", "used"} {
+			exec("UPDATE services SET status=? WHERE order_id=? AND service_id='ticket-slot-1'", status, orderID)
+			if _, err := p.agreePrepaid(key, in); !errors.Is(err, ErrDemoMissing) {
+				t.Fatalf("повтор вернул заказ с услугой %s: %v", status, err)
+			}
+		}
+		// У частично использованного билета обратный участок все еще действует.
+		exec("UPDATE services SET status='issued' WHERE order_id=? AND service_id='ticket-slot-1'", orderID)
+		exec("UPDATE ticket_segments SET status='used' WHERE order_id=? AND service_id='ticket-slot-1' AND position=1", orderID)
+		if _, err := p.agreePrepaid(key, in); !errors.Is(err, ErrDemoMissing) {
+			t.Fatalf("повтор вернул заказ с использованным участком: %v", err)
+		}
+		exec("UPDATE ticket_segments SET status='issued' WHERE order_id=? AND service_id='ticket-slot-1' AND position=1", orderID)
+		exec("UPDATE services SET status='issuing' WHERE order_id=?", orderID)
 		exec("UPDATE payments SET status='refund_pending' WHERE order_id=?", orderID)
 		if _, err := p.agreePrepaid(key, in); !errors.Is(err, ErrDemoMissing) {
 			t.Fatalf("повтор вернул заказ после начала возврата: %v", err)

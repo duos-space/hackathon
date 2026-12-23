@@ -1,7 +1,6 @@
 package repository
 
 import (
-	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -116,7 +115,7 @@ func (p Profile) recordInspection(o order, check checkout.Inspection) error {
 		return err
 	}
 	event.Deadline = deadline
-	event.Phone = o.DemoContact(p.owner)
+	event.Phone = o.Contact(p.owner)
 	event.Verified = event.Phone != ""
 	if err = record("ticket_problem", key+"-ticket"); err != nil || !immediate {
 		return err
@@ -143,36 +142,4 @@ func (p Profile) warnings(id string, view map[string]any) error {
 	}
 	view["notifications"] = messages
 	return nil
-}
-
-func (a Accounts) BoardingCases(ctx context.Context, token [32]byte, cursor string) (model.Page[map[string]any], error) {
-	page := model.Page[map[string]any]{Items: []map[string]any{}}
-	err := a.WithStaffAccess(ctx, token, "view", func(tx *sql.Tx, s *model.AccountSession) error {
-		p := Profile{owner: s.AccountID}
-		after, err := p.after("boarding", cursor)
-		if err != nil {
-			return err
-		}
-		rows, err := tx.QueryContext(ctx, `SELECT case_id,order_id,service_id,deadline FROM boarding_cases
-            WHERE resolved_at IS NULL AND case_id>? ORDER BY case_id LIMIT ?`, after, profilePageSize+1)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			if len(page.Items) == profilePageSize {
-				page.Next = p.cursor("boarding", page.Items[profilePageSize-1]["caseId"].(string))
-				break
-			}
-			var key, id, service string
-			var deadline time.Time
-			if err = rows.Scan(&key, &id, &service, &deadline); err != nil {
-				return err
-			}
-			page.Items = append(page.Items, map[string]any{"caseId": key, "orderId": id, "serviceId": service,
-				"deadline": deadline, "status": "open", "attempts": []any{}, "replacements": []any{}})
-		}
-		return rows.Err()
-	})
-	return page, err
 }

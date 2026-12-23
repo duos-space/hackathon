@@ -195,6 +195,10 @@ func (p Profile) checkHolds(current, o order, approval checkout.Approval) error 
 	if current.OrderStatus != "paying" || current.BookingID != o.BookingID || !current.Matches(approval) {
 		return model.ErrQuoteChanged
 	}
+	now := time.Now()
+	if !now.Before(issueDeadline(current.Trip, now, p.games.now())) {
+		return model.ErrQuoteChanged
+	}
 	return p.lockHolds(current)
 }
 
@@ -330,10 +334,7 @@ func (b Billing) decide(ctx context.Context, op operation) error {
 		if issue {
 			return nil
 		}
-		if e = event(ctx, tx, op, "cancellation", "reservation_changed", "new_search"); e != nil {
-			return e
-		}
-		return QueueRefund(ctx, tx, op.payment, nil)
+		return refundUnissued(ctx, tx, op.payment)
 	})
 	if errors.Is(err, model.ErrQuoteChanged) {
 		// BeforeIssue уже попытался освободить резерв. Сбой или перезапуск
@@ -341,6 +342,14 @@ func (b Billing) decide(ctx context.Context, op operation) error {
 		return b.checkRelease(ctx, op)
 	}
 	return err
+}
+
+func refundUnissued(ctx context.Context, tx *sql.Tx, payment string) error {
+	op := operation{payment: payment, Operation: payments.Operation{Key: payment}}
+	if err := event(ctx, tx, op, "cancellation", "reservation_changed", "new_search"); err != nil {
+		return err
+	}
+	return QueueRefund(ctx, tx, payment, nil)
 }
 
 func (b Billing) releaseOrRefer(ctx context.Context, op operation) error {

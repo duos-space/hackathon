@@ -32,6 +32,19 @@ func main() {
 	}
 }
 
+// DEMO_TIME задает часы расписания. Резервы, сессии, платежи и очередь
+// всегда используют текущее время.
+func scheduleClock(value string) (func() time.Time, error) {
+	if value == "" {
+		return time.Now, nil
+	}
+	fixed, err := time.Parse(time.RFC3339, value)
+	if err != nil {
+		return nil, errors.New("DEMO_TIME должен содержать время в формате RFC3339")
+	}
+	return func() time.Time { return fixed }, nil
+}
+
 func run() error {
 	cfg, err := config.Load()
 	if err != nil {
@@ -69,16 +82,20 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	var reservations checkout.Supplier
-	if os.Getenv("SUPPLIER_URL") != "" {
-		reservations = supplier
-	}
 	provider, err := payments.New(os.Getenv("YOOKASSA_SHOP_ID"), os.Getenv("YOOKASSA_SECRET_KEY"), os.Getenv("YOOKASSA_RETURN_URL"))
 	if err != nil {
 		return err
 	}
 	wake := make(chan struct{}, 1)
-	h, billing := billingRoutes(db, routesCatalog, source, limits, reservations, provider, wake, time.Now)
+	clock, err := scheduleClock(os.Getenv("DEMO_TIME"))
+	if err != nil {
+		return err
+	}
+	var reservations checkout.Supplier
+	if os.Getenv("SUPPLIER_URL") != "" {
+		reservations = supplier
+	}
+	h, billing := billingRoutesAt(db, routesCatalog, source, limits, reservations, provider, wake, clock)
 	dist, err := os.OpenRoot("../frontend/dist")
 	if err == nil {
 		defer dist.Close()
@@ -105,12 +122,14 @@ func run() error {
 	}
 	if os.Getenv("SUPPLIER_URL") != "" {
 		game := service.Adventure{Catalog: routesCatalog, Inventory: source}
-		accounts := repository.Accounts{DB: db, Games: repository.Sessions{ValidState: game.ValidState}}
+		accounts := repository.Accounts{DB: db, Games: repository.Sessions{ValidState: game.ValidState, BoardingTime: clock}}
 		watcher := repository.Checkout{Accounts: accounts, Supplier: supplier}
 		workers.Go(func() { watcher.RunCleanup(ctx) })
 		if routesCatalog != nil {
 			workers.Go(func() { watcher.RunBoarding(ctx) })
 		}
+		workers.Go(func() { (repository.Cancellations{DB: db, Supplier: supplier}).Run(ctx) })
+		workers.Go(func() { (repository.Issuance{Accounts: accounts, Supplier: supplier}).Run(ctx) })
 	}
 	err = serve(ctx, listener, h)
 	stop()
@@ -144,15 +163,11 @@ func routes(db *sql.DB, versions *catalog.Catalog) http.Handler {
 }
 
 func routesWithInventory(db *sql.DB, versions *catalog.Catalog, source inventory.Source) http.Handler {
-	return routesWithLimits(db, versions, source, config.DefaultLimits(), nil, time.Now)
-}
-
-func routesWithLimits(db *sql.DB, versions *catalog.Catalog, source inventory.Source, limits config.SessionLimits, supplier checkout.Supplier, boardingTime func() time.Time) http.Handler {
-	h, _ := billingRoutes(db, versions, source, limits, supplier, nil, nil, boardingTime)
+	h, _ := billingRoutesAt(db, versions, source, config.DefaultLimits(), nil, nil, nil, time.Now)
 	return h
 }
 
-func billingRoutes(db *sql.DB, versions *catalog.Catalog, source inventory.Source, limits config.SessionLimits, supplier checkout.Supplier, provider payments.Provider, wake chan<- struct{}, boardingTime func() time.Time) (http.Handler, repository.Billing) {
+func billingRoutesAt(db *sql.DB, versions *catalog.Catalog, source inventory.Source, limits config.SessionLimits, supplier checkout.Supplier, provider payments.Provider, wake chan<- struct{}, clock func() time.Time) (http.Handler, repository.Billing) {
 	if versions == nil {
 		versions = &catalog.Catalog{}
 	}
@@ -166,7 +181,7 @@ func billingRoutes(db *sql.DB, versions *catalog.Catalog, source inventory.Sourc
 	}
 	mux.Handle("GET /health", handler.Health(checkSchema, versions.Ready))
 	game := service.Adventure{Catalog: versions, Inventory: source}
-	sessions := repository.Sessions{BoardingTime: boardingTime, Supplier: supplier, DB: db, CatalogVersion: versions.CurrentVersion(), ValidState: game.ValidState}
+	sessions := repository.Sessions{Supplier: supplier, BoardingTime: clock, DB: db, CatalogVersion: versions.CurrentVersion(), ValidState: game.ValidState}
 	accounts := handler.Accounts{Provider: provider, Wake: wake, Supplier: supplier, Game: game, Store: repository.Accounts{DB: db, Limits: limits, Games: sessions}, Events: &handler.AccessEvents{}}
 	accounts.Register(mux)
 	adventure := handler.Adventure{Store: sessions, Game: game}

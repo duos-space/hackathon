@@ -127,6 +127,53 @@ func TestIssueAfterFirstCancellation(t *testing.T) {
 	}
 }
 
+func TestPaidCancellation(t *testing.T) {
+	now := time.Now()
+	b, err := inventory(Route{Version: 3}).reserve("payment", group(3), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancel := Command{Action: "cancelPaid", BookingID: b.ID, ServiceID: "hotel"}
+	if cancel.valid() {
+		t.Fatal("принята отмена без версии")
+	}
+	cancel.Version = 2
+	if err := b.apply(cancel, now, b.Version); err != errChanged {
+		t.Fatal("отмена по другой версии", err)
+	}
+	cancel.Version = b.Version
+	if !cancel.valid() {
+		t.Fatal("отклонена корректная команда")
+	}
+	if err := b.apply(cancel, now, b.Version); err != nil {
+		t.Fatal(err)
+	}
+	issue := Command{Action: "issue", BookingID: b.ID, ServiceID: "ticket-a1"}
+	if err := b.apply(issue, now, b.Version+1); err != errChanged {
+		t.Fatal("первая выписка по устаревшей версии", err)
+	}
+	if err := b.apply(issue, now, b.Version); err != nil {
+		t.Fatal("заблокирован соседний билет", err)
+	}
+	if err := b.apply(Command{Action: "exchange", ServiceID: issue.ServiceID}, now, b.Version); err != nil {
+		t.Fatal("обмен до отмены", err)
+	}
+	cancel.ServiceID = issue.ServiceID
+	if err := b.apply(cancel, now, b.Version+1); err != nil {
+		t.Fatal("недоступна отмена выписанного билета", err)
+	}
+	if len(b.Services[0].Documents) != 0 || b.Services[0].Status != "cancelled" ||
+		b.Services[1].Status != "reserved" || b.Services[3].Status != "cancelled" {
+		t.Fatal("ошибка отзыва документов или отменена соседняя бронь")
+	}
+	if err := b.apply(issue, now, b.Version); err != errState {
+		t.Fatal("повторная выписка после отмены", err)
+	}
+	if err := b.apply(Command{Action: "exchange", ServiceID: issue.ServiceID}, now, b.Version); err != errState {
+		t.Fatal("обмен после отмены", err)
+	}
+}
+
 func TestExchangeKeepsUsedSegments(t *testing.T) {
 	now := time.Now().UTC()
 	b, err := inventory(Route{ID: "rail-south", Access: "boarding", Version: 1}).reserve("test", group(1), now)
@@ -169,6 +216,10 @@ func TestExchangeKeepsUsedSegments(t *testing.T) {
 	data, err := json.Marshal(snapshot)
 	if err != nil || receipt.Content != "ДЕМО\n"+string(data) {
 		t.Fatal("квитанция не соответствует обмену")
+	}
+	cancel := Command{Action: "cancelPaid", BookingID: b.ID, ServiceID: ticket.ID, Version: b.Version}
+	if err := b.apply(cancel, now, b.Version); err != errState || ticket.Segments[0] != used || len(ticket.Documents) != 2 {
+		t.Fatal("отмена частично использованного билета после обмена", err)
 	}
 	apply("use", "leg-2", errState)
 	apply("exchange", "", nil)

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"time"
 
 	"github.com/duos-space/hackathon/backend/internal/checkout"
 	"github.com/duos-space/hackathon/backend/internal/notification"
@@ -36,11 +37,7 @@ func (p Profile) paymentView(o order, history []checkout.Event) (map[string]any,
 	err := scanPayment(p.tx.QueryRowContext(p.ctx, paymentFields+` WHERE order_id=?
  ORDER BY active_order IS NOT NULL DESC,created_at DESC LIMIT 1 FOR SHARE`, o.OrderID), &payment)
 	if errors.Is(err, sql.ErrNoRows) {
-		state, err := p.serviceState(o)
-		if err != nil {
-			return nil, err
-		}
-		return o.View(o.ID, o.OrderStatus, history, state), nil
+		return p.issuanceView(o, history)
 	}
 	if err != nil {
 		return nil, err
@@ -61,12 +58,13 @@ func (p Profile) paymentView(o order, history []checkout.Event) (map[string]any,
 		}
 		o.Snapshot = original
 	}
-	state, err := p.serviceState(o)
+	view, err := p.issuanceView(o, history)
 	if err != nil {
 		return nil, err
 	}
-	view := o.View(o.ID, o.OrderStatus, history, state)
-	// Предыдущий отказ остается в истории, но не относится к новому расчету.
+	history = view["history"].([]checkout.Event)
+	// Старый отказ остается в истории. Обновленная бронь ожидает
+	// согласования уже другой версии, у которой еще нет платежа.
 	if payment.Status != "failed" || payment.Version == o.Trip.Quote.Version {
 		view["payment"] = payment
 	}
@@ -100,14 +98,49 @@ func (p Profile) paymentView(o order, history []checkout.Event) (map[string]any,
 		return nil, err
 	}
 	view["refunds"], view["paidKopecks"], view["refundedKopecks"], view["balanceKopecks"] = refunds, paid, refunded, paid-refunded
-	notes, err := notification.History(p.ctx, p.tx, o.OrderID, p.owner)
+	events, err := p.tx.QueryContext(p.ctx, `SELECT kind,e.status,occurred_at,COALESCE(j.service_id,'') FROM payment_events e
+ JOIN payments p USING(payment_id)
+ LEFT JOIN issuance_jobs j ON e.kind='cancellation' AND j.id=e.operation_id AND j.order_id=p.order_id
+ WHERE p.order_id=? ORDER BY occurred_at,event_id`, o.OrderID)
 	if err != nil {
 		return nil, err
 	}
-	for _, note := range notes {
-		history = append(history, checkout.Event{Status: note.Status, Time: note.OccurredAt})
+	defer events.Close()
+
+	for events.Next() {
+		var kind, status, service string
+		var at time.Time
+		if err = events.Scan(&kind, &status, &at, &service); err != nil {
+			return nil, err
+		}
+		if service == "" {
+			status = kind + "_" + status
+		}
+		history = append(history, checkout.Event{Status: status, Time: at, ServiceID: service})
 	}
-	slices.SortStableFunc(history, func(a, b checkout.Event) int { return a.Time.Compare(b.Time) })
+	if err = events.Err(); err != nil {
+		return nil, err
+	}
+	notes, ok := view["notifications"].([]notification.Notification)
+	if !ok {
+		notes, err = notification.History(p.ctx, p.tx, o.OrderID, p.owner)
+		if err != nil {
+			return nil, err
+		}
+	}
+	slices.SortStableFunc(history, func(a, b checkout.Event) int {
+		if n := a.Time.Compare(b.Time); n != 0 {
+			return n
+		}
+		// При совпадении меток итог заказа идет после завершения услуги.
+		if a.Status == "complete" && b.Status != "complete" {
+			return 1
+		}
+		if b.Status == "complete" && a.Status != "complete" {
+			return -1
+		}
+		return 0
+	})
 	view["notifications"], view["history"] = notes, history
 	return view, nil
 }

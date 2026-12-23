@@ -63,6 +63,12 @@ func QueueRefund(ctx context.Context, tx *sql.Tx, id string, ids []string) error
 		return err
 	}
 	for _, service := range lines {
+		// Возврат отзывает аренду в той же транзакции. Поздний ответ
+		// исполнителя не может вернуть услугу в обработку.
+		if _, err = tx.ExecContext(ctx, `UPDATE issuance_jobs SET phase='stopped',generation=generation+1,lease_until=NULL
+        WHERE order_id=? AND quote_version=? AND service_id=? AND phase IN ('ready','running','manual')`, order, version, service); err != nil {
+			return err
+		}
 		if _, err = tx.ExecContext(ctx, "INSERT INTO refund_lines(payment_id,refund_id,service_id) VALUES(?,?,?)", id, key, service); err != nil {
 			return err
 		}
@@ -118,6 +124,11 @@ func (b Billing) saveRefund(ctx context.Context, op operation, r payments.Result
 			state = "refunded"
 		}
 		if _, err = tx.ExecContext(ctx, "UPDATE payments SET status=? WHERE payment_id=?", state, op.payment); err != nil {
+			return err
+		}
+		// Подтверждение закрывает только обращения по этой операции.
+		if _, err = tx.ExecContext(ctx, `UPDATE manager_case_assignments m JOIN payment_events e ON e.event_id=m.case_id
+ SET m.closed_at=UTC_TIMESTAMP(6) WHERE e.kind='support' AND e.payment_id=? AND e.operation_id=? AND m.closed_at IS NULL`, op.payment, op.Key); err != nil {
 			return err
 		}
 		if err = event(ctx, tx, op, "refund", "confirmed", "open_order"); err != nil {

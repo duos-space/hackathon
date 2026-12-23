@@ -45,10 +45,19 @@ type bookingCommand struct {
 }
 
 func (c *Reservations) operation(ctx context.Context, route, key string, command *bookingCommand) (Booking, error) {
+	want := key
+	if command != nil && command.BookingID != "" {
+		want = command.BookingID
+	}
+	return c.bookingOperation(ctx, route, key, want, command)
+}
+
+// У операции выписки ключ отличается от идентификатора исходной брони.
+func (c *Reservations) bookingOperation(ctx context.Context, route, key, want string, command *bookingCommand) (Booking, error) {
 	if c == nil || c.endpoint == nil || !supplierID.MatchString(route) || !supplierID.MatchString(key) {
 		return Booking{}, ErrUnavailable
 	}
-	method, want := http.MethodGet, key
+	method := http.MethodGet
 	var body io.Reader
 	if command != nil {
 		method = http.MethodPost
@@ -57,9 +66,6 @@ func (c *Reservations) operation(ctx context.Context, route, key string, command
 			return Booking{}, ErrUnavailable
 		}
 		body = bytes.NewReader(data)
-		if command.BookingID != "" {
-			want = command.BookingID
-		}
 	}
 	req, err := http.NewRequestWithContext(ctx, method, c.endpoint.JoinPath("v1/routes", route, "operations", key).String(), body)
 	if err != nil {
@@ -86,6 +92,10 @@ func (c *Reservations) operation(ctx context.Context, route, key string, command
 		if json.Unmarshal(raw, &failure) == nil {
 			if resp.StatusCode == http.StatusNotFound && failure.Code == "not_found" && command == nil {
 				return Booking{}, errMissingReservation
+			}
+			if command != nil && (command.Action == "issue" || command.Action == "remind") &&
+				resp.StatusCode == http.StatusServiceUnavailable && failure.Code == "refused" {
+				return Booking{}, ErrNotIssued
 			}
 			if resp.StatusCode == http.StatusConflict && (failure.Code == "quote_changed" || failure.Code == "sold_out") {
 				return Booking{}, model.ErrQuoteChanged
