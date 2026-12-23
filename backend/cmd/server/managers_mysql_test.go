@@ -135,6 +135,45 @@ func TestMySQLManagers(t *testing.T) {
 	}
 
 	first, second := login("manager"), login("manager")
+	remove := path + "/" + manager.ID
+	// Новый ключ занят и при отказе. Его повтор не добавляет второй отказ в журнал.
+	var problem struct{ Code string }
+	expectConflict := func(w *httptest.ResponseRecorder) {
+		t.Helper()
+		problem.Code = ""
+		check(w, 409, &problem)
+		if problem.Code != "key_conflict" {
+			t.Fatalf("ожидался key_conflict, получен %q", problem.Code)
+		}
+	}
+	createConflicts := func() int {
+		t.Helper()
+		var n int
+		if err := db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM manager_audit
+			WHERE actor_id=? AND action='create' AND result='key_conflict'`, owner.AccountID).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	before := createConflicts()
+	for range 2 {
+		expectConflict(request("POST", path, supervisor, "occupied", create))
+	}
+	if n := createConflicts() - before; n != 1 {
+		t.Errorf("занятый логин: записей журнала %d вместо одной", n)
+	}
+	expectConflict(request("DELETE", remove, supervisor, "occupied", ""))
+	expectConflict(request("POST", path, supervisor, "occupied", create))
+	if createConflicts() != before+1 {
+		t.Fatal("смена действия перезаписала исходный отказ")
+	}
+	for _, session := range []*http.Cookie{first, second} {
+		check(request("GET", "/session", session, "", ""), 200, nil)
+	}
+	// Отказ в доступе к объекту также не освобождает ключ для другого действия.
+	check(request("DELETE", path+"/"+owner.AccountID, supervisor, "missing", ""), 403, nil)
+	expectConflict(request("DELETE", remove, supervisor, "missing", ""))
+	check(request("DELETE", path+"/"+owner.AccountID, supervisor, "missing", ""), 403, nil)
 	edit := path + "/" + manager.ID + "/permissions"
 	const grant = `{"permissionsVersion":1,"permissions":["view","edit"]}`
 	check(request("GET", path, first, "", ""), 403, nil)
@@ -161,7 +200,6 @@ func TestMySQLManagers(t *testing.T) {
 		success, conflict = conflict, success
 	}
 	check(success.ResponseRecorder, 200, &replay)
-	var problem struct{ Code string }
 	check(conflict.ResponseRecorder, 409, &problem)
 	if replay.Version != 2 || problem.Code != "revision_conflict" {
 		t.Fatal("нет защиты от устаревшей записи")
@@ -255,7 +293,6 @@ func TestMySQLManagers(t *testing.T) {
 	}
 
 	exec("INSERT INTO manager_case_assignments(case_id,manager_id,closed_at) VALUES (?,?,UTC_TIMESTAMP(6))", closed, manager.ID)
-	remove := path + "/" + manager.ID
 	check(request("DELETE", remove, first, "remove", ""), 403, nil)
 	check(request("DELETE", remove, supervisor, "remove", ""), 204, nil)
 	check(request("DELETE", remove, supervisor, "remove", ""), 204, nil)

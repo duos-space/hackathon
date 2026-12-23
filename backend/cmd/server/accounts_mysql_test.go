@@ -132,6 +132,27 @@ func TestMySQLAccounts(t *testing.T) {
 	if !old.HttpOnly || !old.Secure || old.SameSite != http.SameSiteLaxMode || old.Path != "/api/v1" || old.MaxAge <= 0 || old.Expires.IsZero() || strings.Contains(win.w.Body.String(), old.Value) {
 		t.Fatal("параметры постоянной cookie")
 	}
+	// Если Set-Cookie потеряна, повтор с одной игровой cookie не возвращает поездку.
+	lost := request("POST", "/session", credentials(win.name, true), gen, game)
+	check(lost, 409)
+	var conflict struct{ Code string }
+	if json.Unmarshal(lost.Body.Bytes(), &conflict) != nil || conflict.Code != "revision_conflict" || len(lost.Result().Cookies()) != 0 {
+		t.Fatal("повтор без cookie входа должен вернуть revision_conflict без выдачи сессии")
+	}
+	plain := request("POST", "/session", credentials(win.name, false), "", game)
+	if account := read(plain); account.AccountID != s.AccountID || account.TripID != "" {
+		t.Fatal("вход без выбора не должен привязывать игру")
+	}
+	blank := request("GET", "/adventure", "", "", game, cookie(plain))
+	defer removeGame(cookie(blank))
+	if blank.Header().Get("X-Adventure-Session-Created") != "true" || !strings.Contains(blank.Body.String(), `"stage":"form"`) {
+		t.Fatal("ожидалась новая форма для восстановления через список поездок")
+	}
+	var count int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM account_trips WHERE account_id=?`, s.AccountID).Scan(&count); err != nil || count != 1 {
+		t.Fatal("после потери ответа должна остаться одна поездка")
+	}
+	// С полученной cookie повтор разрешен и возвращает ту же поездку.
 	again := request("POST", "/session", credentials(win.name, true), gen, game, old)
 	active := cookie(again)
 	session := read(again)

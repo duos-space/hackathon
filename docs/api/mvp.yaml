@@ -239,7 +239,8 @@ paths:
     post:
       operationId: login
       summary: Войти и однократно закрепить текущий выбор гостя
-      security: [{}, { guest: [] }]
+      description: Повтор привязки того же выбора возвращает прежний tripId только с игровой cookie и действующей account_session, полученной при привязке. При потере Set-Cookie повтор со старым выбором дает 409 revision_conflict. Для восстановления войти без выбора и открыть сохраненную поездку из списка.
+      security: [{}, { guest: [] }, { guest: [], account: [] }]
       parameters:
         - { $ref: '#/components/parameters/LoginGeneration' }
       requestBody:
@@ -722,6 +723,7 @@ paths:
     post:
       operationId: createManager
       summary: Создать менеджера без прав от имени супервайзера
+      description: При занятом логине 409 key_conflict сохраняется по ключу вместе с аудитом. Точный повтор не дублирует запись. Тот же ключ для другой команды дает 409 key_conflict без ее выполнения.
       parameters:
         - { $ref: '#/components/parameters/Key' }
       requestBody:

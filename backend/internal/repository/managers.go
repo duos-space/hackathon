@@ -124,6 +124,26 @@ type ManagerChange struct {
 	Password string `json:"-"`
 }
 
+// Только окончательные результаты команды фиксируются вместе с ключом.
+// Сбой хранилища должен откатить и операцию, и аудит.
+var managerRefusals = map[string]error{
+	"forbidden":         model.ErrForbidden,
+	"key_conflict":      model.ErrKeyConflict,
+	"revision_conflict": model.ErrRevisionConflict,
+}
+
+func managerResult(err error) string {
+	if err == nil {
+		return "ok"
+	}
+	for code, refusal := range managerRefusals {
+		if errors.Is(err, refusal) {
+			return code
+		}
+	}
+	return ""
+}
+
 // ChangeManager фиксирует результат, аудит и эффект команды одной транзакцией.
 // Второе значение отличает изменение от повтора для оповещения открытых вкладок.
 func (a Accounts) ChangeManager(ctx context.Context, token [32]byte, key string, c ManagerChange) (Manager, bool, error) {
@@ -139,7 +159,7 @@ func (a Accounts) ChangeManager(ctx context.Context, token [32]byte, key string,
 
 	var m Manager
 	var replay bool
-	if actor.Role != "supervisor" || c.Action != "create" && !validManagerID(c.ID) {
+	if actor.Role != "supervisor" {
 		err = model.ErrForbidden
 	} else {
 		m, replay, err = a.manage(ctx, tx, actor.AccountID, key, c)
@@ -148,25 +168,17 @@ func (a Accounts) ChangeManager(ctx context.Context, token [32]byte, key string,
 		return m, false, err
 	}
 
-	// Аудит и результат команды с ключом фиксируются вместе.
-	// Ошибка хранения всегда откатывает транзакцию целиком.
-	result := "ok"
+	result := managerResult(err)
+	if result == "" {
+		return Manager{}, false, err
+	}
 	id := c.ID
 	var permissions []byte
-	switch {
-	case err == nil:
+	if err == nil {
 		id = m.ID
 		if c.Action != "remove" {
 			permissions, _ = json.Marshal(m.Permissions)
 		}
-	case errors.Is(err, model.ErrForbidden):
-		result = "forbidden"
-	case errors.Is(err, model.ErrKeyConflict):
-		result = "key_conflict"
-	case errors.Is(err, model.ErrRevisionConflict):
-		result = "revision_conflict"
-	default:
-		return Manager{}, false, err
 	}
 	if !validManagerID(id) {
 		id = ""
@@ -206,10 +218,14 @@ func (a Accounts) manage(ctx context.Context, tx *sql.Tx, actor, key string, c M
 		if err = json.Unmarshal(data, &saved); err != nil {
 			return Manager{}, false, err
 		}
-		if saved.Code == "revision_conflict" {
-			return Manager{}, true, model.ErrRevisionConflict
+		if saved.Code != "" {
+			refusal, ok := managerRefusals[saved.Code]
+			if !ok {
+				return Manager{}, false, model.ErrInvalidState
+			}
+			return Manager{}, true, refusal
 		}
-		if saved.Code != "" || !validManagerID(saved.ID) {
+		if !validManagerID(saved.ID) {
 			return Manager{}, false, model.ErrInvalidState
 		}
 		m = saved.Manager
@@ -228,17 +244,19 @@ func (a Accounts) manage(ctx context.Context, tx *sql.Tx, actor, key string, c M
 		return Manager{}, false, err
 	}
 	m, changeErr := a.applyManagerChange(ctx, tx, c)
-	var response []byte
-	switch {
-	case changeErr == nil:
-		response, err = json.Marshal(m)
-		if err != nil {
-			return Manager{}, false, err
+	// Сюда попадаем только с новым ключом. При несовпадении отпечатка
+	// выше возвращаем конфликт, не заменяя исходный результат.
+	var outcome any = m
+	if changeErr != nil {
+		code := managerResult(changeErr)
+		if code == "" {
+			return Manager{}, false, changeErr
 		}
-	case errors.Is(changeErr, model.ErrRevisionConflict):
-		response = []byte(`{"code":"revision_conflict"}`)
-	default:
-		return Manager{}, false, changeErr
+		outcome = map[string]string{"code": code}
+	}
+	response, err := json.Marshal(outcome)
+	if err != nil {
+		return Manager{}, false, err
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO manager_operations(actor_id,key_hash,fingerprint,response)
         VALUES (?,?,?,?)`, actor, keyHash[:], fingerprint[:], response)
@@ -258,6 +276,9 @@ func (a Accounts) applyManagerChange(ctx context.Context, tx *sql.Tx, c ManagerC
 		return Manager{ID: id, Login: c.Login, Grants: Grants{Permissions: []string{}, Version: 1}}, err
 	}
 
+	if !validManagerID(c.ID) {
+		return Manager{}, model.ErrForbidden
+	}
 	m := Manager{ID: c.ID}
 	var previous []byte
 	err := tx.QueryRowContext(ctx, `SELECT login,permissions_version,permissions FROM accounts
