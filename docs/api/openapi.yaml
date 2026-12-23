@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Туту Приключение
-  version: 0.1.0
+  version: 0.2.0
   description: Проект контракта MVP. Обработчики пока не реализованы.
 servers:
   - url: /
@@ -18,6 +18,7 @@ paths:
             application/json:
               schema:
                 type: object
+                additionalProperties: false
                 required: [status]
                 properties:
                   status: { type: string, enum: [ok] }
@@ -37,6 +38,15 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Adventure' }
+              examples:
+                form: { externalValue: ./fixtures/form.json }
+                offers-0: { externalValue: ./fixtures/offers-0.json }
+                offers-1: { externalValue: ./fixtures/offers-1.json }
+                offers-2: { externalValue: ./fixtures/offers-2.json }
+                offers-3: { externalValue: ./fixtures/offers-3.json }
+                revealed: { externalValue: ./fixtures/revealed.json }
+                travelling: { externalValue: ./fixtures/travelling.json }
+                finished: { externalValue: ./fixtures/finished.json }
         '503': { $ref: '#/components/responses/Unavailable' }
   /api/v1/adventure/search:
     put:
@@ -48,8 +58,14 @@ paths:
         content:
           application/json:
             schema: { $ref: '#/components/schemas/Search' }
+            examples:
+              search: { externalValue: ./fixtures/search.json }
       responses:
-        '200': { $ref: '#/components/responses/Updated' }
+        '200':
+          description: Состояние после подтверждения транзакции
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Offers' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '409': { $ref: '#/components/responses/Conflict' }
         '422': { $ref: '#/components/responses/Invalid' }
@@ -70,8 +86,16 @@ paths:
               properties:
                 revision: { $ref: '#/components/schemas/Revision' }
                 offerId: { $ref: '#/components/schemas/Id' }
+            examples:
+              reveal: { externalValue: ./fixtures/reveal.json }
       responses:
-        '200': { $ref: '#/components/responses/Updated' }
+        '200':
+          description: Состояние после подтверждения транзакции
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Revealed' }
+              examples:
+                revealed: { externalValue: ./fixtures/revealed.json }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '409': { $ref: '#/components/responses/Conflict' }
         '422': { $ref: '#/components/responses/Invalid' }
@@ -83,7 +107,13 @@ paths:
       security: [{ session: [] }]
       requestBody: { $ref: '#/components/requestBodies/Command' }
       responses:
-        '200': { $ref: '#/components/responses/Updated' }
+        '200':
+          description: Поездка началась. Все пять точек закрыты, паспорт пуст.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Started' }
+              examples:
+                started: { externalValue: ./fixtures/started.json }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '409': { $ref: '#/components/responses/Conflict' }
         '422': { $ref: '#/components/responses/Invalid' }
@@ -95,7 +125,7 @@ paths:
       security: [{ session: [] }]
       requestBody: { $ref: '#/components/requestBodies/Command' }
       responses:
-        '200': { $ref: '#/components/responses/Updated' }
+        '200': { $ref: '#/components/responses/InTransit' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '409': { $ref: '#/components/responses/Conflict' }
         '422': { $ref: '#/components/responses/Invalid' }
@@ -123,7 +153,7 @@ paths:
                   items: { $ref: '#/components/schemas/Id' }
                   description: Один ID для single, множество для multiple, перестановка всех ID для order.
       responses:
-        '200': { $ref: '#/components/responses/Updated' }
+        '200': { $ref: '#/components/responses/InTransit' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '409': { $ref: '#/components/responses/Conflict' }
         '422': { $ref: '#/components/responses/Invalid' }
@@ -135,7 +165,11 @@ paths:
       security: [{ session: [] }]
       requestBody: { $ref: '#/components/requestBodies/Command' }
       responses:
-        '200': { $ref: '#/components/responses/Updated' }
+        '200':
+          description: Состояние после подтверждения транзакции
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Finished' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '409': { $ref: '#/components/responses/Conflict' }
         '422': { $ref: '#/components/responses/Invalid' }
@@ -147,7 +181,11 @@ paths:
       security: [{ session: [] }]
       requestBody: { $ref: '#/components/requestBodies/Command' }
       responses:
-        '200': { $ref: '#/components/responses/Updated' }
+        '200':
+          description: Состояние после подтверждения транзакции
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Form' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '409': { $ref: '#/components/responses/Conflict' }
         '422': { $ref: '#/components/responses/Invalid' }
@@ -170,40 +208,70 @@ components:
             properties:
               revision: { $ref: '#/components/schemas/Revision' }
   responses:
-    Updated:
-      description: Актуальное состояние после подтверждения транзакции
+    InTransit:
+      description: После продвижения или ответа открыта хотя бы одна точка.
       content:
         application/json:
-          schema: { $ref: '#/components/schemas/Adventure' }
+          schema:
+            allOf:
+              - { $ref: '#/components/schemas/Travelling' }
+              - type: object
+                properties:
+                  position: { type: integer, minimum: 1 }
     Unauthorized:
       description: Нет действующей сессии. Получить состояние через GET.
-      content:
-        application/json:
-          schema: { $ref: '#/components/schemas/Error' }
-    Conflict:
-      description: Изменилась версия или действие недоступно. Обновить состояние через GET.
-      content:
-        application/json:
-          schema: { $ref: '#/components/schemas/Error' }
-    Invalid:
-      description: Ошибки запроса по именам полей в fields
       content:
         application/json:
           schema:
             allOf:
               - { $ref: '#/components/schemas/Error' }
               - type: object
-                required: [fields]
                 properties:
-                  fields:
-                    type: object
-                    minProperties: 1
-                    additionalProperties: { type: string }
+                  code: { type: string, enum: [session_required] }
+          examples:
+            '401': { externalValue: ./fixtures/401.json }
+    Conflict:
+      description: Изменилась версия или действие недоступно. Обновить состояние через GET.
+      content:
+        application/json:
+          schema:
+            allOf:
+              - { $ref: '#/components/schemas/Error' }
+              - type: object
+                properties:
+                  code: { type: string, enum: [revision_conflict, action_unavailable] }
+          examples:
+            409-revision: { externalValue: ./fixtures/409-revision.json }
+            409-action: { externalValue: ./fixtures/409-action.json }
+    Invalid:
+      description: Ошибки запроса по именам полей в fields
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [code, message, fields]
+            properties:
+              code: { type: string, enum: [validation_error] }
+              message: { type: string, minLength: 1 }
+              fields:
+                type: object
+                minProperties: 1
+                additionalProperties: { type: string, minLength: 1 }
+          examples:
+            '422': { externalValue: ./fixtures/422.json }
     Unavailable:
       description: Сервис временно недоступен. Повторить чтение состояния после восстановления.
       content:
         application/json:
-          schema: { $ref: '#/components/schemas/Error' }
+          schema:
+            allOf:
+              - { $ref: '#/components/schemas/Error' }
+              - type: object
+                properties:
+                  code: { type: string, enum: [unavailable] }
+          examples:
+            '503': { externalValue: ./fixtures/503.json }
   schemas:
     Id: { type: string, minLength: 1 }
     Revision: { type: integer, minimum: 0 }
@@ -214,14 +282,58 @@ components:
       items: { $ref: '#/components/schemas/Id' }
     Error:
       type: object
+      additionalProperties: false
       required: [code, message]
       properties:
-        code: { type: string, enum: [session_required, revision_conflict, action_unavailable, validation_error, unavailable] }
+        code: { type: string, enum: [session_required, revision_conflict, action_unavailable, unavailable] }
         message: { type: string, minLength: 1 }
-    Search:
+    Choice:
       type: object
       additionalProperties: false
-      required: [revision, originCityId, dateFrom, dateTo, durationDays, budgetRub, adults, children, maxTravelMinutes, transport, excludedCityIds, visitedCityIds, mood]
+      required: [id, label]
+      properties:
+        id: { $ref: '#/components/schemas/Id' }
+        label: { type: string, minLength: 1 }
+    Choices:
+      type: array
+      minItems: 1
+      uniqueItems: true
+      items: { $ref: '#/components/schemas/Choice' }
+    Dictionaries:
+      type: object
+      description: Справочники закрепленной версии каталога. Порядок не зависит от выдачи. ID уникальны в пределах списка.
+      additionalProperties: false
+      required: [catalogVersion, cities, originCityIds, transports, moods]
+      properties:
+        catalogVersion: { $ref: '#/components/schemas/Id' }
+        cities: { $ref: '#/components/schemas/Choices' }
+        originCityIds:
+          description: Непустое подмножество ID городов, доступных для отправления.
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items: { $ref: '#/components/schemas/Id' }
+        transports: { $ref: '#/components/schemas/Choices' }
+        moods: { $ref: '#/components/schemas/Choices' }
+    Search:
+      description: Коды из dictionaries текущей сессии. Длительность не превышает включительное окно дат.
+      allOf:
+        - { $ref: '#/components/schemas/SearchFields' }
+        - type: object
+          required: [revision]
+    SavedSearch:
+      description: Все принятые параметры без ревизии команды. Для новой команды использовать revision из состояния.
+      allOf:
+        - { $ref: '#/components/schemas/SearchFields' }
+        - type: object
+          not:
+            required: [revision]
+            properties:
+              revision: { $ref: '#/components/schemas/Revision' }
+    SearchFields:
+      type: object
+      additionalProperties: false
+      required: [originCityId, dateFrom, dateTo, durationDays, budgetRub, adults, children, maxTravelMinutes, transport, excludedCityIds, visitedCityIds, mood]
       properties:
         revision: { $ref: '#/components/schemas/Revision' }
         originCityId: { $ref: '#/components/schemas/Id' }
@@ -237,76 +349,189 @@ components:
         visitedCityIds: { $ref: '#/components/schemas/Ids' }
         mood: { $ref: '#/components/schemas/Id' }
     Adventure:
+      description: Полное состояние сессии. Отсутствующие поля не передаются. Значение null запрещено.
+      oneOf:
+        - { $ref: '#/components/schemas/Form' }
+        - { $ref: '#/components/schemas/Offers' }
+        - { $ref: '#/components/schemas/Revealed' }
+        - { $ref: '#/components/schemas/Travelling' }
+        - { $ref: '#/components/schemas/Finished' }
+    Form:
       type: object
-      required: [revision, stage, position, offers, passport]
+      additionalProperties: false
+      required: [revision, stage, position, offers, passport, dictionaries]
       properties:
         revision: { $ref: '#/components/schemas/Revision' }
-        stage: { type: string, enum: [form, offers, revealed, travelling, finished] }
-        position: { $ref: '#/components/schemas/Count' }
-        offers:
-          type: array
-          maxItems: 3
-          items:
-            type: object
-            additionalProperties: false
-            required: [offerId, atmosphere, travelMinutes, priceRub, hints]
-            properties:
-              offerId: { $ref: '#/components/schemas/Id' }
-              atmosphere: { type: string }
-              travelMinutes: { type: integer, minimum: 1 }
-              priceRub: { type: integer, minimum: 1 }
-              hints:
-                type: array
-                minItems: 1
-                items: { type: string }
-        route:
-          type: object
-          description: Только с этапа revealed. Порядок точек совпадает с порядком движения.
-          required: [destination, points]
+        stage: { type: string, enum: [form] }
+        position: { type: integer, enum: [0] }
+        offers: { $ref: '#/components/schemas/Empty' }
+        passport: { $ref: '#/components/schemas/Empty' }
+        dictionaries: { $ref: '#/components/schemas/Dictionaries' }
+    Offers:
+      type: object
+      additionalProperties: false
+      required: [revision, stage, position, offers, passport, dictionaries, search]
+      properties:
+        revision: { $ref: '#/components/schemas/Revision' }
+        stage: { type: string, enum: [offers] }
+        position: { type: integer, enum: [0] }
+        offers: { $ref: '#/components/schemas/OfferList' }
+        passport: { $ref: '#/components/schemas/Empty' }
+        dictionaries: { $ref: '#/components/schemas/Dictionaries' }
+        search: { $ref: '#/components/schemas/SavedSearch' }
+    Revealed:
+      type: object
+      additionalProperties: false
+      required: [revision, stage, position, offers, passport, route]
+      properties:
+        revision: { $ref: '#/components/schemas/Revision' }
+        stage: { type: string, enum: [revealed] }
+        position: { type: integer, enum: [0] }
+        offers: { $ref: '#/components/schemas/Empty' }
+        passport: { $ref: '#/components/schemas/Empty' }
+        route: { $ref: '#/components/schemas/LockedRoute' }
+    LockedRoute:
+      allOf:
+        - { $ref: '#/components/schemas/Route' }
+        - type: object
           properties:
-            destination: { type: string }
             points:
               type: array
-              minItems: 5
-              maxItems: 5
-              items: { $ref: '#/components/schemas/Point' }
-        passport:
-          type: array
-          maxItems: 5
-          items:
-            type: object
-            required: [pointId, title, imagePath]
-            properties:
-              pointId: { $ref: '#/components/schemas/Id' }
-              title: { type: string }
-              imagePath: { type: string, description: Относительный путь к открытке }
-        summary:
-          type: object
-          description: Только на этапе finished. Направление и открытки берутся из route и passport.
-          required: [visitedPointIds, completedCount]
+              items: { $ref: '#/components/schemas/LockedPoint' }
+    Started:
+      allOf:
+        - { $ref: '#/components/schemas/Travelling' }
+        - type: object
           properties:
-            visitedPointIds: { $ref: '#/components/schemas/Ids' }
-            completedCount: { $ref: '#/components/schemas/Count' }
-    Point:
+            position: { type: integer, enum: [0] }
+            passport: { $ref: '#/components/schemas/Empty' }
+            route: { $ref: '#/components/schemas/LockedRoute' }
+    Travelling:
       type: object
+      additionalProperties: false
+      required: [revision, stage, position, offers, passport, route]
+      properties:
+        revision: { $ref: '#/components/schemas/Revision' }
+        stage: { type: string, enum: [travelling] }
+        position: { $ref: '#/components/schemas/Count' }
+        offers: { $ref: '#/components/schemas/Empty' }
+        passport: { $ref: '#/components/schemas/Passport' }
+        route: { $ref: '#/components/schemas/Route' }
+    Finished:
+      type: object
+      additionalProperties: false
+      required: [revision, stage, position, offers, passport, route, summary]
+      properties:
+        revision: { $ref: '#/components/schemas/Revision' }
+        stage: { type: string, enum: [finished] }
+        position: { type: integer, enum: [5] }
+        offers: { $ref: '#/components/schemas/Empty' }
+        passport: { $ref: '#/components/schemas/Passport' }
+        route:
+          allOf:
+            - { $ref: '#/components/schemas/Route' }
+            - type: object
+              properties:
+                points:
+                  type: array
+                  items: { $ref: '#/components/schemas/OpenPoint' }
+        summary: { $ref: '#/components/schemas/Summary' }
+    Empty:
+      type: array
+      maxItems: 0
+      items: { type: object }
+    OfferList:
+      description: Текстовые поля конверта, включая offerId и все подсказки, не содержат кодов и названий городов из справочника.
+      type: array
+      maxItems: 3
+      items:
+        type: object
+        additionalProperties: false
+        required: [offerId, atmosphere, travelMinutes, priceRub, hints]
+        properties:
+          offerId: { $ref: '#/components/schemas/Id' }
+          atmosphere: { type: string }
+          travelMinutes: { type: integer, minimum: 1 }
+          priceRub: { type: integer, minimum: 1 }
+          hints:
+            type: array
+            minItems: 1
+            items: { type: string }
+    Route:
+      type: object
+      additionalProperties: false
+      description: Только с этапа revealed. Порядок точек совпадает с порядком движения.
+      required: [destination, points]
+      properties:
+        destination: { type: string }
+        points:
+          type: array
+          minItems: 5
+          maxItems: 5
+          items: { $ref: '#/components/schemas/Point' }
+    Passport:
+      type: array
+      maxItems: 5
+      items:
+        type: object
+        additionalProperties: false
+        required: [pointId, title, imagePath]
+        properties:
+          pointId: { $ref: '#/components/schemas/Id' }
+          title: { type: string }
+          imagePath: { type: string, description: Относительный путь к открытке }
+    Summary:
+      type: object
+      additionalProperties: false
+      description: Только на этапе finished. Направление и открытки берутся из route и passport.
+      required: [visitedPointIds, completedCount]
+      properties:
+        visitedPointIds:
+          type: array
+          minItems: 5
+          maxItems: 5
+          uniqueItems: true
+          items: { $ref: '#/components/schemas/Id' }
+        completedCount: { $ref: '#/components/schemas/Count' }
+    Point:
+      description: Только первые position точек содержат историю и задание. Эталоны не передаются.
+      oneOf:
+        - { $ref: '#/components/schemas/LockedPoint' }
+        - { $ref: '#/components/schemas/OpenPoint' }
+    LockedPoint:
+      type: object
+      additionalProperties: false
       required: [pointId, name, x, y]
       properties:
         pointId: { $ref: '#/components/schemas/Id' }
         name: { type: string }
         x: { type: number, minimum: 0, maximum: 1 }
         y: { type: number, minimum: 0, maximum: 1 }
-        story: { type: string }
+    OpenPoint:
+      type: object
+      additionalProperties: false
+      required: [pointId, name, x, y, story, task]
+      properties:
+        pointId: { $ref: '#/components/schemas/Id' }
+        name: { type: string }
+        x: { type: number, minimum: 0, maximum: 1 }
+        y: { type: number, minimum: 0, maximum: 1 }
+        story: { type: string, minLength: 1 }
         task:
           type: object
+          additionalProperties: false
           required: [type, question, options, attempts, result]
           properties:
             type: { type: string, enum: [single, multiple, order] }
             question: { type: string }
             options:
+              description: В пределах одного задания каждый ID варианта уникален независимо от текста.
               type: array
               minItems: 2
+              uniqueItems: true
               items:
                 type: object
+                additionalProperties: false
                 required: [id, text]
                 properties:
                   id: { $ref: '#/components/schemas/Id' }
