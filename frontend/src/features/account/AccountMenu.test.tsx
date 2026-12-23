@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
+import * as storage from '@/features/offline/storage'
 import { App } from '@/App'
 import { form, generation, journey, newSessionResponse, readResponse } from '@/test/adventure'
 import { deadline, segment } from './client'
@@ -30,7 +31,10 @@ function start(path: string, respond: (path: string, request: RequestInit) => Re
   render(<App />)
   return fetcher
 }
-afterEach(() => window.history.replaceState(null, '', '/'))
+afterEach(() => {
+  vi.restoreAllMocks()
+  window.history.replaceState(null, '', '/')
+})
 const button = (name: string) => screen.findByRole('button', { name })
 async function signIn(user: ReturnType<typeof userEvent.setup>) {
   await user.type(await screen.findByLabelText('Логин'), 'demo')
@@ -446,4 +450,47 @@ it('использует более ранний срок и закрывает 
   expect(screen.getByRole('button', { name: 'Войти' })).toBeVisible()
   expect(requests.mock.calls.map(([url]) => url)).toEqual(['/health', '/api/v1/session'])
   expect(() => segment('..')).toThrow()
+})
+
+it('сохраняет продление входа в старой игре после закрытия профиля до абсолютного срока', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+  const session = { ...owner(), tripId: trip.tripId }
+  const adventure = journey('revealed')
+  const requests = start('/?search', path => {
+    if (path === '/session') return Response.json(session)
+    if (path === '/adventure') return readResponse(adventure)
+    if (path.startsWith('/adventure/itinerary')) return Response.json({ code: 'action_unavailable' }, { status: 409 })
+    if (path === '/trips/' + trip.tripId) return Response.json({
+      tripId: trip.tripId, routeVersion: 'winter', gameOnly: true, adventure,
+    })
+    return denied()
+  }, () => Response.json({ ...session, idleExpiresAt: session.expiresAt }))
+  await act(async () => { await vi.advanceTimersByTimeAsync(29000) })
+  expect(screen.getByRole('button', { name: 'Начать игру' })).toBeEnabled()
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Аккаунт' })) })
+  await act(async () => { await vi.advanceTimersByTimeAsync(1100) })
+  expect(screen.getByText('Владелец')).toBeVisible()
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Вернуться в игру' })) })
+  expect(screen.queryByText(/Время входа истекло/)).toBeNull()
+  expect(screen.getByRole('button', { name: 'Начать игру' })).toBeEnabled()
+  expect(requests.mock.calls.filter(([url]) => url === '/api/v1/adventure')).toHaveLength(1)
+  await act(async () => { await vi.advanceTimersByTimeAsync(29900) })
+  expect(screen.getByText(/Срок входа истек/)).toBeVisible()
+  expect(screen.queryByText('Начать игру')).toBeNull()
+})
+
+it.each(['другая привязка', '401', 'нет сети'])('при проверке входа отзывает копию только при потере доступа - %s', async reason => {
+  const clear = vi.spyOn(storage, 'clearCopy').mockResolvedValue()
+  let initial = true
+  start('/#/profile', () => {
+    if (initial) return Response.json(owner())
+    if (reason === 'нет сети') throw new TypeError()
+    if (reason === '401') return denied()
+    return Response.json({ ...owner(), offlineBinding: 'other', displayName: 'Другой' })
+  })
+  expect(await screen.findByText('Владелец')).toBeVisible()
+  initial = false
+  await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+  expect(screen.queryByText('Владелец')).toBeNull()
+  expect(clear).toHaveBeenCalledTimes(reason === 'нет сети' ? 0 : 1)
 })

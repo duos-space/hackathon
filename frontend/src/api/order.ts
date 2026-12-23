@@ -14,7 +14,7 @@ export const itinerary = z.object({
   cancellationTerms: text, earlyDisclosure: z.boolean(),
 })
 export const session = z.object({
-  accountId: id, displayName: text, role: z.literal('user'), tripId: id.optional(),
+  accountId: id, offlineBinding: id, displayName: text, role: z.literal('user'), tripId: id.optional(),
   expiresAt: time, idleExpiresAt: time,
 })
 const selected = z.object({

@@ -101,11 +101,17 @@ it('после изменения условий показывает новую
 })
 
 it('при сокращении движения сразу показывает город без анимации раскрытия', async () => {
-  vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(prefers-reduced-motion: reduce)' }))
+  vi.stubGlobal('matchMedia', (query: string) => Object.assign(new EventTarget(), {
+    matches: query === '(prefers-reduced-motion: reduce)',
+  }))
   const user = userEvent.setup()
   open().mockResolvedValueOnce(Response.json(revealed))
-  await user.click(await first())
+  const envelope = await first()
+  expect(document.querySelectorAll('.winter-background img')).toHaveLength(1)
+  expect(screen.queryByRole('button', { name: 'Остановить смену фона' })).toBeNull()
+  await user.click(envelope)
   expect(await destination()).toHaveFocus()
+  expect(document.querySelector('.winter-background')).toBeNull()
   expect(screen.getByRole('region', { name: 'Маршрут' })).not.toHaveAttribute('data-envelope')
   expect(screen.getAllByRole('listitem')).toHaveLength(5)
 })
@@ -274,19 +280,27 @@ it('скрывает конверты, если сессия потеряна в
 })
 
 it('не заменяет маршрут из другой вкладки запоздалым подтверждением после тайм-аута', async () => {
-  const late = Promise.withResolvers<Response>()
-  const request = open().mockReturnValueOnce(late.promise).mockResolvedValueOnce(readResponse(revealed))
+  // После заголовков Web Lock освобождается, а тело ответа приходит после тайм-аута.
+  const late = Promise.withResolvers<typeof revealed>()
+  const response = new Response()
+  const readBody = vi.spyOn(response, 'json').mockReturnValueOnce(late.promise)
+  const request = open().mockResolvedValueOnce(response).mockResolvedValueOnce(readResponse(revealed))
   const button = await first()
   vi.useFakeTimers()
   fireEvent.click(button)
+  await act(() => vi.advanceTimersByTimeAsync(0))
+  expect(readBody).toHaveBeenCalledOnce()
+  const signal = request.mock.calls[1]?.[1]?.signal
+  expect(signal?.aborted).toBe(false)
   await act(() => vi.advanceTimersByTimeAsync(8000))
   expect(button).toBeDisabled()
-  expect(request.mock.calls[1]?.[1]?.signal?.aborted).toBe(true)
+  expect(signal?.aborted).toBe(true)
   vi.useRealTimers()
   await userEvent.click(await refresh())
   expect(await destination()).toHaveFocus()
+  expect(request.mock.calls[2]?.[0]).toBe('/api/v1/adventure')
   await act(async () => {
-    late.resolve(Response.json({ ...revealed, route: { ...revealed.route, destination: 'Владимир' } }))
+    late.resolve({ ...revealed, route: { ...revealed.route, destination: 'Владимир' } })
   })
   expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Ярославль')
   expect(await screen.findByText(/Войдите в аккаунт/)).toBeVisible()

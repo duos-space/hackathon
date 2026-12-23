@@ -39,8 +39,12 @@ export function Summary({ order, route, onPay, onStart, onDiscard }: Props) {
   return (
     <section className="order-panel" aria-live="polite">
       <p>Заказ № {order.orderId}</p>
-      <h2>{statuses[order.status]}</h2>
-      {!payment && order.status === 'reserved' && <>
+      <h2>{order.status === 'paying' && payment?.status === 'confirmed'
+        ? 'Проверяем брони перед выпиской' : statuses[order.status]}</h2>
+      {payment?.status === 'failed' && payment.quoteVersion === quote.version && (
+        <p className="order-note"><strong>{payments.failed}</strong>. Для повторной оплаты обновите все брони и подтвердите новый расчет.</p>
+      )}
+      {(!payment || payment.status === 'failed') && order.status === 'reserved' && <>
         {quote.changes.map((change, i) => <p className="order-note" key={i}>{change}</p>)}
         {route.totalKopecks !== quote.totalKopecks && <p>При выборе {price(route.totalKopecks)}</p>}
         {quote.validUntil && <p>Расчет действует до {date(quote.validUntil)}</p>}
@@ -54,7 +58,7 @@ export function Summary({ order, route, onPay, onStart, onDiscard }: Props) {
           <p>Форма откроется на сайте провайдера. Не вводите данные настоящей карты.</p>
         </> : <p className="order-note">Бронь истекла или состав и сумма не подтверждены. Обновите все брони.</p>}
       </>}
-      {payment && <>
+      {payment && payment.status !== 'failed' && <>
         <strong>{payments[payment.status]}</strong>
         {payment.status === 'pending' && (resumePaymentUrl(order, route, now)
           ? <Button onClick={resume}>Продолжить тестовую оплату</Button>

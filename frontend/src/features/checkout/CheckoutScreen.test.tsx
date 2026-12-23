@@ -4,6 +4,8 @@ import { SearchScreen } from '@/features/search/SearchScreen'
 import { createAdventureClient } from '@/api/client'
 import { form, generation, journey, readResponse } from '@/test/adventure'
 import { order, payment } from '@/api/order'
+import { marker, ownerKey } from '@/features/offline/storage'
+import * as offline from '@/features/offline/sync'
 import { canPay, canStart, paymentUrl, price } from './rules'
 import itinerary from '../../../../docs/api/fixtures/mvp/itinerary.json'
 import partial from '../../../../docs/api/fixtures/mvp/partial.json'
@@ -58,7 +60,7 @@ function setup(initial?: unknown, overrides: Record<string, unknown> = {}) {
   const writes: { url: string; body: unknown; headers: Headers }[] = []
   const request = vi.fn<typeof fetch>(async (input, options) => {
     const url = String(input).replace('/api/v1', '')
-    if (url === '/adventure') return readResponse(revealed)
+    if (url === '/adventure') return readResponse(replies[url] ?? revealed)
     if (options?.method === 'POST') {
       writes.push({ url, body: JSON.parse(String(options.body)), headers: new Headers(options.headers) })
     }
@@ -124,7 +126,7 @@ it.each([403, 503])('при возврате из кеша и ответе %i н
   cachedPage('pageshow')
   await screen.findByRole('alert')
   expect(screen.queryByText('Заказ № order-01')).toBeNull()
-  expect(screen.queryByText('Скачать оригинал PDF')).toBeNull()
+  expect(screen.queryByText('Скачать оригинал')).toBeNull()
   expect(writes).toHaveLength(0)
 })
 
@@ -141,6 +143,26 @@ it('после смены владельца в другой вкладке не
   expect(request.mock.calls.map(([url]) => url)).toEqual(['/api/v1/adventure/itinerary?revision=2', '/api/v1/session'])
 })
 
+it.each(['accountId', 'offlineBinding'])('при смене %s без tripId закрывает копию до показа нового покупателя', async field => {
+  const { replies, request } = setup(ready)
+  await screen.findByText('Заказ № order-01')
+  const expired = vi.fn()
+  window.addEventListener('account-expired', expired)
+  localStorage.setItem(marker, ownerKey(session) + '1:copy')
+  try {
+    replies['/session'] = { ...session, [field]: 'new', displayName: 'Другой покупатель', tripId: undefined }
+    request.mockClear()
+    click('Обновить заказ')
+    await screen.findByText(/Другой покупатель/)
+    expect(expired).toHaveBeenCalledTimes(1)
+    expect(request.mock.calls.at(-1)?.[0]).toBe('/api/v1/session')
+    expect(screen.queryByText('Заказ № order-01')).toBeNull()
+  } finally {
+    window.removeEventListener('account-expired', expired)
+    localStorage.removeItem(marker)
+  }
+})
+
 it('не открывает прежнюю поездку при смене владельца даже при совпадении tripId', async () => {
   const { replies, request } = setup(reserved)
   await screen.findByLabelText('Взрослый 1')
@@ -151,6 +173,26 @@ it('не открывает прежнюю поездку при смене вл
   expect(await screen.findByRole('alert')).toHaveTextContent('Изменился владелец')
   expect(screen.queryByText('Заказ № order-01')).toBeNull()
   expect(request.mock.calls.at(-1)?.[0]).toBe('/api/v1/session')
+})
+
+it('при повторном изменении копии после отмены один раз читает заказ и не повторяет POST', async () => {
+  const { replies, request, writes } = setup(ready)
+  await screen.findByText('Заказ № order-01')
+  replies[base] = cancelled
+  request.mockClear()
+  const revoke = vi.spyOn(offline, 'revokeUnavailableFiles').mockResolvedValue('recheck')
+  try {
+    fireEvent.click(screen.getByLabelText(/Отменить услугу «Демо-отель/))
+    fireEvent.click(screen.getByLabelText(/Подтверждаю отмену/))
+    click('Отменить без штрафа')
+    expect(await screen.findByRole('alert')).toHaveTextContent('Копия поездки снова изменилась')
+    expect(request.mock.calls.map(([url, options]) => [url, options?.method])).toEqual([
+      ['/api/v1/orders/order-01/cancellations', 'POST'], ['/api/v1/orders/order-01', 'GET'],
+    ])
+    expect(writes).toHaveLength(1)
+  } finally {
+    revoke.mockRestore()
+  }
 })
 
 it('не переносит правки в другой заказ того же владельца', async () => {
@@ -220,8 +262,9 @@ it('связывает показанный выбор, собирает сог�
 it('сохраняет билеты при ожидании отеля, подтверждает отмену и допускает к карте после возврата', async () => {
   const { writes } = setup(partial)
   await screen.findByText('Обращение № case-01')
+  expect(screen.queryByRole('button', { name: 'Начать путешествие' })).toBeNull()
   expect(button('Начать поездку')).toBeDisabled()
-  expect(screen.getAllByText('Скачать оригинал PDF')).toHaveLength(3)
+  expect(screen.getAllByText('Скачать оригинал')).toHaveLength(3)
   fireEvent.click(screen.getByLabelText(/Отменить услугу «Демо-отель/))
   expect(button('Отменить без штрафа')).toBeDisabled()
   fireEvent.click(screen.getByLabelText(/Подтверждаю отмену/))
@@ -234,12 +277,88 @@ it('сохраняет билеты при ожидании отеля, подт
   expect(writes[1]).toMatchObject({ url: '/adventure/start', body: { revision: 2 } })
 })
 
+it.each([
+  ['text/plain; charset=utf-8', 'document.txt', 'ДЕМО\nКвитанция <билет>'],
+  ['application/pdf', 'document.pdf', '%PDF-1.7'],
+])('скачивает %s без изменения содержимого и раскрытия маршрута в имени', async (type, filename, content) => {
+  const createObjectURL = vi.fn<(file: Blob) => string>(() => 'blob:original')
+  vi.stubGlobal('URL', class extends URL {
+    static createObjectURL = createObjectURL
+    static revokeObjectURL = vi.fn()
+  })
+  const link = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+  try {
+    const url = base + '/documents/d1/versions/1'
+    const { request } = setup(ready, {
+      [url]: new Response(content, { headers: { 'Content-Type': type, 'Content-Disposition': 'attachment; filename=city.pdf' } }),
+    })
+    fireEvent.click(await screen.findByText('Квитанция · Пассажир 1'))
+    expect(screen.getAllByText(/Оригинал может раскрыть направление/)[0]).toBeVisible()
+    expect(request.mock.calls.some(([path]) => String(path).includes('/documents/'))).toBe(false)
+    fireEvent.click(screen.getAllByText('Скачать оригинал')[0]!)
+    await waitFor(() => expect(link).toHaveBeenCalledTimes(1))
+    expect(request.mock.calls.at(-1)?.[0]).toBe('/api/v1' + url)
+    expect(link.mock.contexts[0]).toMatchObject({ download: filename, href: 'blob:original' })
+    const file = createObjectURL.mock.calls[0]![0]
+    expect([...new Uint8Array(await file.arrayBuffer())]).toEqual([...new TextEncoder().encode(content)])
+  } finally {
+    link.mockRestore()
+  }
+})
+
+it.each([
+  ['text/html', '<b>ДЕМО</b>'], ['image/svg+xml', '<svg/>'], ['text/plain; charset=utf-16', 'ДЕМО'],
+  ['text/plain', ''], ['application/pdf', ''],
+])('отклоняет недопустимый или пустой файл %s', async (type, content) => {
+  const createObjectURL = vi.fn()
+  vi.stubGlobal('URL', class extends URL { static createObjectURL = createObjectURL })
+  setup(ready, { [base + '/documents/d1/versions/1']: new Response(content, { headers: { 'Content-Type': type } }) })
+  fireEvent.click(await screen.findByText('Квитанция · Пассажир 1'))
+  fireEvent.click(screen.getAllByText('Скачать оригинал')[0]!)
+  expect(await screen.findByRole('alert')).toBeVisible()
+  expect(createObjectURL).not.toHaveBeenCalled()
+})
+
+it('после использования отеля скрывает ожидание ваучера и сохраняет допуск к поездке', async () => {
+  const value = order.parse(ready)
+  const hotel = value.services.find(s => 'property' in s.details)!
+  hotel.status = 'used'
+  hotel.verification = 'pending'
+  setup(value)
+  await screen.findByText('Использовано')
+  expect(screen.queryByText(/Ваучер откроется|Ваучер ·|Проверяем$/)).toBeNull()
+  expect(button('Начать поездку')).toBeEnabled()
+})
+
+it.each([403, 422, 503])('при ответе %i на скачивание отзывает версию только при отказе в доступе', async status => {
+  const response = new Response(null, { status })
+  const { request } = setup(ready, { [base + '/documents/d1/versions/1']: response })
+  await screen.findByText('Заказ № order-01')
+  const revoke = vi.spyOn(offline, 'revokeUnavailableFiles')
+  try {
+    request.mockClear()
+    fireEvent.click(screen.getByText('Квитанция · Пассажир 1'))
+    fireEvent.click(screen.getAllByText('Скачать оригинал')[0]!)
+    await screen.findByRole('alert')
+    expect(request.mock.calls.map(([url]) => url)).toEqual(['/api/v1/orders/order-01/documents/d1/versions/1'])
+    if (status === 403) {
+      expect(revoke).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ accountId: session.accountId, offlineBinding: session.offlineBinding }),
+        expect.objectContaining({ tripId: session.tripId, orderId: 'order-01' }),
+        { denied: expect.objectContaining({ documentId: 'd1', version: 1 }) },
+      )
+    } else expect(revoke).not.toHaveBeenCalled()
+  } finally {
+    revoke.mockRestore()
+  }
+})
+
 it('отозванный оригинал закрывает заказ, перезапуск игры не отменяет его', async () => {
   const { writes, replies } = setup(ready, {
     [base + '/documents/d1/versions/1']: new Response(null, { status: 403 }),
   })
   await screen.findByText('Заказ № order-01')
-  const file = screen.getAllByText('Скачать оригинал PDF')[0]!
+  const file = screen.getAllByText('Скачать оригинал')[0]!
   expect(file).not.toBeVisible()
   fireEvent.click(screen.getByText('Квитанция · Пассажир 1'))
   expect(file).toBeVisible()
@@ -249,6 +368,9 @@ it('отозванный оригинал закрывает заказ, пер�
   replies[base] = partial
   click('Обновить заказ')
   fireEvent.click(await screen.findByText('Начать новую игру'))
+  expect(await screen.findByRole('alertdialog')).toHaveAccessibleDescription(/не отменит заказ/)
+  expect(writes).toHaveLength(0)
+  fireEvent.click(screen.getByRole('button', { name: 'Начать заново' }))
   await screen.findByLabelText('Бюджет на всех, ₽')
   expect(writes.map(w => w.url)).toEqual(['/adventure/restart'])
 })
@@ -344,6 +466,44 @@ it('показывает продолжение корректного pending �
   expect(writes).toHaveLength(0)
 })
 
+const failed = { ...operation, status: 'failed', checkoutUrl: undefined }
+
+it('после отказа обновляет брони и разрешает оплату только по новому подтвержденному расчету', async () => {
+  const quote = { ...reserved.quote, version: 3 }
+  const notifications = [{ eventId: 'failed', occurredAt: until, status: 'Оплата отклонена', action: 'Проверить заказ' }]
+  const payment = { ...operation, quoteVersion: 3, paymentId: 'next', status: 'checking', checkoutUrl: undefined }
+  const { writes, replies } = setup({ ...reserved, status: 'draft', payment: failed, notifications }, {
+    [base + '/refresh']: { ...reserved, quote, notifications },
+    [base + '/payments']: payment,
+  })
+  expect(await screen.findByText('Оплата отклонена')).toBeVisible()
+  expect(screen.queryByText('Перейти к тестовой оплате')).toBeNull()
+  select('Взрослый 1', 1)
+  select('Взрослый 2', 2)
+  select('Ребенок 1', 3)
+  click('Обновить все брони')
+  const agree = await screen.findByLabelText(/Подтверждаю условия.*№ 3/)
+  expect(agree).not.toBeChecked()
+  expect(button('Перейти к тестовой оплате')).toBeDisabled()
+  fireEvent.click(screen.getByText('История уведомлений'))
+  expect(screen.getByText(/Оплата отклонена\. Проверить заказ/)).toBeVisible()
+  replies[base] = { ...paying, quote, acceptedVersion: 3, payment }
+  fireEvent.click(agree)
+  click('Перейти к тестовой оплате')
+  expect(await screen.findByText('Проверяем оплату')).toBeVisible()
+  expect(writes).toMatchObject([
+    { url: base + '/refresh', body: { quoteVersion: 2 } },
+    { url: base + '/payments', body: { quoteVersion: 3, totalKopecks: quote.totalKopecks, currency: 'RUB' } },
+  ])
+})
+
+it('не повторяет отклоненный платеж на той же версии даже при действующих бронях', () => {
+  const value = order.parse({ ...reserved, payment: failed })
+  expect(canPay(value, itinerary, Date.now())).toBe(false)
+  value.quote.version++
+  expect(canPay(value, itinerary, Date.now())).toBe(true)
+})
+
 it('после 401 маршрута восстанавливает игру и принимает новую гостевую сессию', async () => {
   const { request, writes } = setup(ready, { '/adventure/itinerary?revision=2': new Response(null, { status: 401 }) })
   await screen.findByRole('alert')
@@ -357,12 +517,15 @@ it('после 401 маршрута восстанавливает игру и �
 })
 
 it('после 401 маршрута использует новое поколение и отличает гостевой 401 аккаунта', async () => {
+  const events = vi.spyOn(window, 'dispatchEvent')
+  const expired = expect.objectContaining({ type: 'account-expired' })
   const { request, replies } = setup(undefined, {
     '/adventure/itinerary?revision=2': new Response(null, { status: 401 }),
     '/session': new Response(null, { status: 401 }),
   })
   await screen.findByRole('alert')
   const nextGeneration = 'c'.repeat(43)
+  expect(events).not.toHaveBeenCalledWith(expired)
   request.mockResolvedValueOnce(readResponse({ ...revealed, revision: 7 }, nextGeneration))
   replies['/adventure/itinerary?revision=7'] = itinerary
   click('Обновить заказ')
@@ -370,7 +533,19 @@ it('после 401 маршрута использует новое поколе
   const [url, options] = request.mock.calls.at(-2)!
   expect(url).toBe('/api/v1/adventure/itinerary?revision=7')
   expect(new Headers(options?.headers).get('X-Adventure-Generation')).toBe(nextGeneration)
+  expect(events).toHaveBeenCalledWith(expired)
+  events.mockRestore()
   expect(screen.queryByRole('alert')).toBeNull()
+})
+
+it('обрыв ответа о сессии в оформлении не отзывает локальную копию', async () => {
+  const events = vi.spyOn(window, 'dispatchEvent')
+  const response = Response.json(session)
+  vi.spyOn(response, 'json').mockRejectedValue(new TypeError('network'))
+  setup(ready, { '/session': response })
+  expect(await screen.findByRole('alert')).toHaveTextContent('Не удалось подтвердить результат')
+  expect(events).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'account-expired' }))
+  events.mockRestore()
 })
 
 it('привязка с существующим заказом не вызывает повторного согласования даже при двойном нажатии', async () => {
@@ -392,6 +567,81 @@ it('не заменяет отсутствующий оплаченный зак
   expect(writes).toHaveLength(2)
 })
 
+const prepaid = { ...ready, tripId: 'original-trip' }
+const resumedTrip = { ...trip, tripId: prepaid.tripId, orderId: prepaid.orderId, adventure: { ...revealed, revision: 7 } }
+const resumePath = '/trips/original-trip/resume'
+
+it('при изменении офлайн-копии после восстановления перечитывает демозаказ без повторного resume', async () => {
+  const { request, writes } = setup(undefined, {
+    '/trips/trip-01/orders': prepaid, [resumePath]: resumedTrip, [base]: prepaid,
+  })
+  const open = await screen.findByText('Открыть оплаченный демозаказ')
+  const revoke = vi.spyOn(offline, 'revokeUnavailableFiles').mockResolvedValue('recheck')
+  try {
+    fireEvent.click(open)
+    expect(await screen.findByRole('alert')).toHaveTextContent('Копия поездки снова изменилась')
+    expect(writes.map(w => w.url)).toEqual(['/trips', '/trips/trip-01/orders', resumePath])
+    expect(request.mock.calls.filter(([url]) => url === '/api/v1' + base).map(([, options]) => options?.method))
+      .toEqual(['GET'])
+  } finally {
+    revoke.mockRestore()
+  }
+})
+
+it('после нового раскрытия продолжает исходную оплаченную поездку с новой ревизией игры', async () => {
+  const { writes, replies } = setup(undefined, {
+    '/trips/trip-01/orders': prepaid, [resumePath]: resumedTrip, [base]: prepaid,
+    '/trips/original-trip': resumedTrip, '/adventure/itinerary?revision=7': itinerary,
+    '/adventure/start': { ...journey('travelling'), revision: 8 },
+  })
+  const open = await screen.findByText('Открыть оплаченный демозаказ')
+  replies['/adventure'] = resumedTrip.adventure
+  replies['/session'] = { ...session, tripId: prepaid.tripId }
+  fireEvent.click(open)
+  fireEvent.click(open)
+  expect(await screen.findByText('Оплата подтверждена')).toBeVisible()
+  expect(writes.map(w => w.url)).toEqual(['/trips', '/trips/trip-01/orders', resumePath])
+  expect(writes[2]?.body).toEqual({ expectedAccountId: session.accountId, revision: 2 })
+  expect(writes[2]?.headers.get('X-Adventure-Generation')).toBe(generation)
+  expect(writes[2]?.headers.get('Idempotency-Key')).toBeTruthy()
+  click('Начать поездку')
+  await screen.findByRole('heading', { name: 'Поездка идет' })
+  expect(writes[3]).toMatchObject({ url: '/adventure/start', body: { revision: 7 } })
+})
+
+it.each([
+  ['смене аккаунта', new Response(null, { status: 409 })],
+  ['другой поездке', { ...resumedTrip, tripId: 'other' }],
+  ['чужом заказе', { ...resumedTrip, orderId: 'other' }],
+  ['старой ревизии', { ...resumedTrip, adventure: revealed }],
+])('при %s не открывает демозаказ и не повторяет восстановление', async (_, result) => {
+  const { writes } = setup(undefined, { '/trips/trip-01/orders': prepaid, [resumePath]: result })
+  fireEvent.click(await screen.findByText('Открыть оплаченный демозаказ'))
+  await screen.findByRole('alert')
+  expect(screen.queryByText('Заказ № order-01')).toBeNull()
+  expect(writes.map(w => w.url)).toEqual(['/trips', '/trips/trip-01/orders', resumePath])
+})
+
+it('при обычном согласовании не переносит заказ с другой поездки', async () => {
+  const { writes } = setup(undefined, { '/trips/trip-01/orders': prepaid })
+  fireEvent.click(await screen.findByText('Согласовать маршрут'))
+  await screen.findByRole('alert')
+  expect(screen.queryByText('Заказ № order-01')).toBeNull()
+  expect(writes.map(w => w.url)).toEqual(['/trips', '/trips/trip-01/orders'])
+})
+
+it('не предлагает отмену во время сверки оплаченной брони до начала выписки', async () => {
+  const { replies, writes } = setup({ ...paying, payment: ready.payment, paidKopecks: ready.paidKopecks })
+  expect(await screen.findByText('Оплата подтверждена')).toBeVisible()
+  expect(screen.getByText('Проверяем брони перед выпиской')).toBeVisible()
+  expect(screen.queryByText('Выбрать все для отмены')).toBeNull()
+  expect(screen.queryByLabelText(/Отменить услугу/)).toBeNull()
+  replies[base] = partial
+  click('Обновить заказ')
+  expect(await screen.findByText('Выбрать все для отмены')).toBeVisible()
+  expect(writes).toHaveLength(0)
+})
+
 it('при полной отмене отправляет все услуги один раз и ждет подтверждения возврата', async () => {
   const { writes } = setup(ready, {
     [base + '/cancellations']: {
@@ -404,7 +654,7 @@ it('при полной отмене отправляет все услуги о
   click('Отменить без штрафа')
   expect(await screen.findByText('Возврат в обработке')).toBeVisible()
   expect(button('Начать поездку')).toBeDisabled()
-  expect(screen.queryByText('Скачать оригинал PDF')).toBeNull()
+  expect(screen.queryByText('Скачать оригинал')).toBeNull()
   expect(writes).toHaveLength(1)
   expect(writes[0]?.body).toEqual({ quoteVersion: 2, serviceIds: ['s1', 's2', 's3', 's4'] })
 })
@@ -476,4 +726,39 @@ it('проверяет сумму, брони, HTTPS и игровой сегм�
   expect(canStart(game)).toBe(true)
   game.services[0]!.status = 'cancelled'
   expect(canStart(game)).toBe(false)
+})
+
+it('сохраняет старт по бесплатному билету после возврата за остальные услуги', () => {
+  const game = order.parse(ready)
+  game.payment!.status = 'refunded'
+  game.refundedKopecks = game.paidKopecks
+  game.balanceKopecks = 0
+  expect(canStart(game)).toBe(false)
+  for (const service of game.services) {
+    if (service.serviceId !== game.gameServiceId) service.status = 'cancelled'
+  }
+  game.quote.lines.find(line => line.serviceId === game.gameServiceId)!.totalKopecks = 0
+  expect(canStart(game)).toBe(true)
+  game.readiness.canStart = false
+  expect(canStart(game)).toBe(false)
+})
+
+it('сбрасывает старую игру только после подтверждения нового подбора', async () => {
+  const { writes } = setup(undefined, {
+    '/adventure/itinerary?revision=2': Response.json({ code: 'action_unavailable' }, { status: 409 }),
+    '/session': session,
+    '/trips/trip-01': { ...trip, itinerary: undefined, gameOnly: true },
+  })
+  fireEvent.click(await screen.findByRole('button', { name: 'Новый подбор' }))
+  expect(writes).toHaveLength(0)
+  click('Отмена')
+  expect(screen.getByRole('heading', { name: revealed.route.destination })).toBeVisible()
+  expect(button('Начать игру')).toBeEnabled()
+  expect(writes).toHaveLength(0)
+  click('Новый подбор')
+  click('Начать заново')
+  expect(await screen.findByLabelText('Бюджет на всех, ₽')).toHaveValue('')
+  expect(writes).toHaveLength(1)
+  expect(writes[0]).toMatchObject({ url: '/adventure/restart', body: { revision: revealed.revision } })
+  expect(writes[0]?.headers.get('X-Adventure-Generation')).toBe(generation)
 })

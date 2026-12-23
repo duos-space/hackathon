@@ -82,7 +82,7 @@ it('предупреждает о раскрытии только у ориги�
   vi.stubGlobal('fetch', request)
   open(trip.tripId)
   const warning = 'Оригинал может раскрыть направление поездки.'
-  const buttons = await screen.findAllByRole('button', { name: /Открыть PDF/ })
+  const buttons = await screen.findAllByRole('button', { name: /Открыть оригинал/ })
   expect(buttons[0]).toHaveAccessibleDescription(warning)
   expect(buttons[1]).not.toHaveAccessibleDescription()
   expect(buttons[2]).toHaveAccessibleDescription(warning)
@@ -95,11 +95,11 @@ it('не предупреждает о раскрытии, когда маршр
   vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(Response.json({ ...trip, itinerary }))
     .mockResolvedValueOnce(Response.json(partial)))
   open(trip.tripId)
-  expect(await screen.findAllByRole('button', { name: /Открыть PDF/ })).toHaveLength(3)
+  expect(await screen.findAllByRole('button', { name: /Открыть оригинал/ })).toHaveLength(3)
   expect(screen.queryByText(/раскрыть направление/)).toBeNull()
 })
 
-it('открывает оригинал по нажатию и отзывает адрес при закрытии поездки', async () => {
+it.each(['application/pdf', 'text/plain; charset=utf-8'])('открывает оригинал %s и отзывает адрес при закрытии поездки', async type => {
   const revoke = vi.fn()
   vi.stubGlobal('URL', class extends URL {
     static createObjectURL = vi.fn(() => 'blob:demo')
@@ -108,14 +108,20 @@ it('открывает оригинал по нажатию и отзывает 
   const request = vi.fn()
     .mockResolvedValueOnce(Response.json(trip))
     .mockResolvedValueOnce(Response.json(order))
-    .mockResolvedValueOnce(new Response('pdf', { headers: { 'Content-Type': 'application/pdf' } }))
+    .mockResolvedValueOnce(new Response('Документ', { headers: { 'Content-Type': type } }))
   vi.stubGlobal('fetch', request)
   const { unmount, onResume } = open(trip.tripId)
   const resume = await screen.findByText('Продолжить поездку')
   expect(screen.queryByText('История и задание')).toBeNull()
   expect(request).toHaveBeenCalledTimes(2)
-  fireEvent.click(screen.getByText(/Открыть PDF .* Пассажир 1/))
-  expect(await screen.findByLabelText('Оригинал документа')).toHaveAttribute('data', 'blob:demo')
+  fireEvent.click(screen.getByText(/Открыть оригинал .* Пассажир 1/))
+  if (type === 'application/pdf') {
+    expect(await screen.findByLabelText('Оригинал документа')).toHaveAttribute('data', 'blob:demo')
+  } else {
+    const link = await screen.findByRole('link', { name: 'Скачать оригинал' })
+    expect(link).toHaveAttribute('download', 'document.txt')
+    expect(link).toHaveAttribute('href', 'blob:demo')
+  }
   expect(request.mock.calls[2]![0]).toBe('/api/v1/orders/order-01/documents/d1/versions/1')
   fireEvent.click(resume)
   expect(onResume).toHaveBeenCalledWith(trip.tripId)

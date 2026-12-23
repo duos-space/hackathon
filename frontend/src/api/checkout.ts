@@ -1,4 +1,7 @@
 import type { z } from 'zod'
+import { revokeUnavailableFiles } from '@/features/offline/sync'
+import { copyRevision, ownerKey } from '@/features/offline/storage'
+import { readOriginal } from './original'
 import {
   checkout, gameOnlySelection, itinerary, order, payment, session, travellers, trip,
   type DocumentInfo, type Itinerary, type Order, type PassengerOptions,
@@ -40,7 +43,15 @@ async function request(url: string, signal: AbortSignal, body?: object, generati
     credentials: 'same-origin', cache: 'no-store', redirect: 'error',
   })
   if (!response.ok) {
-    const problem = await response.json().catch(() => null)
+    // У маршрута и привязки поездки есть отдельная гостевая сессия игры.
+    if (response.status === 401) {
+      const expired = !generation || (await response.json().catch(() => null))?.code === 'login_required'
+      signal.throwIfAborted()
+      if (expired) window.dispatchEvent(new Event('account-expired'))
+      throw new CheckoutError(401, 'Обновите данные поездки.')
+    }
+    const problem = response.status === 409 || response.status === 422
+      ? await response.json().catch(() => null) : null
     if (response.status === 409 && problem?.code === 'demo_order_missing') {
       throw new CheckoutError(409, 'Для этого маршрута и состава нет оплаченного демозаказа.')
     }
@@ -77,12 +88,27 @@ function checkTrip(bound: Pick<z.infer<typeof trip>, 'adventure'>, selection: Se
   }
 }
 
-async function withOrder(state: CheckoutState, data: unknown, signal: AbortSignal): Promise<CheckoutState> {
-  const value = order.parse(data)
+async function requestOrder(url: string, signal: AbortSignal, body?: object) {
+  const revision = copyRevision()
+  const response = await request(url, signal, body)
+  return { value: order.parse(await response.json()), revision }
+}
+
+async function withOrder(
+  state: CheckoutState, signal: AbortSignal, result: { value: Order; revision: string | null }, rechecking = false,
+): Promise<CheckoutState> {
+  const { value, revision } = result
   if (value.tripId !== state.bound?.tripId ||
       (state.bound.orderId && state.bound.orderId !== value.orderId) ||
       (state.order && value.quote.version < state.order.quote.version)) throw new Error()
-  const editable = !value.payment && (value.status === 'draft' || value.status === 'reserved')
+  if (state.owner && await revokeUnavailableFiles(state.owner, value, { revision }) === 'recheck') {
+    // Не повторяем команду. При еще одной гонке оставляем файлы до новой сверки.
+    if (rechecking) throw new CheckoutError(409, 'Копия поездки снова изменилась.')
+    return withOrder({ ...state, order: value, bound: { ...state.bound, orderId: value.orderId } },
+      signal, await requestOrder(orderPath(value), signal), true)
+  }
+  const editable = (!value.payment || value.payment.status === 'failed') &&
+    (value.status === 'draft' || value.status === 'reserved')
   return {
     ...state, bound: { ...state.bound, orderId: value.orderId }, order: value,
     options: editable ? state.options ?? await choices(signal) : undefined,
@@ -92,8 +118,7 @@ async function withOrder(state: CheckoutState, data: unknown, signal: AbortSigna
 async function restore(state: CheckoutState, signal: AbortSignal) {
   const id = state.bound?.orderId
   if (!id) return state
-  const response = await request('/orders/' + path(id), signal)
-  return withOrder(state, await response.json(), signal)
+  return withOrder(state, signal, await requestOrder('/orders/' + path(id), signal))
 }
 
 export async function readCheckout(selection: Selection, signal: AbortSignal, previous?: CheckoutState): Promise<CheckoutView> {
@@ -119,11 +144,15 @@ export async function readCheckout(selection: Selection, signal: AbortSignal, pr
     if (error instanceof CheckoutError && error.status === 401) return { route }
     throw error
   }
+  signal.throwIfAborted()
+  const saved = copyRevision()
+  if (saved && !saved.startsWith(ownerKey(owner))) window.dispatchEvent(new Event('account-expired'))
   if (previous?.owner && previous.owner.accountId !== owner.accountId &&
       owner.tripId && owner.tripId === previous.bound?.tripId) {
     throw new CheckoutError(409, 'Изменился владелец поездки.')
   }
-  const tripId = owner.tripId ?? (previous?.owner?.accountId === owner.accountId ? previous.bound?.tripId : undefined)
+  const sameSession = previous?.owner && ownerKey(previous.owner) === ownerKey(owner)
+  const tripId = owner.tripId ?? (sameSession ? previous.bound?.tripId : undefined)
   if (!tripId) return { route, owner }
   const bound = trip.parse(await (await request('/trips/' + path(tripId), signal)).json())
   checkTrip(bound, selection)
@@ -141,18 +170,34 @@ export async function agree(state: CheckoutState, selection: Selection, mode: 'c
   const current = { ...state, bound, route: bound.itinerary }
   if (bound.orderId) return restore(current, signal)
   if (JSON.stringify(bound.itinerary) !== JSON.stringify(state.route)) return current
-  const response = await request('/trips/' + path(bound.tripId) + '/orders', signal, {
+  const result = await requestOrder('/trips/' + path(bound.tripId) + '/orders', signal, {
     revision, routeVersion: bound.routeVersion, mode,
   })
-  return withOrder(current, await response.json(), signal)
+  const { value } = result
+  if (mode === 'prepaid' && value.tripId !== bound.tripId) {
+    if (value.payment?.status !== 'confirmed' || value.acceptedVersion !== value.quote.version ||
+        value.payment.quoteVersion !== value.quote.version || value.paidKopecks !== value.quote.totalKopecks) {
+      throw new CheckoutError(409, 'Оплата демозаказа не подтверждена.')
+    }
+    const resumed = trip.parse(await (await request('/trips/' + path(value.tripId) + '/resume', signal, {
+      revision, expectedAccountId: state.owner.accountId,
+    }, generation)).json())
+    if (resumed.tripId !== value.tripId || resumed.orderId !== value.orderId ||
+        resumed.routeVersion !== bound.routeVersion || resumed.adventure.revision <= revision ||
+        resumed.adventure.route.destination !== selection.destination) {
+      throw new CheckoutError(409, 'Изменилась активная поездка.')
+    }
+    return withOrder({ ...state, bound: resumed, route: resumed.itinerary }, signal, result)
+  }
+  return withOrder(current, signal, result)
 }
 
 export async function changeOrder(state: CheckoutState, action: 'refresh' | 'cancellations', data: object, signal: AbortSignal) {
   if (!state.order) throw new Error()
-  const response = await request(orderPath(state.order) + '/' + action, signal, {
+  const result = await requestOrder(orderPath(state.order) + '/' + action, signal, {
     quoteVersion: state.order.quote.version, ...data,
   })
-  return withOrder(state, await response.json(), signal)
+  return withOrder(state, signal, result)
 }
 
 export async function pay(value: Order, signal: AbortSignal) {
@@ -161,16 +206,21 @@ export async function pay(value: Order, signal: AbortSignal) {
   return payment.parse(await response.json())
 }
 
-export async function download(value: Order, doc: DocumentInfo, signal: AbortSignal) {
-  const url = orderPath(value) + '/documents/' + path(doc.documentId) + '/versions/' + doc.version
-  const response = await request(url, signal)
-  if (response.headers.get('Content-Type')?.split(';')[0] !== 'application/pdf') throw new Error()
-  const file = await response.blob()
+export async function download(state: CheckoutState, doc: DocumentInfo, signal: AbortSignal) {
+  const { order, owner } = state
+  if (!order || !owner) throw new Error()
+  const url = orderPath(order) + '/documents/' + path(doc.documentId) + '/versions/' + doc.version
+  const response = await request(url, signal).catch(async error => {
+    if (error instanceof CheckoutError && error.status === 403) {
+      await revokeUnavailableFiles(owner, order, { denied: doc })
+    }
+    throw error
+  })
+  const { file, filename } = await readOriginal(response)
   signal.throwIfAborted()
-  if (!file.size) throw new Error()
   const link = document.createElement('a')
   link.href = URL.createObjectURL(file)
-  link.download = 'document.pdf'
+  link.download = filename
   link.click()
   window.setTimeout(() => URL.revokeObjectURL(link.href), 1000)
 }

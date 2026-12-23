@@ -1,8 +1,10 @@
 import { guestFetch } from '@/test/guest'
-import { render, screen } from '@testing-library/react'
+import { act, render, screen, within } from '@testing-library/react'
+import { BroadcastChannel } from 'node:worker_threads'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 import { App } from '@/App'
+import { createAdventureClient } from '@/api/client'
 import { empty, form, generation, journey, newSessionResponse, readResponse } from '@/test/adventure'
 import single from '../../../../docs/api/fixtures/offers-1.json'
 import offers from '../../../../docs/api/fixtures/offers-3.json'
@@ -10,6 +12,55 @@ import search from '../../../../docs/api/fixtures/search.json'
 import itinerary from '../../../../docs/api/fixtures/mvp/itinerary.json'
 
 afterEach(() => window.history.replaceState(null, '', '/'))
+
+it('смена сессии закрывает открытое подтверждение и исключает сброс новой выдачи', async () => {
+  vi.stubGlobal('BroadcastChannel', BroadcastChannel)
+  const user = userEvent.setup()
+  const other = createAdventureClient()
+  const request = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(readResponse(empty))
+    .mockResolvedValueOnce(newSessionResponse())
+    .mockResolvedValueOnce(readResponse({ ...single, revision: 1 }, 'b'.repeat(43)))
+  guestFetch(request)
+  window.history.replaceState(null, '', '/?search')
+  render(<App />)
+  try {
+    await user.click(await screen.findByRole('button', { name: 'Начать заново' }))
+    const confirm = within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Начать заново' })
+    await act(async () => { await other.load() })
+    expect(await screen.findByRole('alert')).toHaveTextContent('другой вкладке')
+    expect(confirm).not.toBeInTheDocument()
+    expect(screen.queryByText('Подходящих направлений пока нет')).toBeNull()
+    await user.click(screen.getByRole('button', { name: 'Обновить данные' }))
+    expect(await screen.findByRole('heading', { name: 'Найдено 1 направление' })).toBeVisible()
+    expect(request.mock.calls.map(([, options]) => options?.method ?? 'GET')).toEqual(['GET', 'GET', 'GET'])
+  } finally {
+    other.dispose()
+  }
+})
+
+it('на выдаче отмена не отправляет команду, подтверждение отправляет поколение и ревизию снимка', async () => {
+  const user = userEvent.setup()
+  const request = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(readResponse(empty))
+    .mockResolvedValueOnce(Response.json({ ...form, revision: empty.revision + 1 }))
+  guestFetch(request)
+  window.history.replaceState(null, '', '/?search')
+  render(<App />)
+  const reset = await screen.findByRole('button', { name: 'Начать заново' })
+  await user.click(reset)
+  expect(screen.getByRole('button', { name: 'Отмена' })).toHaveFocus()
+  await user.keyboard('{Escape}')
+  expect(request).toHaveBeenCalledTimes(1)
+  await user.click(reset)
+  await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Начать заново' }))
+  expect(await screen.findByLabelText('Бюджет на всех, ₽')).toHaveValue('')
+  expect(request).toHaveBeenCalledTimes(2)
+  expect(request.mock.calls[1]).toMatchObject(['/api/v1/adventure/restart', {
+    method: 'POST', body: JSON.stringify({ revision: empty.revision }),
+    headers: { 'X-Adventure-Generation': generation },
+  }])
+})
 
 async function editOffers(status: number, restored: Response, budget?: string) {
   const user = userEvent.setup()
@@ -86,6 +137,7 @@ it('после 503 и поврежденной метки сохраняет и�
   await user.click(screen.getByRole('button', { name: 'Обновить данные' }))
   expect(screen.getByLabelText('Бюджет на всех, ₽')).toHaveValue('7100')
   expect(screen.getByRole('button', { name: 'Найти направления' })).toBeEnabled()
+  expect(request.mock.calls.map(([, options]) => options?.method ?? 'GET')).toEqual(['GET', 'PUT', 'GET', 'GET'])
 })
 
 it('при явном создании сессии даже с поврежденной меткой удаляет старый черновик', async () => {
@@ -138,4 +190,17 @@ it('после 409 заменяет черновик выдачей другой
   request.mockResolvedValueOnce(Response.json(single))
   await user.click(screen.getByRole('button', { name: 'Найти направления' }))
   expect(request.mock.calls[3]?.[1]?.headers).toMatchObject({ 'X-Adventure-Generation': other })
+})
+
+it('при поврежденной метке сохраняет черновик и проверяет ревизию следующего ответа', async () => {
+  const { user, request } = await editOffers(503, readResponse(form, 'bad'), '7100')
+  expect(await screen.findByRole('alert')).toHaveTextContent('Не удалось загрузить поездку')
+  request.mockResolvedValueOnce(readResponse(form))
+  await user.click(screen.getByRole('button', { name: 'Обновить данные' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('устаревший ответ')
+  expect(screen.getByRole('button', { name: 'Найти направления' })).toBeDisabled()
+  request.mockResolvedValueOnce(readResponse(empty))
+  await user.click(screen.getByRole('button', { name: 'Обновить данные' }))
+  expect(screen.getByLabelText('Бюджет на всех, ₽')).toHaveValue('7100')
+  expect(screen.getByRole('button', { name: 'Найти направления' })).toBeEnabled()
 })

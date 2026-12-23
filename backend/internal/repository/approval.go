@@ -66,7 +66,8 @@ func (c Checkout) Approve(ctx context.Context, token [32]byte, key, id string, a
 				return check
 			}
 		}
-		if !time.Now().Before(current.Trip.ExpiresAt) {
+		now := time.Now()
+		if !now.Before(issueDeadline(current.Trip, now, c.Games.now())) {
 			check = model.ErrQuoteChanged
 		}
 		if check != nil {
@@ -127,7 +128,7 @@ func (c Checkout) BeforeIssue(ctx context.Context, id string, paid checkout.Appr
 		if err != nil {
 			return o, err
 		}
-		if o.OrderStatus != "paying" || !o.Matches(paid) {
+		if o.OrderStatus != "paying" {
 			return o, model.ErrQuoteChanged
 		}
 		return o, nil
@@ -151,8 +152,8 @@ func (c Checkout) BeforeIssue(ctx context.Context, id string, paid checkout.Appr
 	if err != nil {
 		return err
 	}
-	if current.BookingID != o.BookingID {
-		return model.ErrQuoteChanged
+	if current.BookingID != o.BookingID || !current.Matches(paid) || !o.Matches(paid) {
+		check = model.ErrQuoteChanged
 	}
 	p := Profile{ctx: ctx, tx: tx, owner: owner, games: c.Games}
 	if err = p.lockHolds(current); err != nil {
@@ -161,7 +162,9 @@ func (c Checkout) BeforeIssue(ctx context.Context, id string, paid checkout.Appr
 		}
 		check = err
 	}
-	if !time.Now().Before(current.Trip.ExpiresAt) {
+	now := time.Now()
+	deadline := issueDeadline(current.Trip, now, c.Games.now())
+	if !now.Before(deadline) {
 		check = model.ErrQuoteChanged
 	}
 	if check != nil && !errors.Is(check, model.ErrQuoteChanged) {
@@ -173,6 +176,9 @@ func (c Checkout) BeforeIssue(ctx context.Context, id string, paid checkout.Appr
 		}
 		err = changeStatus(ctx, tx, id, "cancelled", nil, current.Trip.Cancellation)
 	} else {
+		if _, err = tx.ExecContext(ctx, "UPDATE services SET status='issuing' WHERE order_id=?", id); err != nil {
+			return err
+		}
 		err = setOrderStatus(ctx, tx, id, "issuing")
 	}
 	if err != nil {
@@ -180,6 +186,14 @@ func (c Checkout) BeforeIssue(ctx context.Context, id string, paid checkout.Appr
 	}
 	if err = record(tx, current.Snapshot, check == nil); err != nil {
 		return err
+	}
+	if check == nil {
+		if err = enqueueIssuance(ctx, tx, current.Snapshot, deadline); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, "INSERT INTO boarding_checks(order_id,quote_version) VALUES (?,?)", id, paid.Version); err != nil {
+			return err
+		}
 	}
 	if err = tx.Commit(); err != nil {
 		return err

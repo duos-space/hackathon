@@ -25,10 +25,32 @@ import (
 	"github.com/duos-space/hackathon/backend/internal/service"
 )
 
+const demoTime = "2026-12-24T07:40:00+03:00"
+
+func TestScheduleClock(t *testing.T) {
+	before := time.Now()
+	clock, err := scheduleClock("")
+	if err != nil || clock().Before(before) || clock().After(time.Now()) {
+		t.Fatal("ожидались реальные часы", err)
+	}
+	if _, err := scheduleClock("2026-12-24 07:40"); err == nil {
+		t.Fatal("время без зоны принято")
+	}
+	fixed, err := scheduleClock(demoTime)
+	if err != nil || fixed().Format(time.RFC3339) != demoTime {
+		t.Fatal("демовремя", err)
+	}
+}
+
 type testHolds struct {
+	schedule   time.Time
+	discounted bool
+	freeGame   bool
 	inventory.Booking
+	issuanceProbe
 	scenario      string
 	beforeReserve func()
+	beforeLookup  func()
 	held          bool
 	delayRelease  bool
 	calls         int
@@ -40,6 +62,9 @@ func (h *testHolds) source(ctx context.Context, id string) ([]inventory.Option, 
 		return options, err
 	}
 	o := &options[0]
+	if h.discounted {
+		applyTestDiscounts(o)
+	}
 	if h.held || h.scenario == "seat" {
 		o.Segments[1].Adult = []string{}
 	}
@@ -51,6 +76,9 @@ func (h *testHolds) source(ctx context.Context, id string) ([]inventory.Option, 
 	}
 	if h.scenario == "price" {
 		*o.Adult += 100
+	}
+	if h.freeGame {
+		applyGameDiscount(o)
 	}
 	return options, nil
 }
@@ -66,7 +94,7 @@ func (h *testHolds) Reserve(_ context.Context, id string, t model.Trip) (invento
 		return inventory.Booking{}, model.ErrQuoteChanged
 	}
 	h.held = true
-	b := inventory.Booking{Demo: true, ID: id, RouteID: t.RouteID, Version: t.SupplierVersion, ExpiresAt: time.Now().Add(time.Minute)}
+	b := inventory.Booking{Demo: true, ID: id, RouteID: t.RouteID, Version: t.SupplierVersion, ExpiresAt: time.Now().Add(5 * time.Minute)}
 	hotel := inventory.ReservedService{ID: "hotel", Property: t.Hotel, Access: "voucher", Status: "reserved", Price: new(int64)}
 	for i, slot := range t.Slots {
 		passenger := fmt.Sprint("a", i+1)
@@ -116,6 +144,10 @@ func (h *testHolds) Release(_ context.Context, route, id string, slots []model.S
 	return nil
 }
 func (h *testHolds) Lookup(_ context.Context, route, id string) (inventory.Booking, error) {
+	if f := h.beforeLookup; f != nil {
+		h.beforeLookup = nil
+		f()
+	}
 	if h.scenario == "unknown" {
 		return inventory.Booking{}, inventory.ErrUnavailable
 	}
@@ -129,7 +161,7 @@ func TestMySQLCheckout(t *testing.T) {
 	if os.Getenv("TEST_MYSQL_SCHEMA") != "ready" {
 		t.Skip("нужна тестовая MySQL")
 	}
-	for _, outcome := range []string{"issue", "expired", "cancelled", "guest"} {
+	for _, outcome := range []string{"issue", "boarding", "expired", "cancelled", "guest"} {
 		t.Run(outcome, func(t *testing.T) { checkCheckout(t, outcome) })
 	}
 }
@@ -138,8 +170,14 @@ func checkCheckout(t *testing.T, outcome string) {
 	ctx := t.Context()
 	db, _ := testDatabase(t)
 	versions := bundledCatalog(t)
-	holds := &testHolds{}
-	api := routesWithLimits(db, versions, holds.source, config.DefaultLimits(), holds)
+	holds := &testHolds{discounted: strings.Contains(outcome, "-zero-"), freeGame: outcome == "payment-cancel-free-game"}
+	demo, err := scheduleClock(demoTime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	holds.schedule = demo()
+	clock := func() time.Time { return holds.schedule }
+	api, _ := billingRoutesAt(db, versions, holds.source, config.DefaultLimits(), holds, nil, nil, clock)
 	var cookies []*http.Cookie
 	var gen string
 	request := func(method, path, body, key string, want int, out any) {
@@ -161,12 +199,21 @@ func checkCheckout(t *testing.T, outcome string) {
 		if w.Code != want || w.Header().Get("Cache-Control") != "no-store" {
 			t.Fatalf("%s %s: %d вместо %d", method, path, w.Code, want)
 		}
-		if out != nil {
+		if file, ok := out.(*string); ok {
+			if !strings.HasPrefix(w.Header().Get("Content-Type"), "text/plain") || w.Header().Get("Content-Disposition") != `attachment; filename="document.txt"` {
+				t.Fatal("небезопасное имя или тип оригинала")
+			}
+			*file = w.Body.String()
+		} else if out != nil {
 			if err := json.Unmarshal(w.Body.Bytes(), out); err != nil {
 				t.Fatal(err)
 			}
 		}
-		cookies = append(cookies, w.Result().Cookies()...)
+		if method == "GET" && path == "/adventure" && len(cookies) > 0 && w.Header().Get("X-Adventure-Session-Created") == "true" {
+			cookies = append(cookies, replacementCookie(t, w))
+		} else {
+			cookies = append(cookies, w.Result().Cookies()...)
+		}
 		if g := w.Header().Get("X-Adventure-Generation"); g != "" {
 			gen = g
 		}
@@ -186,8 +233,14 @@ func checkCheckout(t *testing.T, outcome string) {
 				t.Error(err)
 			}
 		}
+		cleanup("DELETE d FROM notification_deliveries d JOIN order_notifications n ON n.id=d.notification_id WHERE n.order_id=?", order.OrderID)
+		cleanup("DELETE FROM order_notifications WHERE order_id=?", order.OrderID)
+		cleanup("DELETE a FROM issuance_actions a JOIN issuance_jobs j USING(case_id) WHERE j.order_id=?", order.OrderID)
+		cleanup("DELETE m FROM manager_case_assignments m JOIN issuance_jobs j USING(case_id) WHERE j.order_id=?", order.OrderID)
+		cleanup("DELETE a FROM issuance_attempts a JOIN issuance_jobs j ON j.id=a.job_id WHERE j.order_id=?", order.OrderID)
+		cleanup("DELETE FROM issuance_jobs WHERE order_id=?", order.OrderID)
 		cleanup("DELETE FROM account_trips WHERE account_id=?", account.AccountID)
-		for _, table := range []string{"checkout_events", "checkout_holds", "checkout_versions", "passengers", "fee_allocations", "discount_allocations", "fees", "discounts", "fare_lines", "room_nights", "hotel_stays", "ticket_segments", "tickets", "service_slots", "rail_segments", "flight_segments", "segments", "order_slots", "services", "quotes", "orders"} {
+		for _, table := range []string{"boarding_cases", "boarding_documents", "boarding_checks", "checkout_events", "checkout_holds", "checkout_versions", "passengers", "fee_allocations", "discount_allocations", "fees", "discounts", "fare_lines", "room_nights", "hotel_stays", "ticket_segments", "tickets", "service_slots", "rail_segments", "flight_segments", "segments", "order_slots", "services", "quotes", "orders"} {
 			cleanup("DELETE FROM "+table+" WHERE order_id=?", order.OrderID)
 		}
 		cleanup("DELETE FROM profile_operations WHERE owner_id=?", account.AccountID)
@@ -205,13 +258,20 @@ func checkCheckout(t *testing.T, outcome string) {
 	request("GET", "/adventure/itinerary?revision=1", "", "", 409, nil)
 	request("POST", "/adventure/reveal", fmt.Sprintf(`{"revision":1,"offerId":%q}`, offers.Offers[0].ID), "", 200, nil)
 	request("GET", "/adventure/itinerary?revision=1", "", "", 409, nil)
+	request("POST", "/adventure/start", `{"revision":2}`, "", 409, nil)
 	var plan service.DemoItinerary
 	request("GET", "/adventure/itinerary?revision=2", "", "", 200, &plan)
 	if len(plan.Legs) != 2 || plan.CheckIn == "" || plan.CheckOut == "" || plan.Hotel == "" || plan.Total == 0 || plan.Cancellation == "" {
 		t.Fatal("неполный маршрут")
 	}
 	name, password := rand.Text(), rand.Text()
-	request("POST", "/accounts", fmt.Sprintf(`{"login":%q,"password":%q,"guestRevision":2}`, name, password), "", 200, &account)
+	if strings.HasPrefix(outcome, "payment-") {
+		var sessionCookie *http.Cookie
+		account, sessionCookie = paymentOwner(t, db, hash, repository.Sessions{DB: db, ValidState: (service.Adventure{Catalog: versions, Inventory: holds.source}).ValidState})
+		cookies = append(cookies, sessionCookie)
+	} else {
+		request("POST", "/accounts", fmt.Sprintf(`{"login":%q,"password":%q,"guestRevision":2}`, name, password), "", 200, &account)
+	}
 	var trip service.TripView
 	path := "/trips/" + account.TripID
 	request("GET", path, "", "", 200, &trip)
@@ -258,8 +318,9 @@ func checkCheckout(t *testing.T, outcome string) {
 		t.Fatal("бронь до согласия")
 	}
 	game := service.Adventure{Catalog: versions, Inventory: holds.source}
-	c := repository.Checkout{Accounts: repository.Accounts{DB: db, Games: repository.Sessions{DB: db, ValidState: game.ValidState}}, Game: game, Supplier: holds}
-	if outcome == "issue" {
+	c := repository.Checkout{Accounts: repository.Accounts{DB: db, Games: repository.Sessions{DB: db, ValidState: game.ValidState, BoardingTime: clock}}, Game: game, Supplier: holds}
+	issued := outcome == "issue" || outcome == "boarding"
+	if issued {
 		checkLateReservation(t, c, token, repository.Refresh{OrderID: id, Version: 1, Consents: inputs})
 	}
 	checkState := func(status, service, hold string, wantHistory string) {
@@ -290,6 +351,10 @@ func checkCheckout(t *testing.T, outcome string) {
 		if len(detail.Services) != 4 {
 			t.Fatal("неполный заказ")
 		}
+		segment := service
+		if service == "issuing" {
+			segment = "reserved"
+		}
 		for _, item := range detail.Services {
 			if item.Status != service || item.Reservation.Status != hold || (item.Reservation.ExpiresAt != nil) != (hold == "held") {
 				t.Errorf("%s: услуга %s, резерв %s, ожидались %s и %s", item.ServiceID, item.Status, item.Reservation.Status, service, hold)
@@ -298,8 +363,8 @@ func checkCheckout(t *testing.T, outcome string) {
 				t.Fatal("неполный билет")
 			}
 			for _, leg := range item.Details.Segments {
-				if leg.Status != service {
-					t.Errorf("сегмент %s вместо %s", leg.Status, service)
+				if leg.Status != segment {
+					t.Errorf("сегмент %s вместо %s", leg.Status, segment)
 				}
 			}
 		}
@@ -336,7 +401,7 @@ func checkCheckout(t *testing.T, outcome string) {
 	if trip.Itinerary.Total != order.Quote.TotalKopecks || latest.Total != order.Quote.TotalKopecks {
 		t.Errorf("расходятся суммы поездки %d, маршрута %d и заказа %d", trip.Itinerary.Total, latest.Total, order.Quote.TotalKopecks)
 	}
-	if outcome == "issue" {
+	if issued {
 		oldGen := gen
 		request("DELETE", "/session", "", "", 204, nil)
 		cookies = cookies[:1]
@@ -367,12 +432,39 @@ func checkCheckout(t *testing.T, outcome string) {
 	refresh(1, "refresh", 200)
 	refresh(2, "refresh", 409)
 	refresh(1, "stale-quote", 409)
-	if order.Status != "reserved" || order.Quote.Version != 2 || order.Quote.TotalKopecks != plan.Total+200 || order.Quote.ValidUntil == nil ||
+	increase := int64(200)
+	if holds.freeGame {
+		increase = 100
+	} // Скидка покрывает изменение цены первого билета.
+	if order.Status != "reserved" || order.Quote.Version != 2 || order.Quote.TotalKopecks != plan.Total+increase || order.Quote.ValidUntil == nil ||
 		len(order.Consents) != 3 || len(order.Passengers) != 3 || len(order.Quote.Changes) < 2 || calls != holds.calls {
 		t.Fatal("версия и согласия")
 	}
 	request("POST", path+"/payments", fmt.Sprintf(`{"quoteVersion":1,"totalKopecks":%d,"currency":"RUB"}`, plan.Total), "pay", 409, nil)
 	body := fmt.Sprintf(`{"quoteVersion":2,"totalKopecks":%d,"currency":"RUB"}`, order.Quote.TotalKopecks)
+	if strings.HasPrefix(outcome, "payment-") {
+		provider := &testProvider{}
+		var b repository.Billing
+		if strings.HasPrefix(outcome, "payment-cancel") {
+			holds.schedule = holds.Services[0].Segments[0].Departure.Add(-time.Hour)
+		}
+		api, b = billingRoutesAt(db, versions, holds.source, config.DefaultLimits(), holds, provider, make(chan struct{}, 1), clock)
+		checkPayment(t, b, provider, holds, token, id, order.Quote.TotalKopecks, outcome, request, func() {
+			if outcome == "payment-retry" {
+				refresh(2, "retry-reserve", 200)
+				return
+			}
+			if outcome != "payment-issue" {
+				return
+			}
+			var current paidOrder
+			request("POST", tripPath+"/orders", agree, "draft", 200, &current)
+			if current.Payment.Status != "refunded" || current.Payment.URL != "" {
+				t.Fatal("повтор согласования вернул устаревший снимок")
+			}
+		})
+		return
+	}
 	request("POST", path+"/payments", body, "pay", 503, nil)
 	if !holds.held {
 		t.Fatal("собственные места исключены")
@@ -413,18 +505,22 @@ func checkCheckout(t *testing.T, outcome string) {
 	checkState("paying", "reserved", "held", paying)
 	decisions := 0
 	record := func(tx *sql.Tx, s checkout.Snapshot, issue bool) error {
-		if issue != (outcome == "issue") || s.BookingID != holds.ID {
+		if issue != issued || s.BookingID != holds.ID {
 			t.Fatal("некорректное решение")
 		}
 		decisions++
 		return nil
 	}
+	if err = c.BeforeIssue(ctx, id, approved, func(*sql.Tx, checkout.Snapshot, bool) error { return model.ErrInvalidState }); !errors.Is(err, model.ErrInvalidState) {
+		t.Fatal("ошибка фиксации платежа", err)
+	}
+	checkJobCount(t, db, id, 0)
 	holds.scenario = "unknown"
 	if err = c.BeforeIssue(ctx, id, approved, record); !errors.Is(err, inventory.ErrUnavailable) || decisions != 0 {
 		t.Fatal("неизвестный статус", err)
 	}
 	holds.scenario = ""
-	if outcome == "issue" {
+	if issued {
 		failed := errors.New("не удалось записать решение")
 		err = c.BeforeIssue(ctx, id, approved, func(*sql.Tx, checkout.Snapshot, bool) error { return failed })
 		if !errors.Is(err, failed) {
@@ -432,7 +528,7 @@ func checkCheckout(t *testing.T, outcome string) {
 		}
 		checkState("paying", "reserved", "held", paying)
 	}
-	if outcome != "issue" {
+	if !issued {
 		switch outcome {
 		case "guest":
 			holds.Services[len(holds.Services)-1].Guests[2] = "a4"
@@ -458,9 +554,16 @@ func checkCheckout(t *testing.T, outcome string) {
 	if err = c.BeforeIssue(ctx, id, approved, record); !errors.Is(err, model.ErrQuoteChanged) || decisions != 1 {
 		t.Fatal("повтор выписки", err)
 	}
-	if outcome == "issue" {
-		checkState("issuing", "reserved", "held", paying+",issuing")
+	if issued {
+		checkState("issuing", "issuing", "held", paying+",issuing")
+		checkJobCount(t, db, id, 4)
+		if outcome == "boarding" {
+			checkBoarding(t, db, c, holds, id, request, &holds.schedule, api, approved.Total)
+		} else {
+			checkIssuance(t, db, holds, id, account.AccountID, request)
+		}
 	} else {
+		checkJobCount(t, db, id, 0)
 		checkState("cancelled", "cancelled", "released", paying+",cancelled")
 	}
 }

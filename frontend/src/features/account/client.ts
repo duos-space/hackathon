@@ -10,8 +10,16 @@ export type Session = {
   tripId?: string
 }
 
-export function deadline(session: Session) {
-  return Math.min(Date.parse(session.expiresAt), Date.parse(session.idleExpiresAt))
+export function sameSession(current: Session | undefined, expected: Session) {
+  return current?.accountId === expected.accountId && current.offlineBinding === expected.offlineBinding
+}
+
+export function deadline(session: Session, confirmed?: Session) {
+  const absolute = Date.parse(session.expiresAt)
+  const idle = Date.parse(session.idleExpiresAt)
+  if (!confirmed || !sameSession(confirmed, session)) return Math.min(absolute, idle)
+  // Два снимка одной сессии могут прийти в обратном порядке. Продлевается только срок простоя.
+  return Math.min(absolute, Date.parse(confirmed.expiresAt), Math.max(idle, Date.parse(confirmed.idleExpiresAt)))
 }
 
 export function segment(id: string) {
@@ -47,7 +55,9 @@ export function clearRequests() {
   scope = new AbortController()
 }
 
-export async function accountRequest<T>(path: string, options: RequestInit = {}): Promise<T> {
+export async function accountRequest<T>(
+  path: string, options: RequestInit = {}, read: (response: Response) => Promise<T> = response => response.json(),
+): Promise<T> {
   const signals = [scope.signal, AbortSignal.timeout(8000)]
   if (options.signal) signals.push(options.signal)
   const signal = AbortSignal.any(signals)
@@ -73,9 +83,7 @@ export async function accountRequest<T>(path: string, options: RequestInit = {})
     }
     if (response.status === 204 && options.method === 'DELETE') return undefined as T
     if (response.status !== 200) throw new AccountError(response.status)
-    const pdf = headers.get('Accept') === 'application/pdf'
-    if (pdf && response.headers.get('Content-Type')?.split(';')[0] !== 'application/pdf') throw new AccountError(0)
-    const result = pdf ? await response.blob() : await response.json()
+    const result = await read(response)
     signal.throwIfAborted()
     if (!result || typeof result !== 'object') throw new AccountError(0)
     return result

@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react'
+import { readOriginal } from '@/api/original'
 import { isText } from '@/api/adventure'
 import { accountRequest, segment } from './client'
 
@@ -141,7 +142,7 @@ export function OrderDetails({ tripId, orderId, earlyDisclosure, children }: Pro
               </p>}
               <button className="account-secondary" aria-expanded={file === selected} aria-describedby={warningId}
                 onClick={() => setSelected(file === selected ? undefined : file)}>
-                {file === selected ? 'Закрыть' : 'Открыть'} PDF · {titles[file.kind]} · {passenger(file.passengerId) ?? file.passengerId}
+                {file === selected ? 'Закрыть' : 'Открыть'} оригинал · {titles[file.kind]} · {passenger(file.passengerId) ?? file.passengerId}
               </button>
               {file === selected && <Original path={path + '/documents/' + segment(file.documentId) + '/versions/' + file.version} />}
             </div>
@@ -154,26 +155,30 @@ export function OrderDetails({ tripId, orderId, earlyDisclosure, children }: Pro
 }
 
 function Original({ path }: { path: string }) {
-  const [url, setUrl] = useState<string>()
+  const [document, setDocument] = useState<{ url: string; pdf: boolean; filename: string } | null>()
   useEffect(() => {
     const controller = new AbortController()
     const { signal } = controller
     let objectUrl: string | undefined
-    accountRequest<Blob>(path, { signal, headers: { Accept: 'application/pdf' } }).then(file => {
+    accountRequest(path, {
+      signal, headers: { Accept: 'text/plain, application/pdf' },
+    }, readOriginal).then(({ file, pdf, filename }) => {
       if (signal.aborted) return
       objectUrl = URL.createObjectURL(file)
-      setUrl(objectUrl)
-    }).catch(() => { if (!signal.aborted) setUrl('') })
+      setDocument({ url: objectUrl, pdf, filename })
+    }).catch(() => { if (!signal.aborted) setDocument(null) })
     return () => {
       controller.abort()
       if (objectUrl) URL.revokeObjectURL(objectUrl)
     }
   }, [path])
-  if (url === undefined) return <p role="status">Проверяем доступ…</p>
-  if (!url) return <p role="alert">Документ недоступен. Откройте поездку заново.</p>
+  if (document === undefined) return <p role="status">Проверяем доступ…</p>
+  if (!document) return <p role="alert">Документ недоступен. Откройте поездку заново.</p>
+  const { url, pdf, filename } = document
+  if (!pdf) return <a className="underline" href={url} download={filename}>Скачать оригинал</a>
   return (
     <object data={url} aria-label="Оригинал документа" type="application/pdf" className="h-[55dvh] w-full">
-      <a className="underline" href={url} download="document.pdf">Скачать PDF</a>
+      <a className="underline" href={url} download={filename}>Скачать PDF</a>
     </object>
   )
 }

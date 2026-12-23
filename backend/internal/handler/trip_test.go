@@ -42,7 +42,7 @@ func TestTripCommands(t *testing.T) {
 			Summary            json.RawMessage
 		}
 		if json.Unmarshal(w.Body.Bytes(), &view) != nil || view.Revision != revision || len(view.Route.Points) != 5 {
-			t.Fatalf("неверный ответ на %s: %s", action, w.Body.String())
+			t.Fatalf("неверный ответ на %s", action)
 		}
 		if action == "finish" {
 			if view.Stage != "finished" || view.Position != 5 || view.Summary == nil {

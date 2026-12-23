@@ -5,6 +5,7 @@ import (
 	"errors"
 	"regexp"
 	"slices"
+	"strconv"
 	"time"
 )
 
@@ -49,7 +50,13 @@ func (c Command) valid() bool {
 		}
 		return adult
 	}
-	if !validID.MatchString(c.BookingID) || !validID.MatchString(c.ServiceID) || c.Version != 0 || c.Hotel || c.Passengers != nil {
+	if !validID.MatchString(c.BookingID) || !validID.MatchString(c.ServiceID) || c.Hotel || c.Passengers != nil {
+		return false
+	}
+	if c.Action == "cancelPaid" {
+		return c.Version != 0 && c.SegmentID == ""
+	}
+	if c.Version != 0 {
 		return false
 	}
 	switch c.Action {
@@ -58,6 +65,8 @@ func (c Command) valid() bool {
 			return c.SegmentID == "leg-1" || c.SegmentID == "leg-2"
 		}
 		return c.Action == "use" && c.SegmentID == ""
+	case "exchange":
+		return c.ServiceID != "hotel" && c.SegmentID == ""
 	case "issue", "cancel", "remind":
 		return c.SegmentID == ""
 	}
@@ -74,20 +83,21 @@ type Booking struct {
 }
 
 type Service struct {
-	ID         string      `json:"serviceId"`
-	Price      int         `json:"baseKopecks"`
-	Status     string      `json:"status"`
-	Passenger  string      `json:"passengerId,omitempty"`
-	Carrier    string      `json:"carrier,omitempty"`
-	Segments   []Segment   `json:"segments,omitempty"`
-	Property   string      `json:"property,omitempty"`
-	Guests     []string    `json:"guestIds,omitempty"`
-	Nights     []Night     `json:"nights,omitempty"`
-	Access     string      `json:"access"`
-	RequiredAt *time.Time  `json:"requiredAt,omitempty"`
-	Number     string      `json:"number,omitempty"`
-	Documents  []Document  `json:"documents,omitempty"`
-	Reminders  []time.Time `json:"reminders,omitempty"`
+	ID               string      `json:"serviceId"`
+	Price            int         `json:"baseKopecks"`
+	Status           string      `json:"status"`
+	Passenger        string      `json:"passengerId,omitempty"`
+	Carrier          string      `json:"carrier,omitempty"`
+	Segments         []Segment   `json:"segments,omitempty"`
+	Property         string      `json:"property,omitempty"`
+	Guests           []string    `json:"guestIds,omitempty"`
+	Nights           []Night     `json:"nights,omitempty"`
+	Access           string      `json:"access"`
+	RequiredAt       *time.Time  `json:"requiredAt,omitempty"`
+	Number           string      `json:"number,omitempty"`
+	Documents        []Document  `json:"documents,omitempty"`
+	PaidCancellation bool        `json:"paidCancellation,omitempty"`
+	Reminders        []time.Time `json:"reminders,omitempty"`
 }
 
 type Segment struct {
@@ -138,9 +148,32 @@ func (b Booking) checkFirstIssue(version uint64) error {
 		return errChanged
 	}
 	for _, s := range b.Services {
-		if s.Status != "reserved" {
+		if s.Status != "reserved" && !(s.Status == "cancelled" && s.PaidCancellation) {
 			return errState
 		}
+	}
+	return nil
+}
+
+// Документы одной версии содержат только снимок услуги на момент оформления.
+// Номер строится от исходных идентификаторов, без цепочки прошлых суффиксов.
+func (b Booking) issueDocuments(s *Service, version int) error {
+	s.Number = "DEMO-" + b.RouteID + "-" + b.ID + "-" + s.ID
+	if version > 1 {
+		s.Number += "-v" + strconv.Itoa(version)
+	}
+	s.Documents = nil
+	content, err := json.Marshal(s)
+	if err != nil {
+		return err
+	}
+	kind := "receipt"
+	if s.ID == "hotel" {
+		kind = "voucher"
+	}
+	s.Documents = []Document{{s.Number + "-" + kind, kind, version, "ДЕМО\n" + string(content)}}
+	if s.Access == "boarding" {
+		s.Documents = append(s.Documents, Document{s.Number + "-admission", "admission", version, "ДЕМО. Допуск " + s.Number})
 	}
 	return nil
 }
@@ -152,7 +185,14 @@ func (b *Booking) apply(c Command, now time.Time, version uint64) error {
 			continue
 		}
 		switch c.Action {
-		case "cancel":
+		case "cancel", "cancelPaid":
+			if c.Action == "cancelPaid" && c.Version != b.Version {
+				return errChanged
+			}
+			// Повтор не превращает потерю резерва до оплаты в отмену после нее.
+			if s.Status == "cancelled" {
+				return nil
+			}
 			if s.Status == "used" || s.Status == "expired" {
 				return errState
 			}
@@ -161,6 +201,7 @@ func (b *Booking) apply(c Command, now time.Time, version uint64) error {
 					return errState
 				}
 			}
+			s.PaidCancellation = c.Action == "cancelPaid"
 			s.status("cancelled")
 			s.Documents = nil
 		case "remind":
@@ -175,23 +216,23 @@ func (b *Booking) apply(c Command, now time.Time, version uint64) error {
 			if s.Status != "reserved" {
 				return errState
 			}
-			s.Number = "DEMO-" + b.RouteID + "-" + b.ID + "-" + s.ID
-			kind := "receipt"
 			if s.ID == "hotel" {
 				s.status("booked")
-				kind = "voucher"
 			} else {
 				s.status("issued")
 			}
-			// Неизменяемый тестовый файл без реквизитов реального пассажира.
-			content, err := json.Marshal(s)
-			if err != nil {
-				return err
+			return b.issueDocuments(s, 1)
+		case "exchange":
+			// Для 32-значного bookingId оставляем в номере билета до четырех цифр версии.
+			if s.Status != "issued" || len(s.Documents) == 0 || s.Documents[0].Version < 1 || s.Documents[0].Version >= 9999 {
+				return errState
 			}
-			s.Documents = []Document{{s.Number + "-" + kind, kind, 1, "ДЕМО\n" + string(content)}}
-			if s.Access == "boarding" {
-				s.Documents = append(s.Documents, Document{s.Number + "-admission", "admission", 1, "ДЕМО. Допуск " + s.Number})
+			for i := range s.Segments {
+				if s.Segments[i].Status == "issued" {
+					s.Segments[i].BoardingAt = nil
+				}
 			}
+			return b.issueDocuments(s, s.Documents[0].Version+1)
 		case "board", "use":
 			if s.Status == "booked" && c.Action == "use" {
 				s.Status = "used"

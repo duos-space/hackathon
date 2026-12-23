@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { createAdventureClient } from '@/api/client'
-import { AccountError, accountRequest, clearRequests, deadline, GameSessionRequired, readSession, segment, type Session } from './client'
+import { AccountError, accountRequest, clearRequests, deadline, GameSessionRequired, readSession, sameSession, segment, type Session } from './client'
 
 export type Game = ReturnType<typeof createAdventureClient>
 
-function sameSession(current: Session | undefined, expected: Session) {
-  return current?.accountId === expected.accountId && current.offlineBinding === expected.offlineBinding
+function invalidateAccess() {
+  window.dispatchEvent(new Event('account-expired'))
 }
 
 function route() {
@@ -78,13 +78,19 @@ export function useAccount(game: Game, search: boolean) {
       const previous = owner.current
       if (previous && !sameSession(previous, next)) {
         forget()
+        invalidateAccess()
         if (search) void game.load()
       }
       acceptSession(next, atRequest)
     }).catch(e => {
       if (id !== operation.current) return
-      if (owner.current) expire()
-      if (!(e instanceof AccountError && e.status === 401)) setError((e as Error).message)
+      if (e instanceof AccountError && e.status === 401) {
+        if (owner.current) invalidateAccess()
+      } else {
+        // Ошибка сети закрывает личный раздел, но не отзывает действующую офлайн-копию.
+        if (owner.current) expire()
+        setError((e as Error).message)
+      }
     }).finally(() => {
       if (verification.current === check) {
         verification.current = undefined
@@ -127,10 +133,10 @@ export function useAccount(game: Game, search: boolean) {
   useEffect(() => {
     if (!session) return
     const timer = window.setTimeout(() => {
-      if (owner.current && deadline(owner.current) <= Date.now()) expire()
+      if (owner.current && deadline(owner.current) <= Date.now()) invalidateAccess()
     }, deadline(session) - Date.now())
     return () => window.clearTimeout(timer)
-  }, [session, expire])
+  }, [session])
 
   useEffect(() => {
     let pending = false
@@ -139,7 +145,7 @@ export function useAccount(game: Game, search: boolean) {
       if (deadline(owner.current) <= Date.now()) {
         event.preventDefault()
         event.stopPropagation()
-        expire()
+        invalidateAccess()
         return
       }
       if (pending || !navigator.onLine || (event instanceof KeyboardEvent && event.repeat)) return
@@ -148,18 +154,18 @@ export function useAccount(game: Game, search: boolean) {
       void readSession('/session/activity', { method: 'POST' }).then(next => {
         if (!sameSession(owner.current, activeSession)) return
         if (!sameSession(next, activeSession)) {
-          expire()
+          invalidateAccess()
           return
         }
         acceptSession(next, activeSession)
       }).catch(e => {
         // При потере сети остается в силе только ранее подтвержденный срок.
-        if (sameSession(owner.current, activeSession) && e.status === 401) expire()
+        if (sameSession(owner.current, activeSession) && e.status === 401) invalidateAccess()
       }).finally(() => { pending = false })
     }
     function visible() {
       if (!document.hidden && owner.current) {
-        if (deadline(owner.current) <= Date.now()) expire()
+        if (deadline(owner.current) <= Date.now()) invalidateAccess()
         else void restore()
       }
     }
@@ -171,7 +177,7 @@ export function useAccount(game: Game, search: boolean) {
       document.removeEventListener('click', activity, true)
       document.removeEventListener('keydown', activity, true)
     }
-  }, [acceptSession, expire, restore])
+  }, [acceptSession, restore])
 
   async function perform(action: (id: number) => Promise<void>) {
     if (busy) return
@@ -217,6 +223,7 @@ export function useAccount(game: Game, search: boolean) {
 
   async function logout() {
     forget()
+    invalidateAccess()
     const id = operation.current
     setLogoutState('pending')
     setError('')

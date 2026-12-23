@@ -15,15 +15,19 @@ export function App() {
 
 function AdventureApp({ search }: { search: boolean }) {
   const [aboutOpen, setAboutOpen] = useState(false)
+  const [showBackground, setShowBackground] = useState(!search)
   const [client] = useState(createAdventureClient)
   const account = useAccount(client, search)
   return (
-    <AppShell onAboutChange={setAboutOpen} account={<AccountMenu account={account} />}>
+    <AppShell onAboutChange={setAboutOpen} showBackground={showBackground} account={<AccountMenu account={account} />}>
       {account.logoutState !== 'idle' ? (
         !account.path && <div className="trip-recovery mx-auto max-w-lg">
           <LogoutStatus account={account} />
         </div>
-      ) : search ? <SearchScreen client={client} aboutOpen={aboutOpen || !!account.path} /> : <HealthCheck />}
+      ) : search ? (
+        <SearchScreen client={client} session={account.session} onSearchActive={setShowBackground}
+          aboutOpen={aboutOpen || !!account.path} />
+      ) : <HealthCheck />}
     </AppShell>
   )
 }
