@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"math"
 	"time"
 
 	"github.com/duos-space/hackathon/backend/internal/checkout"
@@ -89,7 +88,7 @@ func (s Sessions) scan(row *sql.Row) (model.Session, error) {
 	if err != nil {
 		return model.Session{}, err
 	}
-	if schema != schemaVersion || session.CatalogVersion == "" {
+	if session.Revision > model.MaxRevision || schema != schemaVersion || session.CatalogVersion == "" {
 		return model.Session{}, model.ErrInvalidState
 	}
 	session.State, err = model.DecodeState(data)
@@ -124,7 +123,7 @@ func (s Sessions) change(ctx context.Context, key, token [32]byte, revision uint
 	if session.Revision != revision {
 		return model.Session{}, model.ErrRevisionConflict
 	}
-	if revision == math.MaxUint64 {
+	if session.Revision >= model.MaxRevision {
 		return model.Session{}, model.ErrInvalidState
 	}
 	next, err := apply(session)

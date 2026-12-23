@@ -130,7 +130,7 @@ def check_state(value):
 
 
 class Contract(unittest.TestCase):
-    def test_generation(self):
+    def test_command_headers(self):
         header = GET["responses"]["200"]["headers"]["X-Adventure-Generation"]
         parameter = SPEC["components"]["parameters"]["Generation"]
         self.assertTrue(header["required"])
@@ -142,8 +142,18 @@ class Contract(unittest.TestCase):
             for method in ("put", "post"):
                 if method in operations:
                     with self.subTest(path=path):
-                        self.assertIn({"$ref": "#/components/parameters/Generation"}, operations[method]["parameters"])
-                        self.assertIn("409", operations[method]["responses"])
+                        operation = operations[method]
+                        for name in ("Generation", "Origin", "SecFetchSite"):
+                            self.assertIn({"$ref": "#/components/parameters/" + name}, operation["parameters"])
+                        self.assertIn("409", operation["responses"])
+                        self.assertIn("422", operation["responses"])
+
+    def test_revision_limit(self):
+        for body, data in [(GET["responses"]["200"], state("form")),
+                           (PUT["requestBody"], fixture(PUT["requestBody"], "search"))]:
+            validate(body, dict(data, revision=2**53 - 1))
+            with self.assertRaises(ValidationError):
+                validate(body, dict(data, revision=2**53))
 
     def test_states(self):
         for name, command in [

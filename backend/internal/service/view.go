@@ -204,7 +204,8 @@ func (v *View) projectPoints(points []model.CatalogPoint, results map[string]mod
 // Читаем сохраненные связи в исходном порядке без повторного ранжирования.
 func savedOffers(v *catalog.Version, selection *model.Selection) ([]Offer, error) {
 	s := selection.Search
-	if selection.Envelopes == nil || len(selection.Envelopes) > maxOffers || len(v.ValidateSearch(s)) != 0 {
+	if selection.Envelopes == nil || len(selection.Envelopes) > maxOffers || len(v.ValidateSearch(s)) != 0 ||
+		(selection.OfferCount != nil && *selection.OfferCount != len(selection.Envelopes)) {
 		return nil, model.ErrInvalidState
 	}
 	offers := make([]Offer, 0, len(selection.Envelopes))
@@ -244,6 +245,15 @@ func savedOffers(v *catalog.Version, selection *model.Selection) ([]Offer, error
 			offer.PriceRub = priceRub(e.Trip.Quote.TotalKopecks)
 		}
 		offers = append(offers, offer)
+	}
+	// Только старые выдачи без расчета полностью определяются каталогом.
+	if !selection.WithQuotes && len(cities) < maxOffers {
+		for _, o := range v.Offers() {
+			city := v.DestinationID(o.RouteID)
+			if !cities[city] && catalog.Matches(s, o, city) {
+				return nil, model.ErrInvalidState
+			}
+		}
 	}
 	return offers, nil
 }
