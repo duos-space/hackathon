@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -13,6 +14,47 @@ import (
 )
 
 type ids map[string]bool
+
+// В тексте конверта нельзя раскрывать широту с долготой или пару координат карты.
+var coordinatePair = regexp.MustCompile(`(?i)(?:^|[^\d.])(\d{1,3}[.,]\d+)(?:[\s\p{Z}]*°)?(?:[\s\p{Z}]*[NS])?(?:[\s\p{Z}]*[,;][\s\p{Z}]*|[\s\p{Z}]+)(?:y[\s\p{Z}]*=[\s\p{Z}]*)?[+−-]?\d{1,3}[.,]\d+`)
+
+var labeledCoordinate = regexp.MustCompile(`(?i)(?:широта|долгота|координаты)[\s\p{Z}]*[:=]?[\s\p{Z}]*[+−-]?\d{1,3}[.,]\d+|\d{1,3}[.,]\d+[\s\p{Z}]*°?[\s\p{Z}]*(?:[сю]\.?[\s\p{Z}]*ш|[вз]\.?[\s\p{Z}]*д)(?:[^\p{L}]|$)`)
+
+// Пара чисел без пояснения может быть координатами. Пропускаем только
+// календарные списки с подписью или с союзом «и» перед последней датой.
+const shortDate = `\d{1,2}\.\d{2}\b`
+
+var (
+	dateLabel = regexp.MustCompile(`(?i)(?:^|[^\p{L}])(?:(?:даты|дни)(?:[\s\p{Z}]+\p{L}+)?|ярмарка)[\s\p{Z}]*:?[\s\p{Z}]*$`)
+	dateList  = regexp.MustCompile(`(?i)^` + shortDate + `(?:,[\s\p{Z}]*` + shortDate + `)+(?:[\s\p{Z}]+и[\s\p{Z}]+` + shortDate + `)?`)
+	dateItem  = regexp.MustCompile(shortDate)
+)
+
+func hasCoordinates(text string) bool {
+	if labeledCoordinate.MatchString(text) {
+		return true
+	}
+	// Список дат должен начинаться с первого числа найденной пары.
+	// Иначе дата рядом с координатами может скрыть долготу.
+	for {
+		pair := coordinatePair.FindStringSubmatchIndex(text)
+		if pair == nil {
+			return false
+		}
+		first := pair[2]
+		list := dateList.FindString(text[first:])
+		if list == "" || (!strings.ContainsAny(list, "иИ") && !dateLabel.MatchString(text[:first])) {
+			return true
+		}
+		for _, day := range dateItem.FindAllString(list, -1) {
+			// Без года разрешаем 29 февраля.
+			if _, err := time.Parse("2.01.2006", day+".2000"); err != nil {
+				return true
+			}
+		}
+		text = text[first+len(list):]
+	}
+}
 
 func validID(id string) bool { return id != "" && strings.TrimSpace(id) == id }
 
@@ -115,6 +157,9 @@ func (v *Version) validate(public fs.FS) error {
 		}
 		if v.MentionsCity(o.Atmosphere) || slices.ContainsFunc(o.Hints, v.MentionsCity) {
 			return fmt.Errorf("предложение %d: город в тексте конверта", i+1)
+		}
+		if hasCoordinates(o.Atmosphere) || slices.ContainsFunc(o.Hints, hasCoordinates) {
+			return fmt.Errorf("предложение %d: координаты в тексте конверта", i+1)
 		}
 		if Matches(demo, o, route.DestinationCityID) {
 			destinations[route.DestinationCityID] = true

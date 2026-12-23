@@ -79,6 +79,7 @@ paths:
   /api/v1/adventure/search:
     put:
       operationId: searchDestinations
+      description: До 16 КиБ JSON. Нужен Origin текущего сайта или при его отсутствии Sec-Fetch-Site со значением same-origin. Если Sec-Fetch-Site передан, разрешено только same-origin. Нарушение этих условий дает 422 с ошибкой в fields.body.
       summary: Подобрать до трех направлений на этапе form или offers
       security: [{ session: [] }]
       parameters:
@@ -103,6 +104,7 @@ paths:
   /api/v1/adventure/reveal:
     post:
       operationId: revealDestination
+      description: До 16 КиБ JSON. Нужен Origin текущего сайта или при его отсутствии Sec-Fetch-Site со значением same-origin. Если Sec-Fetch-Site передан, разрешено только same-origin. Нарушение этих условий дает 422 с ошибкой в fields.body.
       summary: Раскрыть один из текущих конвертов на этапе offers
       security: [{ session: [] }]
       parameters:
@@ -217,7 +219,7 @@ paths:
   /api/v1/adventure/restart:
     post:
       operationId: restartAdventure
-      description: До 16 КиБ JSON. Нужен Origin текущего сайта или при его отсутствии Sec-Fetch-Site со значением same-origin. Чужой источник отклоняется с 422.
+      description: До 16 КиБ JSON. Нужен Origin текущего сайта или при его отсутствии Sec-Fetch-Site со значением same-origin. Если Sec-Fetch-Site передан, разрешено только same-origin. Нарушение этих условий дает 422 с ошибкой в fields.body.
       summary: Вернуться к пустой анкете с увеличением revision
       security: [{ session: [] }]
       parameters:

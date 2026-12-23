@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
@@ -74,44 +75,61 @@ func checkTripRestart(t *testing.T, stage string) {
 	db, _ := testDatabase(t)
 	h := routes(db, testVersions(t, "demo-v1"))
 	const url = "https://demo.test/api/v1/adventure"
-	first := httptest.NewRecorder()
-	h.ServeHTTP(first, httptest.NewRequest("GET", url, nil))
-	if first.Code != 200 || len(first.Result().Cookies()) != 1 {
-		t.Fatal("не удалось создать сессию")
-	}
-	cookie := first.Result().Cookies()[0]
-	key := sha256.Sum256([]byte(cookie.Value))
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		if _, err := db.ExecContext(ctx, "DELETE FROM adventures WHERE session_hash = ?", key[:]); err != nil {
-			t.Error("не удалось удалить тестовую сессию")
+	const header = "X-Adventure-Generation"
+	create := func(t *testing.T) *httptest.ResponseRecorder {
+		t.Helper()
+		first := httptest.NewRecorder()
+		h.ServeHTTP(first, httptest.NewRequest("GET", url, nil))
+		if first.Code != 200 || len(first.Result().Cookies()) != 1 {
+			t.Fatal("не удалось создать сессию")
 		}
-	})
+		cookie := first.Result().Cookies()[0]
+		key := sha256.Sum256([]byte(cookie.Value))
+		t.Cleanup(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			if _, err := db.ExecContext(ctx, "DELETE FROM adventures WHERE session_hash = ?", key[:]); err != nil {
+				t.Error("не удалось удалить тестовую сессию")
+			}
+		})
+		return first
+	}
+	first := create(t)
+	type tab struct {
+		cookie     *http.Cookie
+		generation string
+	}
+	a := tab{first.Result().Cookies()[0], first.Header().Get(header)}
 	h = routes(db, testVersions(t, "demo-v2", "demo-v1"))
-	request := func(method, path, body string) *httptest.ResponseRecorder {
+	send := func(client tab, method, path, body string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, url+path, strings.NewReader(body))
 		r.Header.Set("Origin", "https://demo.test")
 		r.Header.Set("Content-Type", "application/json")
-		r.AddCookie(cookie)
+		r.AddCookie(client.cookie)
 		if method != "GET" {
-			r.Header.Set("X-Adventure-Generation", first.Header().Get("X-Adventure-Generation"))
+			r.Header.Set(header, client.generation)
 		}
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, r)
 		return w
 	}
 	d, _ := testdata.Fixture(t)
-	search := func(revision int) *httptest.ResponseRecorder {
+	put := func(t *testing.T, client tab, revision int, query model.Search) *httptest.ResponseRecorder {
 		t.Helper()
 		data, err := json.Marshal(struct {
 			Revision int `json:"revision"`
 			model.Search
-		}{revision, d.Demo})
+		}{revision, query})
 		if err != nil {
 			t.Fatal(err)
 		}
-		return request("PUT", "/search", string(data))
+		return send(client, "PUT", "/search", string(data))
+	}
+	search := func(revision int) *httptest.ResponseRecorder {
+		return put(t, a, revision, d.Demo)
+	}
+	request := func(method, path, body string) *httptest.ResponseRecorder {
+		return send(a, method, path, body)
 	}
 	w := search(0)
 	var offers service.View
@@ -119,6 +137,29 @@ func checkTripRestart(t *testing.T, stage string) {
 		offers.Dictionaries == nil || offers.Dictionaries.CatalogVersion != "demo-v1" {
 		t.Fatalf("поиск: %s", w.Body.String())
 	}
+	t.Run("ReplacedSession", func(t *testing.T) {
+		// Обе вкладки видят ревизию 1, но браузер уже отправляет cookie второй.
+		second := create(t)
+		b := tab{second.Result().Cookies()[0], second.Header().Get(header)}
+		query := d.Demo
+		query.BudgetRub = 6000
+		current := put(t, b, 0, query)
+		var view service.View
+		if current.Code != 200 || json.Unmarshal(current.Body.Bytes(), &view) != nil || view.Revision != 1 ||
+			view.Search == nil || view.Search.BudgetRub != 6000 || len(view.Offers) != 1 {
+			t.Fatal("не удалось получить один конверт второй сессии")
+		}
+		staleTab := tab{b.cookie, a.generation}
+		query.BudgetRub = 9000
+		if stale := put(t, staleTab, 1, query); stale.Code != 409 || !strings.Contains(stale.Body.String(), `"revision_conflict"`) {
+			t.Errorf("поиск из прежней вкладки вернул %d вместо 409", stale.Code)
+		}
+		restored := send(b, "GET", "", "")
+		if restored.Code != 200 || restored.Header().Get(header) != b.generation ||
+			restored.Body.String() != current.Body.String() {
+			t.Fatal("потеряна ревизия, анкета или конверт второй сессии")
+		}
+	})
 	d.Demo.Adults = 0
 	if search(1).Code != 422 || request("GET", "", "").Body.String() != w.Body.String() {
 		t.Fatal("ошибка изменила выдачу")
@@ -182,7 +223,7 @@ func checkTripRestart(t *testing.T, stage string) {
 			form.Position != 0 || form.Route != nil || form.Summary != nil || form.Search != nil ||
 			form.Dictionaries == nil || form.Dictionaries.CatalogVersion != "demo-v1" ||
 			form.Passport == nil || len(form.Passport) != 0 || form.Offers == nil || len(form.Offers) != 0 ||
-			restored.Header().Get("X-Adventure-Generation") != first.Header().Get("X-Adventure-Generation") {
+			restored.Header().Get(header) != a.generation {
 			t.Fatalf("после перезапуска из %s не восстановлена пустая форма той же сессии", stage)
 		}
 	}

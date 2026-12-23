@@ -4,10 +4,17 @@ import { createServer } from 'node:http'
 import { text } from 'node:stream/consumers'
 import { createServer as createVite } from 'vite'
 import { expect, it } from 'vitest'
+import search from '../../docs/api/fixtures/search.json'
 
-it('передает перезапуск через Vite с исходными Host, Origin и сессией', async ({ onTestFinished }) => {
+it('передает поиск и перезапуск через Vite с исходными Host, Origin и сессией', async ({ onTestFinished }) => {
   const backend = createServer(async (req, res) => {
     const { host, origin, cookie } = req.headers
+    if (req.method === 'GET' && req.url === '/api/v1/adventure') {
+      res.setHeader('Set-Cookie', 'adventure_session=test; HttpOnly; Path=/api/v1')
+      res.setHeader('X-Adventure-Generation', 'a'.repeat(43))
+      res.end()
+      return
+    }
     if (origin !== `http://${host}`) {
       res.writeHead(422).end()
       return
@@ -42,15 +49,24 @@ it('передает перезапуск через Vite с исходными 
   const url = vite.resolvedUrls?.local[0]
   if (!url) throw new Error('Нет адреса Vite')
   const { host, origin } = new URL(url)
-  const path = '/api/v1/adventure/restart'
-  const cookie = 'adventure_session=test'
-  const generation = 'a'.repeat(43)
-  const body = JSON.stringify({ revision: 0 })
-  const response = await fetch(origin + path, {
-    method: 'POST',
-    headers: { origin, cookie, 'X-Adventure-Generation': generation, 'Content-Type': 'application/json', 'Sec-Fetch-Site': 'same-origin' },
-    body,
-  })
-  expect(response.status).toBe(200)
-  expect(await response.json()).toEqual({ host, origin, cookie, generation, method: 'POST', path, body })
+  const endpoint = '/api/v1/adventure'
+  const first = await fetch(origin + endpoint)
+  const cookie = first.headers.get('Set-Cookie')?.split(';')[0]
+  const generation = first.headers.get('X-Adventure-Generation')
+  if (!cookie || !generation) throw new Error('Прокси не вернул cookie или метку сессии')
+  for (const [method, action, data] of [
+    ['POST', 'restart', { revision: 0 }],
+    ['PUT', 'search', search],
+    ['POST', 'restart', { revision: 1 }],
+  ] as const) {
+    const path = endpoint + '/' + action
+    const body = JSON.stringify(data)
+    const response = await fetch(origin + path, {
+      method,
+      headers: { origin, cookie, 'X-Adventure-Generation': generation, 'Content-Type': 'application/json', 'Sec-Fetch-Site': 'same-origin' },
+      body,
+    })
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ host, origin, cookie, generation, method, path, body })
+  }
 })

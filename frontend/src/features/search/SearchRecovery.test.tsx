@@ -2,7 +2,8 @@ import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 import { App } from '@/App'
-import { empty, form, journey, newSessionResponse, readResponse } from '@/test/adventure'
+import { empty, form, generation, journey, newSessionResponse, readResponse } from '@/test/adventure'
+import single from '../../../../docs/api/fixtures/offers-1.json'
 import offers from '../../../../docs/api/fixtures/offers-3.json'
 import search from '../../../../docs/api/fixtures/search.json'
 
@@ -40,6 +41,23 @@ it.each([401, 503])('после %i и смены сессии начинает �
   expect(screen.queryByRole('button', { name: 'Найти направления' })).toBeNull()
   expect(request.mock.calls.map(([, options]) => options?.method ?? 'GET')).toEqual(['GET', 'PUT', 'GET', 'PUT'])
   expect(JSON.parse(String(request.mock.calls[3]?.[1]?.body))).toEqual(search)
+})
+
+it.each([false, true])('после 503 и поврежденной метки сбрасывает ввод только при явном создании сессии (created=%s)', async created => {
+  const damaged = readResponse(form, 'broken')
+  if (created) damaged.headers.set('X-Adventure-Session-Created', 'true')
+  const { user, request } = await editOffers(503, damaged, '9000')
+  expect(await screen.findByRole('alert')).toHaveTextContent('Не удалось загрузить поездку')
+  if (created) {
+    expect(screen.queryByLabelText('Бюджет на всех, ₽')).toBeNull()
+  } else {
+    expect(screen.getByRole('button', { name: 'Найти направления' })).toBeDisabled()
+  }
+  request.mockResolvedValueOnce(readResponse(empty))
+  await user.click(screen.getByRole('button', { name: 'Обновить данные' }))
+  if (created) await user.click(await screen.findByRole('button', { name: 'Изменить условия' }))
+  expect(screen.getByLabelText('Бюджет на всех, ₽')).toHaveValue(created ? '5999' : '9000')
+  expect(request.mock.calls.map(([, options]) => options?.method ?? 'GET')).toEqual(['GET', 'PUT', 'GET', 'GET'])
 })
 
 it('после 503 отклоняет меньшую ревизию без признака новой сессии и сохраняет ввод', async () => {
@@ -95,4 +113,17 @@ it.each([
   expect(screen.queryByRole('button', { name: 'Обновить данные' })).toBeNull()
   expect(screen.queryByRole('button', { name: 'Найти направления' })).toBeNull()
   expect(request.mock.calls.map(([, options]) => options?.method ?? 'GET')).toEqual(['GET', 'PUT', 'GET'])
+})
+
+it('после 409 заменяет черновик выдачей другой сессии с такой же ревизией', async () => {
+  const other = 'b'.repeat(43)
+  const { user, request } = await editOffers(409, readResponse({ ...single, revision: empty.revision }, other))
+  expect(await screen.findByRole('heading', { name: 'Найдено 1 направление' })).toBeVisible()
+  expect(request).toHaveBeenCalledTimes(3)
+  expect(request.mock.calls[1]?.[1]?.headers).toMatchObject({ 'X-Adventure-Generation': generation })
+  await user.click(screen.getByRole('button', { name: 'Изменить условия' }))
+  expect(screen.getByLabelText('Бюджет на всех, ₽')).toHaveValue('6000')
+  request.mockResolvedValueOnce(Response.json(single))
+  await user.click(screen.getByRole('button', { name: 'Найти направления' }))
+  expect(request.mock.calls[3]?.[1]?.headers).toMatchObject({ 'X-Adventure-Generation': other })
 })

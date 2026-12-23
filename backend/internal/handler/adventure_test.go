@@ -173,6 +173,36 @@ func TestSessionDuplicateCookies(t *testing.T) {
 	}
 }
 
+func TestOfferDuplicateCookies(t *testing.T) {
+	for _, tc := range []struct{ method, command string }{{"PUT", "/search"}, {"POST", "/reveal"}} {
+		t.Run(tc.command, func(t *testing.T) {
+			store := &testStore{}
+			h := testAdventure(t, store)
+			for _, source := range []string{"https://other.test", "https://demo.test"} {
+				r := httptest.NewRequest(tc.method, "https://demo.test"+path+tc.command, nil)
+				r.Header.Set("Origin", source)
+				r.AddCookie(&http.Cookie{Name: sessionCookie, Value: strings.Repeat("A", 43)})
+				r.AddCookie(&http.Cookie{Name: sessionCookie, Value: strings.Repeat("B", 43)})
+				w := send(t, h, r, 401, "")
+				cleared := map[string]bool{}
+				for _, cookie := range w.Result().Cookies() {
+					cleared[cookie.Path] = cookie.MaxAge < 0
+				}
+				if source == "https://other.test" {
+					if len(cleared) != 0 {
+						t.Fatal("чужой источник изменил cookie")
+					}
+				} else if !cleared[path+"/"] || !cleared[path+tc.command] || cleared["/api/v1"] {
+					t.Fatal("не очищены дубликаты на путях команды или удалена основная cookie")
+				}
+				if store.changes != 0 {
+					t.Fatal("команда с дубликатом cookie дошла до записи")
+				}
+			}
+		})
+	}
+}
+
 func TestRestartDuplicateCookies(t *testing.T) {
 	trip := model.State{Stage: "travelling", RouteID: "route-tula", Position: 2}
 	checkCommandDuplicateCookies(t, "POST", "/restart", `{"revision":7}`, trip, "form", 0)
@@ -305,6 +335,21 @@ func TestRestartValidation(t *testing.T) {
 	}
 	if store.changes != 0 {
 		t.Fatal("невалидная команда попала в транзакцию")
+	}
+	tag := first.Header().Get("X-Adventure-Generation")
+	if len(tag) != 43 || tag == cookie.Value {
+		t.Fatal("некорректная метка сессии")
+	}
+	for _, values := range [][]string{nil, {""}, {"other"}, {tag, tag}} {
+		stale := request(valid)
+		stale.Header.Del("X-Adventure-Generation")
+		for _, value := range values {
+			stale.Header.Add("X-Adventure-Generation", value)
+		}
+		send(t, h, stale, 409, "revision_conflict")
+		if store.state.Stage != "travelling" {
+			t.Fatal("перезапуск с неверной меткой изменил поездку")
+		}
 	}
 	r.Header.Set("Sec-Fetch-Site", "same-origin")
 	send(t, h, r, 200, "")
