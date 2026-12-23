@@ -17,6 +17,7 @@ import (
 	"github.com/duos-space/hackathon/backend/internal/config"
 	"github.com/duos-space/hackathon/backend/internal/handler"
 	"github.com/duos-space/hackathon/backend/internal/inventory"
+	"github.com/duos-space/hackathon/backend/internal/notification"
 	"github.com/duos-space/hackathon/backend/internal/payments"
 	"github.com/duos-space/hackathon/backend/internal/repository"
 	"github.com/duos-space/hackathon/backend/internal/service"
@@ -44,6 +45,10 @@ func run() error {
 			return errors.New("не удалось создать супервайзера, проверьте входной JSON, уникальность логина и миграции")
 		}
 		return nil
+	}
+	telephony, err := notification.TestTwilio(os.Getenv("TWILIO_TEST_ACCOUNT_SID"), os.Getenv("TWILIO_TEST_AUTH_TOKEN"))
+	if err != nil {
+		log.Print("Тестовая телефония отключена: проверьте настройки")
 	}
 
 	source, err := inventory.NewSource(os.Getenv("SUPPLIER_URL"), os.Getenv("SUPPLIER_TOKEN"))
@@ -90,7 +95,15 @@ func run() error {
 		return err
 	}
 	log.Printf("HTTP-сервер слушает порт %s", cfg.Port)
-	return serve(ctx, listener, h)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		notification.Worker{DB: db, Provider: telephony}.Run(ctx)
+	}()
+	err = serve(ctx, listener, h)
+	stop()
+	<-done
+	return err
 }
 
 func loadCatalog() (*catalog.Catalog, error) {
