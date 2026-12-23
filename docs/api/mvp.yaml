@@ -1020,6 +1020,7 @@ components:
     Trip:
       type: object
       additionalProperties: false
+      description: Старая игра без расчета сохраняет маршрут и прогресс. Для заказа расчет обязателен.
       required: [tripId, routeVersion, adventure, map, sequence, updatedAt]
       oneOf:
         - required: [itinerary]
