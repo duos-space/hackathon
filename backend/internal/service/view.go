@@ -21,6 +21,7 @@ type View struct {
 	Dictionaries *model.Dictionaries `json:"dictionaries,omitempty"`
 	Search       *model.Search       `json:"search,omitempty"`
 	Route        *Route              `json:"route,omitempty"`
+	Map          *model.RouteMap     `json:"-"` // Часть снимка поездки, вне базового adventure.
 	Summary      *Summary            `json:"summary,omitempty"`
 }
 
@@ -144,6 +145,8 @@ func (a Adventure) View(session model.Session) (View, error) {
 			return View{}, err
 		}
 		view.Route = &Route{}
+		routeMap := r.RouteMap()
+		view.Map = &routeMap
 		for _, city := range d.Cities {
 			if city.ID == r.DestinationCityID {
 				view.Route.Destination = city.Label

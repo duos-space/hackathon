@@ -27,8 +27,9 @@ func generation(key [32]byte) string {
 
 type SessionStore interface {
 	Create(context.Context, [32]byte) (model.Session, error)
-	Read(context.Context, [32]byte) (model.Session, error)
-	Change(context.Context, [32]byte, uint64, model.Command) (model.Session, error)
+	Read(context.Context, [32]byte, [32]byte) (model.Session, error)
+	ReadTrip(context.Context, [32]byte, [32]byte) (model.SavedTrip, error)
+	Change(context.Context, [32]byte, [32]byte, uint64, model.Command) (model.Session, error)
 }
 
 type Adventure struct {
@@ -39,6 +40,7 @@ type Adventure struct {
 func (a Adventure) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/adventure", a.get)
+	mux.HandleFunc("GET /api/v1/adventure/itinerary", a.itinerary)
 	// Без отдельного маршрута ServeMux направит HEAD в GET и создаст сессию.
 	mux.HandleFunc("HEAD /api/v1/adventure", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -49,6 +51,7 @@ func (a Adventure) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/adventure/reveal", a.command(a.reveal))
 	mux.HandleFunc("POST /api/v1/adventure/start", a.command(revisionOnly(service.Start)))
 	mux.HandleFunc("POST /api/v1/adventure/advance", a.command(revisionOnly(service.Advance)))
+	mux.HandleFunc("POST /api/v1/adventure/answer", a.command(a.answer))
 	mux.HandleFunc("POST /api/v1/adventure/finish", a.command(revisionOnly(service.Finish)))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
@@ -64,7 +67,11 @@ func secure(r *http.Request) bool {
 }
 
 func sessionKey(r *http.Request) ([32]byte, bool) {
-	cookies := r.CookiesNamed(sessionCookie)
+	return cookieKey(r, sessionCookie)
+}
+
+func cookieKey(r *http.Request, name string) ([32]byte, bool) {
+	cookies := r.CookiesNamed(name)
 	if len(cookies) != 1 {
 		return [32]byte{}, false
 	}
@@ -80,7 +87,7 @@ func sessionKey(r *http.Request) ([32]byte, bool) {
 
 // Браузер не передает пути cookie. Сохраняем /api/v1 и удаляем
 // остальные перекрывающие пути без выбора токена по порядку.
-func clearDuplicateCookies(w http.ResponseWriter, r *http.Request) {
+func clearOverlappingCookies(w http.ResponseWriter, r *http.Request) {
 	paths := []string{"/", "/api", "/api/", "/api/v1/", "/api/v1/adventure"}
 	if r.Method == http.MethodPut || r.Method == http.MethodPost {
 		paths = append(paths, "/api/v1/adventure/", r.URL.EscapedPath())
@@ -94,13 +101,14 @@ func clearDuplicateCookies(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a Adventure) get(w http.ResponseWriter, r *http.Request) {
-	if len(r.CookiesNamed(sessionCookie)) > 1 {
-		clearDuplicateCookies(w, r)
+	cookies := r.CookiesNamed(sessionCookie)
+	if len(cookies) > 1 {
+		clearOverlappingCookies(w, r)
 		a.respond(w, model.Session{}, model.ErrSessionRequired)
 		return
 	}
 	if key, ok := sessionKey(r); ok {
-		session, err := a.Store.Read(r.Context(), key)
+		session, err := a.Store.Read(r.Context(), key, accountToken(r))
 		if !errors.Is(err, model.ErrSessionRequired) {
 			if err == nil {
 				w.Header().Set(generationHeader, generation(key))
@@ -121,6 +129,9 @@ func (a Adventure) get(w http.ResponseWriter, r *http.Request) {
 			Name: sessionCookie, Value: token, Path: "/api/v1",
 			HttpOnly: true, Secure: secure(r), SameSite: http.SameSiteLaxMode,
 		})
+		if len(cookies) == 1 {
+			clearOverlappingCookies(w, r)
+		}
 	}
 	a.respond(w, session, err)
 }

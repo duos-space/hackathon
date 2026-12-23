@@ -1,27 +1,23 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { Mail, RotateCcw } from 'lucide-react'
-import type { Journey, SearchPage } from '@/api/adventure'
+import { RotateCcw } from 'lucide-react'
+import type { SearchPage } from '@/api/adventure'
 import { createAdventureClient } from '@/api/client'
 import type { Errors, Search } from '@/api/search'
 import { Button } from '@/components/ui/button'
+import { Envelopes, type EnvelopeSelection } from '@/features/envelopes/Envelopes'
+import { CheckoutScreen } from '@/features/checkout/CheckoutScreen'
 import { FinishedScreen } from '@/features/trip/FinishedScreen'
 import { TripScreen } from '@/features/trip/TripScreen'
 import { SearchForm } from './SearchForm'
 import './search.css'
 
-function resultTitle(count: number) {
-  if (count === 0) return 'Подходящих направлений пока нет'
-  return count === 1 ? 'Найдено 1 направление' : 'Найдено ' + count + ' направления'
-}
-
-type Props = {
+type Props = EnvelopeSelection & {
   page: SearchPage
   busy: boolean
-  blocked: boolean
   onSearch: (search: Search) => Promise<Errors | undefined>
 }
 
-function SearchStep({ page, busy, blocked, onSearch }: Props) {
+function SearchStep({ page, busy, onSearch, ...selection }: Props) {
   const [editing, setEditing] = useState(false)
   const showOffers = page.stage === 'offers' && !editing
   const container = useRef<HTMLDivElement>(null)
@@ -33,47 +29,27 @@ function SearchStep({ page, busy, blocked, onSearch }: Props) {
   return (
     <div ref={container}>
       {showOffers ? (
-        <div className="trip-result">
-          <Mail size={48} aria-hidden="true" />
-          <h1 tabIndex={-1}>{resultTitle(page.offers.length)}</h1>
-          {page.offers.length < 3 && (
-            <p>Попробуйте изменить даты, бюджет или время в пути и повторить поиск.</p>
-          )}
-          <Button disabled={blocked} onClick={() => setEditing(true)}>
-            Изменить условия
-          </Button>
-        </div>
+        <Envelopes offers={page.offers} {...selection} onEdit={() => setEditing(true)} />
       ) : (
         <SearchForm data={page.dictionaries}
           initial={page.stage === 'offers' ? page.search : undefined}
-          busy={busy} blocked={blocked} onSearch={onSearch} />
+          busy={busy} blocked={selection.blocked} onSearch={onSearch} />
       )}
     </div>
   )
 }
 
-function JourneyStatus({ page }: { page: Extract<Journey, { stage: 'revealed' }> }) {
-  const title = useRef<HTMLHeadingElement>(null)
-  useEffect(() => { title.current?.focus() }, [page.stage])
-  const { position, route } = page
-  return (
-    <section className="mx-auto mt-[5vh] max-w-xl rounded-3xl border border-white/20 bg-[#0a2053]/90 p-6 text-center shadow-xl sm:p-9">
-      <h1 ref={title} tabIndex={-1} className="text-balance font-bold text-primary">
-        Направление открыто
-      </h1>
-      <p className="mt-5 text-3xl font-bold">{route.destination}</p>
-      <p className="mt-5 text-blue-100">Пройдено {position} из {route.points.length} остановок</p>
-      <p className="mt-1 text-blue-100">В паспорте {page.passport.length} открыток</p>
-    </section>
-  )
-}
+type SearchScreenProps = { aboutOpen?: boolean; onSearchActive?: (active: boolean) => void }
 
-export function SearchScreen({ aboutOpen = false }: { aboutOpen?: boolean }) {
+export function SearchScreen({ aboutOpen = false, onSearchActive }: SearchScreenProps) {
   const [client] = useState(createAdventureClient)
-  const { adventure: page, pending, paused, warning, sessionVersion, tripVersion, readVersion } = useSyncExternalStore(
+  const { adventure: page, generation, envelopeNumber, pending, paused, warning, sessionVersion, tripVersion, readVersion } = useSyncExternalStore(
     client.subscribe, client.getSnapshot,
   )
   const alert = useRef<HTMLDivElement>(null)
+  const searching = page?.stage === 'form' || page?.stage === 'offers'
+
+  useEffect(() => { onSearchActive?.(searching) }, [onSearchActive, searching])
 
   useEffect(() => {
     let mounted = true
@@ -105,9 +81,11 @@ export function SearchScreen({ aboutOpen = false }: { aboutOpen?: boolean }) {
       {page?.stage !== 'travelling' && recovery}
       {!page && !warning && <p role="status">Загружаем условия поездки…</p>}
       {page && (
-        page.stage === 'form' || page.stage === 'offers' ? (
+        searching ? (
           <SearchStep key={[sessionVersion, page.dictionaries.catalogVersion, page.revision].join(':')}
             page={page} busy={pending === 'search'} blocked={!!pending || !!warning}
+            opening={pending === 'reveal' ? envelopeNumber : undefined}
+            onReveal={offerId => client.send(page, { action: 'reveal', data: { offerId } })}
             onSearch={data => client.send(page, { action: 'search', data })} />
         ) : page.stage === 'travelling' ? (
           <TripScreen
@@ -121,7 +99,11 @@ export function SearchScreen({ aboutOpen = false }: { aboutOpen?: boolean }) {
           <FinishedScreen page={page} blocked={!!pending || !!warning} restarting={pending === 'restart'}
             onRestart={() => client.send(page, { action: 'restart' })} />
         ) : (
-          <JourneyStatus page={page} />
+          generation && <CheckoutScreen key={[sessionVersion, readVersion, page.revision].join(':')}
+            page={page} generation={generation} envelopeNumber={envelopeNumber}
+            blocked={!!pending || !!warning} onReload={() => void client.load()}
+            onStart={() => void client.send(page, { action: 'start' })}
+            onRestart={() => void client.send(page, { action: 'restart' })} />
         )
       )}
     </div>
