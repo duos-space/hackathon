@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { isText } from '@/api/adventure'
+import { clearCopy, marker } from '@/features/offline/storage'
 import { isPermissions, type Permission } from './staffApi'
 
 export type StaffSession = {
@@ -95,6 +96,8 @@ function connect(controller: AbortController, publish: (state: Access) => void, 
           next.permissions.some(right => !previous.permissions.includes(right)))) throw new Error()
       expires = Math.min(sessionTime(next.expiresAt), sessionTime(next.idleExpiresAt))
       if (!Number.isFinite(expires) || !checkDeadline()) throw new Error()
+      // Служебная сессия не может владеть копией пассажира. Удаляем ее только после сверки канала и сессии.
+      if (!previous && localStorage.getItem(marker) !== null) await clearCopy()
       return next
     } catch {
       deny()
