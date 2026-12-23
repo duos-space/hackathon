@@ -50,6 +50,23 @@ function confirms(action: Command['action'], before: Adventure, after: Adventure
   return true
 }
 
+type Trip = Extract<Adventure, { stage: 'travelling' }>
+
+function continuesTrip(before: Trip, after: Trip) {
+  // В одной поездке каждую новую ревизию дает один шаг или одна попытка ответа.
+  if (after.position < before.position) return false
+  let changes = after.position - before.position
+  for (const [index, point] of before.route.points.entries()) {
+    const task = point.task
+    const updated = after.route.points[index]?.task
+    const attempts = (updated?.attempts ?? 0) - (task?.attempts ?? 0)
+    if (attempts < 0 || (attempts === 0 && task && task.result !== updated?.result) ||
+        (attempts > 0 && task?.result === 'correct')) return false
+    changes += attempts
+  }
+  return after.revision - before.revision === changes
+}
+
 function failureMessage(action?: Command['action']) {
   if (!action) return 'Не удалось загрузить поездку. Проверьте соединение.'
   const message = action === 'search' ? 'Не удалось подтвердить поиск.' : 'Не удалось подтвердить действие.'
@@ -63,13 +80,7 @@ export function createAdventureClient() {
   const listeners = new Set<() => void>()
 
   function publish(change: Partial<Snapshot>) {
-    const previous = state.adventure
     state = { ...state, ...change }
-    // После restart в той же сессии можно повторно выбрать тот же маршрут.
-    if (previous?.stage === 'travelling' && state.adventure?.stage === 'travelling' &&
-        state.adventure.position < previous.position) {
-      state.tripVersion++
-    }
     state.paused = !!state.pending || !!state.warning || !state.adventure ||
       !canSend(state.adventure, { action: 'advance' })
     listeners.forEach(listener => listener())
@@ -147,7 +158,12 @@ export function createAdventureClient() {
         return
       }
       generation = nextGeneration
-      publish({ adventure: next, warning: '' })
+      const restarted = !command && !replaced && previous?.stage === 'travelling' &&
+        next.stage === 'travelling' && !continuesTrip(previous, next)
+      publish({
+        adventure: next, warning: '',
+        tripVersion: restarted ? state.tripVersion + 1 : state.tripVersion,
+      })
     } catch (error) {
       if (active !== controller) return
       publish({ warning: error instanceof WebLocksUnavailable ? error.message : failureMessage(action) })

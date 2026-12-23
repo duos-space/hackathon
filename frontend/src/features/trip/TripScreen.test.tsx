@@ -325,6 +325,54 @@ it.each([0, 1])('при возврате на позицию %i того же м
   expect(button(position ? 'Продолжить' : 'Поехали')).toBeEnabled()
 })
 
+it.each([0, 1])('после перезапуска без 409 ждет ручного запуска на позиции %i', async position => {
+  vi.useFakeTimers()
+  const request = await open(journey('travelling'))
+  const restored = { ...journey('travelling', position), revision: 7 + position }
+  request.mockResolvedValueOnce(readResponse(restored))
+    .mockResolvedValueOnce(Response.json({ ...journey('travelling', position + 1), revision: restored.revision + 1 }))
+  fireEvent.click(button('Ускоренная скорость'))
+  fireEvent.click(button('Поехали'))
+  fireEvent(window, new Event('offline'))
+  fireEvent(window, new Event('online'))
+  fireEvent.click(button('Обновить данные'))
+  await tick(0)
+  await tick(15000)
+  expect(request.mock.calls.map(([url]) => url)).toEqual([endpoint, endpoint])
+  expect(screen.getByText(position + ' из 5')).toBeVisible()
+  fireEvent.click(button(position ? 'Продолжить' : 'Поехали'))
+  await tick(15000)
+  expect(request).toHaveBeenCalledTimes(3)
+  expect(request).toHaveBeenLastCalledWith(endpoint + '/advance',
+    expect.objectContaining({ method: 'POST', body: JSON.stringify({ revision: restored.revision }) }))
+  expect(screen.getByText((position + 1) + ' из 5')).toBeVisible()
+})
+
+it.each([1, 2])('сохраняет таймер, если рост ревизии объясняют шаги и попытки на позиции %i', async position => {
+  vi.useFakeTimers()
+  const request = await open(journey('travelling', 1))
+  const restored = journey('travelling', position)
+  const point = restored.route.points[position - 1]!
+  if (!('task' in point)) throw new Error('Ожидалось открытое задание')
+  point.task.attempts = 2
+  point.task.result = 'incorrect'
+  restored.revision += 2
+  const next = journey('travelling', position + 1)
+  next.route.points[position - 1] = point
+  next.revision += 2
+  request.mockResolvedValueOnce(readResponse(restored)).mockResolvedValueOnce(Response.json(next))
+  fireEvent.click(button('Ускоренная скорость'))
+  fireEvent.click(button('Продолжить'))
+  fireEvent(window, new Event('offline'))
+  fireEvent.click(button('Обновить данные'))
+  await tick(0)
+  await tick(4999)
+  expect(request).toHaveBeenCalledTimes(2)
+  await tick(1)
+  expect(request).toHaveBeenCalledTimes(3)
+  expect(screen.getByText((position + 1) + ' из 5')).toBeVisible()
+})
+
 it('после скачка с 2 на 4 анимирует только следующий соседний шаг', async () => {
   const request = await open(journey('travelling', 2))
   request.mockResolvedValueOnce(readResponse(journey('travelling', 4)))
