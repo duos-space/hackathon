@@ -4,10 +4,10 @@ import { vi } from 'vitest'
 import { App } from '@/App'
 import { readResponse } from './adventure'
 
-export { readResponse as tripResponse }
+export const tripResponse = readResponse
 
 export async function openTrip(state: object) {
-  const request = vi.fn<typeof fetch>().mockResolvedValueOnce(readResponse(state))
+  const request = vi.fn<typeof fetch>().mockResolvedValueOnce(tripResponse(state))
   vi.stubGlobal('fetch', request)
   window.history.replaceState(null, '', '/?search')
   await act(async () => { render(<StrictMode><App /></StrictMode>) })

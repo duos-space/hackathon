@@ -68,9 +68,16 @@ function JourneyStatus({ page }: { page: Extract<Journey, { stage: 'revealed' }>
   )
 }
 
+function tripKey(page: Extract<Journey, { stage: 'travelling' }>, sessionVersion: number) {
+  // В travelling только шаг и принятая попытка увеличивают ревизию.
+  const attempts = page.route.points.reduce((sum, point) => sum + (point.task?.attempts ?? 0), 0)
+  const startRevision = page.revision - page.position - attempts
+  return JSON.stringify([sessionVersion, startRevision, page.route.destination, ...page.route.points.map(p => p.pointId)])
+}
+
 export function SearchScreen({ aboutOpen = false }: { aboutOpen?: boolean }) {
   const [client] = useState(createAdventureClient)
-  const { adventure: page, pending, paused, warning, sessionVersion } = useSyncExternalStore(
+  const { adventure: page, pending, paused, warning, sessionVersion, readVersion } = useSyncExternalStore(
     client.subscribe, client.getSnapshot,
   )
   const alert = useRef<HTMLDivElement>(null)
@@ -111,7 +118,7 @@ export function SearchScreen({ aboutOpen = false }: { aboutOpen?: boolean }) {
             onSearch={data => client.send(page, { action: 'search', data })} />
         ) : page.stage === 'travelling' ? (
           <TripScreen
-            key={JSON.stringify([sessionVersion, page.route.destination, ...page.route.points.map(p => p.pointId)])}
+            key={tripKey(page, sessionVersion)} readVersion={readVersion}
             page={page} paused={paused || aboutOpen}
             pending={pending} recovery={recovery}
             onFinish={() => client.send(page, { action: 'finish' })}

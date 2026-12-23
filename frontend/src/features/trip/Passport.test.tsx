@@ -232,18 +232,27 @@ it.each(['потеря ответа', 'другой город', 'подмена
   expect(request.mock.calls.map(([url]) => url)).toEqual([endpoint, endpoint + '/finish', endpoint])
 })
 
-it('при 422 оставляет возможность завершить после исправления', async () => {
+it('при 422 возвращает фокус на завершение и позволяет повторить с клавиатуры', async () => {
   const { request, user } = await open(arrived)
-  request.mockResolvedValueOnce(Response.json({ fields: { revision: 'Проверьте версию.' } }, { status: 422 }))
-  await user.click(finish())
+  const pending = Promise.withResolvers<Response>()
+  request.mockReturnValueOnce(pending.promise)
+  finish().focus()
+  await user.keyboard('{Enter}')
+  expect(button('Завершаем поездку…')).toBeDisabled()
+  // В браузере отключенная кнопка теряет фокус, в jsdom он сохраняется.
+  button('Завершаем поездку…').blur()
+  await act(async () => pending.resolve(Response.json({ fields: { revision: 'Проверьте версию.' } }, { status: 422 })))
   expect(screen.getByRole('alert')).toHaveTextContent('Проверьте версию.')
   expect(finish()).toBeEnabled()
+  expect(finish()).toHaveFocus()
+  expect(finish()).toHaveAccessibleDescription('Проверьте версию.')
   expect(button(/На карте, Ярославль/)).toBeEnabled()
   expect(button(/Ярославль.*Текущая остановка/)).toBeEnabled()
   request.mockResolvedValueOnce(Response.json(finished))
-  await user.click(finish())
+  await user.keyboard('{Enter}')
   expect(screen.getByText('Поездка завершена')).toBeVisible()
   expect(screen.queryByRole('alert')).toBeNull()
+  expect(request.mock.calls.map(([url]) => url)).toEqual([endpoint, endpoint + '/finish', endpoint + '/finish'])
 })
 
 it('начинает новую поездку только после подтверждения и ответа сервера', async () => {

@@ -1,23 +1,29 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { ArrowDown, ArrowUp, MailCheck, RotateCcw } from 'lucide-react'
 import { Dialog } from 'radix-ui'
 import type { Postcard, Task } from '@/api/adventure'
-import type { Pending } from '@/api/client'
-import type { Errors } from '@/api/search'
 import { Button } from '@/components/ui/button'
 
 type Props = {
   task: Task
   card?: Postcard
-  pending: Pending
+  blocked: boolean
+  answering: boolean
+  error?: string
+  onEdit: () => void
   recovery: ReactNode
-  onAnswer: (ids: string[]) => Promise<Errors | undefined>
+  onAnswer: (ids: string[]) => void
 }
 
 const instructions = {
   single: 'Выберите один ответ',
   multiple: 'Отметьте все верные ответы',
   order: 'Расставьте по порядку с помощью стрелок',
+}
+
+// Фокус может перейти с отправки на стрелку до отпускания клавиши.
+function preventRepeatedActivation(event: KeyboardEvent<HTMLButtonElement>) {
+  if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault()
 }
 
 function OrderOptions({ options, onChange }: {
@@ -47,10 +53,12 @@ function OrderOptions({ options, onChange }: {
           <span className="flex-1">{text}</span>
           <div className="flex">
             <Button size="icon" variant="ghost" aria-label={text + ', переместить вверх'}
+              onKeyDown={preventRepeatedActivation}
               aria-disabled={index === 0} onClick={e => move(index, -1, e.currentTarget)}>
               <ArrowUp size={19} aria-hidden="true" />
             </Button>
             <Button size="icon" variant="ghost" aria-label={text + ', переместить вниз'}
+              onKeyDown={preventRepeatedActivation}
               aria-disabled={index === options.length - 1} onClick={e => move(index, 1, e.currentTarget)}>
               <ArrowDown size={19} aria-hidden="true" />
             </Button>
@@ -61,23 +69,41 @@ function OrderOptions({ options, onChange }: {
   )
 }
 
-export function PointTask({ task, card, pending, recovery, onAnswer }: Props) {
+export function PointTask({ task, card, blocked, answering, error, onEdit, recovery, onAnswer }: Props) {
   const { type, question, options, attempts, result } = task
   const [selection, setSelection] = useState(() => type === 'order' ? options : [])
-  const [error, setError] = useState('')
-  const blocked = !!pending || !!recovery
-  const answering = pending === 'answer'
+  const lastSubmit = useRef(-Infinity)
+  const controls = useRef<HTMLFieldSetElement>(null)
+  const submitted = useRef<{ button: HTMLButtonElement; attempts: number } | null>(null)
+
+  useLayoutEffect(() => {
+    const request = submitted.current
+    if (!request || answering) return
+    if (recovery || card) {
+      submitted.current = null
+      return
+    }
+    if (!error && attempts === request.attempts) return
+    submitted.current = null
+    const active = document.activeElement
+    if (active !== document.body && active !== request.button && active !== controls.current?.closest('[role="dialog"]')) return
+    controls.current?.querySelector<HTMLElement>('input:checked, button[aria-disabled="false"]')?.focus()
+  }, [answering, attempts, card, error, recovery])
 
   function change(next: Task['options']) {
-    setError('')
+    lastSubmit.current = -Infinity
+    if (error) onEdit()
     setSelection(next)
   }
 
-  async function submit() {
+  function submit(button: HTMLButtonElement) {
     if (blocked || !selection.length) return
-    setError('')
-    const errors = await onAnswer(selection.map(option => option.id))
-    if (errors) setError(Object.values(errors).join(' '))
+    // Клавиатура и сенсорный ввод могут прислать два click с detail = 0.
+    const now = performance.now()
+    if (now - lastSubmit.current < 400) return
+    lastSubmit.current = now
+    submitted.current = { button, attempts }
+    onAnswer(selection.map(option => option.id))
   }
 
   return (
@@ -86,7 +112,7 @@ export function PointTask({ task, card, pending, recovery, onAnswer }: Props) {
         <span className="text-blue-800">Задание</span>
         <span className="text-slate-600">Попыток: {attempts}</span>
       </div>
-      <fieldset disabled={blocked} className="min-w-0">
+      <fieldset ref={controls} disabled={blocked} className="min-w-0">
         <legend className="text-lg leading-tight font-bold">{question}</legend>
         {!card && (
           <>
@@ -130,7 +156,8 @@ export function PointTask({ task, card, pending, recovery, onAnswer }: Props) {
       <div className="mt-5 flex flex-wrap gap-2">
         {!card && (
           <Button size="sm" disabled={blocked || !selection.length} className="grow"
-            onClick={event => { if (event.detail < 2) void submit() }}>
+            onKeyDown={preventRepeatedActivation}
+            onClick={event => { if (event.detail < 2) submit(event.currentTarget) }}>
             {answering ? 'Проверяем ответ…' : 'Проверить ответ'}
           </Button>
         )}

@@ -13,6 +13,7 @@ import './trip.css'
 
 type Props = {
   page: Extract<Journey, { stage: 'travelling' }>
+  readVersion: number
   paused: boolean
   pending: Pending
   recovery: ReactNode
@@ -28,35 +29,34 @@ const speeds = [
 const intervalSeconds = 15
 const doubleClickMs = 400
 
-export function TripScreen({ page, paused, pending, recovery, onAnswer, onAdvance, onFinish }: Props) {
+export function TripScreen({ page, readVersion, paused, pending, recovery, onAnswer, onAdvance, onFinish }: Props) {
   const { route, position, passport } = page
   const { points } = route
   const arrived = position === points.length
   const finishing = pending === 'finish'
   const heading = useRef<HTMLHeadingElement>(null)
+  const finishButton = useRef<HTMLButtonElement>(null)
   const opener = useRef<HTMLElement | null>(null)
   const lastStep = useRef(-Infinity)
-  const [previousPosition, setPreviousPosition] = useState(position)
+  const [passportOpen, setPassportOpen] = useState(false)
   const [speed, setSpeed] = useState(1)
   const [running, setRunning] = useState(false)
-  const [passportOpen, setPassportOpen] = useState(false)
-  const [error, setError] = useState('')
+  const [commandError, setCommandError] = useState<{ page: Props['page']; message: string }>()
+  const error = !recovery && commandError?.page === page ? commandError.message : undefined
   const [selectedId, setSelectedId] = useState<string>()
   const selected = points.find((point, i) => i < position && point.pointId === selectedId)
+  const [answeringId, setAnsweringId] = useState<string>()
+  const [errors, setErrors] = useState(() => ({ readVersion, messages: new Map<string, string>() }))
+  const messages = errors.readVersion === readVersion ? errors.messages : undefined
   const blocked = paused || !!selected || passportOpen || arrived
   const playing = running && !blocked
 
-  if (position !== previousPosition) {
-    setPreviousPosition(position)
-    if (arrived || position < previousPosition) setRunning(false)
-    // GET может вернуть начало другой поездки с теми же точками.
-    if (position < previousPosition) {
-      setSelectedId(undefined)
-      setError('')
-    }
-  }
+  if (arrived && running) setRunning(false)
 
   useEffect(() => { heading.current?.focus({ preventScroll: true }) }, [])
+  useEffect(() => {
+    if (arrived && error) finishButton.current?.focus()
+  }, [arrived, error])
 
   useLayoutEffect(() => {
     // Защита от повторного нажатия начинается при появлении кнопки финиша.
@@ -69,10 +69,10 @@ export function TripScreen({ page, paused, pending, recovery, onAnswer, onAdvanc
     const now = performance.now()
     if (blocked || document.hidden || now - lastStep.current < doubleClickMs) return
     lastStep.current = now
-    setError('')
+    setCommandError(undefined)
     const errors = await onAdvance()
     if (errors) {
-      setError(Object.values(errors).join(' '))
+      setCommandError({ page, message: Object.values(errors).join(' ') })
       setRunning(false)
     }
   }
@@ -94,15 +94,31 @@ export function TripScreen({ page, paused, pending, recovery, onAnswer, onAdvanc
   }, [playing, speed, page.revision])
 
   function openStory(pointId: string, trigger: HTMLElement) {
-    setError('')
+    if (arrived) setCommandError(undefined)
     opener.current = trigger
     setSelectedId(pointId)
   }
 
   async function finish() {
-    setError('')
-    const errors = await onFinish()
-    if (errors) setError(Object.values(errors).join(' '))
+    setCommandError(undefined)
+    const rejected = await onFinish()
+    if (rejected) setCommandError({ page, message: Object.values(rejected).join(' ') })
+  }
+
+  function setPointError(pointId: string, message?: string) {
+    setErrors(previous => {
+      const next = new Map(previous.readVersion === readVersion ? previous.messages : undefined)
+      if (message) next.set(pointId, message)
+      else next.delete(pointId)
+      return { readVersion, messages: next }
+    })
+  }
+
+  async function submitAnswer(pointId: string, ids: string[]) {
+    setAnsweringId(pointId)
+    const rejected = await onAnswer(pointId, ids)
+    setAnsweringId(undefined)
+    setPointError(pointId, rejected && Object.values(rejected).join(' '))
   }
 
   const status = pending === 'advance' ? 'Едем дальше…' :
@@ -112,12 +128,17 @@ export function TripScreen({ page, paused, pending, recovery, onAnswer, onAdvanc
   return (
     <section className="journey" aria-labelledby="journey-heading">
       {!selected && recovery}
+      {!selected && !recovery && points.map(({ pointId, name }) => messages?.has(pointId) && (
+        <p key={pointId} className="trip-recovery" role="alert">
+          {name}. Ошибка формата. {messages.get(pointId)}
+        </p>
+      ))}
       <div className="journey-title">
         <h1 tabIndex={-1} ref={heading} id="journey-heading">{arrived ? 'Поезд прибыл' : 'Поездка идет'}</h1>
         <div className="journey-city"><MapPin aria-hidden="true" />{route.destination}</div>
         <PassportDialog page={page} onOpenChange={setPassportOpen} />
       </div>
-      {error && <p className="trip-recovery" role="alert">{error}</p>}
+      {!arrived && error && <p className="trip-recovery" role="alert">{error}</p>}
       <div className="journey-layout">
         <div className="journey-board">
           <RouteMap points={points} position={position} disabled={finishing} onSelect={openStory} />
@@ -127,16 +148,18 @@ export function TripScreen({ page, paused, pending, recovery, onAnswer, onAdvanc
                 {passport.length === points.length ? 'Все открытки собраны.' :
                   'Можно вернуться к заданиям. После завершения изменить результат нельзя.'}
               </p>
+              {error && <p id="finish-error" className="w-full text-amber-200" role="alert">{error}</p>}
               <Button size="sm" variant="outline" disabled={finishing}
                 onClick={event => openStory(points[position - 1]!.pointId, event.currentTarget)}>
                 <BookOpen size={19} aria-hidden="true" />Последняя история
               </Button>
-              <Button size="sm" disabled={!!pending || !!recovery} onClick={event => {
-                // Второй клик по «Дальше» может попасть на новую кнопку. Клавиатура дает detail=0.
-                if (event.detail === 0 || (event.detail === 1 && performance.now() - lastStep.current >= doubleClickMs)) {
-                  void finish()
-                }
-              }}>
+              <Button size="sm" ref={finishButton} aria-describedby={error ? 'finish-error' : undefined}
+                disabled={!!pending || !!recovery} onClick={event => {
+                  // Второй клик по «Дальше» может попасть на новую кнопку. Клавиатура дает detail=0.
+                  if (event.detail === 0 || (event.detail === 1 && performance.now() - lastStep.current >= doubleClickMs)) {
+                    void finish()
+                  }
+                }}>
                 {finishing ? 'Завершаем поездку…' : 'Завершить поездку'}
               </Button>
             </div>
@@ -213,8 +236,10 @@ export function TripScreen({ page, paused, pending, recovery, onAnswer, onAdvanc
                 key={JSON.stringify([selected.pointId, selected.task.type, selected.task.question, selected.task.options])}
                 task={selected.task}
                 card={passport.find(card => card.pointId === selected.pointId)}
-                pending={pending} recovery={recovery}
-                onAnswer={ids => onAnswer(selected.pointId, ids)} />
+                blocked={!!pending || !!recovery} recovery={recovery}
+                answering={answeringId === selected.pointId && pending === 'answer'}
+                error={messages?.get(selected.pointId)} onEdit={() => setPointError(selected.pointId)}
+                onAnswer={ids => void submitAnswer(selected.pointId, ids)} />
             )}
             <Dialog.Close asChild>
               <Button className="absolute top-4 right-4" size="icon" variant="ghost" aria-label="Закрыть">

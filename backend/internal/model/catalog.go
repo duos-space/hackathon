@@ -47,6 +47,8 @@ type CatalogOffer struct {
 	Hints         []string `json:"hints"`
 }
 
+const RoutePointCount = 5
+
 type CatalogRoute struct {
 	ID                string         `json:"id"`
 	DestinationCityID string         `json:"destinationCityId"`
