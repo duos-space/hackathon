@@ -71,6 +71,27 @@ it('после 503 отклоняет меньшую ревизию без пр�
   expect(request.mock.calls.map(([, options]) => options?.method ?? 'GET')).toEqual(['GET', 'PUT', 'GET', 'GET'])
 })
 
+it('после 503 и поврежденной метки сохраняет измененный бюджет до восстановления сессии', async () => {
+  const { user, request } = await editOffers(503, readResponse(empty, 'broken'), '7100')
+  expect(await screen.findByRole('alert')).toHaveTextContent('Не удалось загрузить поездку')
+  expect(screen.getByRole('button', { name: 'Найти направления' })).toBeDisabled()
+  request.mockResolvedValueOnce(readResponse(empty))
+  await user.click(screen.getByRole('button', { name: 'Обновить данные' }))
+  expect(screen.getByLabelText('Бюджет на всех, ₽')).toHaveValue('7100')
+  expect(screen.getByRole('button', { name: 'Найти направления' })).toBeEnabled()
+})
+
+it('при явном создании сессии даже с поврежденной меткой удаляет старый черновик', async () => {
+  const created = newSessionResponse()
+  created.headers.set('X-Adventure-Generation', 'broken')
+  const { user, request } = await editOffers(503, created, '7100')
+  expect(await screen.findByRole('alert')).toHaveTextContent('Не удалось загрузить поездку')
+  expect(screen.queryByLabelText('Бюджет на всех, ₽')).toBeNull()
+  request.mockResolvedValueOnce(readResponse(form))
+  await user.click(screen.getByRole('button', { name: 'Обновить данные' }))
+  expect(await screen.findByLabelText('Бюджет на всех, ₽')).toHaveValue('')
+})
+
 it.each([empty, { ...form, revision: 1 }])('не принимает неверный начальный этап новой сессии, случай %#', async next => {
   const { user, request } = await editOffers(503, newSessionResponse(next))
   expect(await screen.findByRole('alert')).toHaveTextContent('Не удалось загрузить поездку')
