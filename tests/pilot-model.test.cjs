@@ -107,3 +107,31 @@ test('Положительный вклад в копейку на заказ с
   assert.equal(r.additional, 7650000)
   assert.equal(calculate({...p, support: 718.06}).required, null)
 })
+
+test('План запуска #41 учитывает охват и обязательства при отказе автора', () => {
+  const plan = readFileSync(join(__dirname, '../docs/requirements/pilot-launch.md'), 'utf8')
+  const table = plan.split(/\r?\n\r?\n/).find(block => /^\|\s*Сценарий\s*\|/.test(block))
+  assert.ok(table, 'Таблица охвата и расходов')
+  const [header, , ...rows] = table.split(/\r?\n/)
+    .map(line => line.split('|').slice(1, -1).map(cell => cell.trim()))
+  assert.deepEqual(header, [
+    'Сценарий', 'Охват, %', 'Обе группы', 'На группу', 'Заказы', 'Старты',
+    'Привлечение', 'Постоянные', 'Переменные', 'Всего',
+  ])
+
+  for (const [scenario, params] of [
+    ['С автором', base],
+    ['Без автора до договора', {...base, coverage: 35, barter: 0}],
+    ['Без автора после оплаты', {...base, coverage: 35}],
+  ]) {
+    const r = calculate(params)
+    const matches = rows.filter(([name]) => name === scenario)
+    assert.equal(matches.length, 1, `Для сценария «${scenario}» нужна ровно одна строка`)
+    const values = matches[0].slice(1).map(cell => Number(cell.replaceAll(' ', '').replace(',', '.')))
+    assert.deepEqual(values, [
+      params.coverage, r.pool, r.reach, r.orders, r.starts,
+      r.acquisition, r.fixed, r.variable, r.fixed + r.variable,
+    ].map(round), scenario)
+    assert.ok(r.reach < 5844, scenario)
+  }
+})
