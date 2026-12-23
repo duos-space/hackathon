@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -40,7 +41,7 @@ func TestMySQLCancellation(t *testing.T) {
 	if os.Getenv("TEST_MYSQL_SCHEMA") != "ready" {
 		t.Skip("нужна изолированная MySQL")
 	}
-	for _, scenario := range []string{"payment-cancel", "payment-cancel-all", "payment-cancel-late", "payment-cancel-manual", "payment-cancel-zero-first", "payment-cancel-zero-last", "payment-cancel-segment", "payment-cancel-recovered", "payment-cancel-repriced", "payment-cancel-declined", "payment-cancel-usedcase", "payment-cancel-free-game"} {
+	for _, scenario := range []string{"payment-cancel", "payment-cancel-all", "payment-cancel-late", "payment-cancel-manual", "payment-cancel-zero-first", "payment-cancel-zero-last", "payment-cancel-segment", "payment-cancel-recovered", "payment-cancel-repriced", "payment-cancel-lost", "payment-cancel-unknown", "payment-cancel-declined", "payment-cancel-usedcase", "payment-cancel-free-game"} {
 		t.Run(scenario, func(t *testing.T) { checkCheckout(t, scenario) })
 	}
 }
@@ -124,9 +125,27 @@ func checkCancellation(t *testing.T, b repository.Billing, provider *testProvide
 			t.Fatal(err)
 		}
 	}
-	if outcome == "payment-cancel-repriced" {
-		// Поставщик меняет версию уже после проверки платежа. После
-		// отказа в первой выписке сверка видит весь снятый комплект.
+	lost := outcome == "payment-cancel-lost" || outcome == "payment-cancel-unknown"
+	if outcome == "payment-cancel-repriced" || lost {
+		var gameAmount int64
+		if lost {
+			// До первой выписки отменены все услуги, кроме игрового билета.
+			// За 40 секунд до срока на полный цикл повторов уже нет времени.
+			for _, line := range initial.Quote.Lines {
+				if line.ServiceID == game {
+					gameAmount = line.TotalKopecks
+					continue
+				}
+				cancel(line.ServiceID, 200, line.ServiceID)
+				run()
+			}
+			advance()
+			if before := read(); before.BalanceKopecks != gameAmount || len(before.Refunds) != 3 {
+				t.Fatal("ожидался остаток за игровой билет")
+			}
+			exec("UPDATE issuance_jobs SET deadline=UTC_TIMESTAMP(6)+INTERVAL 40 SECOND WHERE order_id=? AND service_id=?", id, game)
+		}
+		// Поставщик меняет версию и снимает комплект до первой выписки.
 		for i := range h.Services {
 			s := &h.Services[i]
 			s.Status = "cancelled"
@@ -134,10 +153,23 @@ func checkCancellation(t *testing.T, b repository.Billing, provider *testProvide
 				s.Segments[n].Status = "cancelled"
 			}
 		}
+		var posts, gets atomic.Int32
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Method == "POST" {
+				posts.Add(1)
+				if lost {
+					panic(http.ErrAbortHandler)
+				}
 				w.WriteHeader(409)
 				fmt.Fprint(w, `{"code":"quote_changed"}`)
+				return
+			}
+			gets.Add(1)
+			if r.Method != "GET" || !strings.HasSuffix(r.URL.Path, "/operations/"+h.ID) {
+				t.Error("сверка не по ключу брони")
+			}
+			if outcome == "payment-cancel-unknown" {
+				w.WriteHeader(503)
 				return
 			}
 			json.NewEncoder(w).Encode(h.Booking)
@@ -154,14 +186,32 @@ func checkCancellation(t *testing.T, b repository.Billing, provider *testProvide
 		if ok, err := q.ProcessOne(ctx); err != nil || ok {
 			t.Fatal("осталась выписка после смены версии", err)
 		}
+		if posts.Load() != 1 || gets.Load() != 1 {
+			t.Fatal("ожидалась одна выписка и одна сверка", posts.Load(), gets.Load())
+		}
 		current := read()
-		if current.Status != "cancelled" || current.Payment.Status != "refund_pending" || len(current.Refunds) != 1 || current.Refunds[0].AmountKopecks != initial.PaidKopecks || len(current.Refunds[0].ServiceIDs) != 4 {
+		if outcome == "payment-cancel-unknown" {
+			var manual int
+			err := b.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM issuance_jobs WHERE order_id=? AND service_id=? AND phase='manual' AND case_id IS NOT NULL", id, game).Scan(&manual)
+			if err != nil || manual != 1 || current.Status != "partial" || current.BalanceKopecks != gameAmount || len(current.Refunds) != 3 {
+				t.Fatal("неизвестный результат требует ручной сверки без нового возврата", err)
+			}
+			return
+		}
+		if current.Status != "cancelled" || current.Payment.Status != "refund_pending" {
+			t.Fatal("нет возврата после смены версии")
+		}
+		if lost {
+			if len(current.Refunds) != 4 || current.Refunds[3].AmountKopecks != gameAmount || !slices.Equal(current.Refunds[3].ServiceIDs, []string{game}) {
+				t.Fatal("ожидался возврат только за игровой билет")
+			}
+		} else if len(current.Refunds) != 1 || current.Refunds[0].AmountKopecks != initial.PaidKopecks || len(current.Refunds[0].ServiceIDs) != 4 {
 			t.Fatal("нет полного возврата после смены версии")
 		}
 		advance()
 		advance()
 		final := read()
-		if final.BalanceKopecks != 0 || final.Payment.Status != "refunded" || len(provider.calls) != 4 {
+		if final.BalanceKopecks != 0 || final.Payment.Status != "refunded" || len(provider.calls) != 3+len(current.Refunds) {
 			t.Fatal("ошибка подтверждения полного возврата")
 		}
 		return
@@ -307,6 +357,14 @@ func checkCancellation(t *testing.T, b repository.Billing, provider *testProvide
 	}
 	var revision struct{ Revision uint64 }
 	request("GET", "/adventure", "", "", 200, &revision)
+	position := func() model.Session {
+		t.Helper()
+		saved, _, err := (repository.Positions{DB: b.DB}).Load(ctx, token, initial.TripID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return saved
+	}
 	start := func(code int) {
 		t.Helper()
 		request("POST", "/adventure/start", fmt.Sprintf(`{"revision":%d}`, revision.Revision), "", code, nil)
@@ -441,6 +499,13 @@ func checkCancellation(t *testing.T, b repository.Billing, provider *testProvide
 			t.Fatal("повторный старт", active.Readiness)
 		}
 		cancel("after-start", 409, game)
+		// После отмены отеля первый шаг доступен владельцу при переподключении.
+		request("POST", "/adventure/advance", fmt.Sprintf(`{"revision":%d}`, revision.Revision+1), "", 200, nil)
+		saved := position()
+		if saved.Revision != revision.Revision+2 || saved.State.Position != 1 || len(saved.State.Steps) != 1 ||
+			saved.State.Steps[0].Revision != saved.Revision || saved.State.Steps[0].OccurredAt.IsZero() {
+			t.Fatal("потерян первый шаг после отмены отеля")
+		}
 		return
 	}
 	var ids []string
@@ -469,6 +534,10 @@ func checkCancellation(t *testing.T, b repository.Billing, provider *testProvide
 	run()
 	start(409)
 	current := agree()
+	saved := position()
+	if saved.Revision != revision.Revision || saved.State.Stage != "revealed" || saved.State.Position != 0 || len(saved.State.Steps) != 0 {
+		t.Fatal("после отмены игрового билета изменилось состояние поездки")
+	}
 	if len(current.Readiness.Reasons) == 0 || current.Readiness.Reasons[0] != "game_ticket_invalid" {
 		t.Fatal("нет причины блокировки старта")
 	}
@@ -501,6 +570,15 @@ func checkCancellation(t *testing.T, b repository.Billing, provider *testProvide
 	}
 	advance()
 	final := read()
+	var transitions []string
+	for _, event := range final.History {
+		if event.ServiceID == "" && (event.Status == "issuing" || event.Status == "cancelling" || event.Status == "cancelled") {
+			transitions = append(transitions, event.Status)
+		}
+	}
+	if !slices.Equal(transitions, []string{"issuing", "cancelling", "cancelled"}) {
+		t.Fatal("потеря или повтор переходов заказа", transitions)
+	}
 	if final.Status != "cancelled" || final.Payment.Status != "refunded" || final.BalanceKopecks != 0 || final.RefundedKopecks != initial.PaidKopecks || len(final.Refunds) != 4 {
 		t.Fatal("итог отмены", final.Status, final.Payment.Status, final.BalanceKopecks)
 	}

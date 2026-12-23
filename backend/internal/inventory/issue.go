@@ -57,19 +57,28 @@ func (c *Reservations) IssueService(ctx context.Context, t model.Trip, bookingID
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	send := func(key, action string) (Booking, error) {
-		b, err := c.operation(ctx, t.RouteID, key, &bookingCommand{Action: action, BookingID: bookingID, ServiceID: ref.remote})
-		if errors.Is(err, model.ErrQuoteChanged) && action == "issue" {
-			// Одного отказа на POST недостаточно для полного возврата.
-			current, lookupErr := c.operation(ctx, t.RouteID, bookingID, nil)
-			if lookupErr == nil && ref.released(current) {
-				return Booking{}, ErrUnissuedReleased
-			}
-			return Booking{}, ErrUnavailable
+		post := ctx
+		if action == "issue" {
+			// Даже после долгой проверки резерва оставляем время на контрольный
+			// GET в пределах той же попытки, без повторной команды выписки.
+			deadline, _ := ctx.Deadline()
+			var stop context.CancelFunc
+			post, stop = context.WithTimeout(ctx, time.Until(deadline)/2)
+			defer stop()
 		}
+		b, err := c.operation(post, t.RouteID, key, &bookingCommand{Action: action, BookingID: bookingID, ServiceID: ref.remote})
 		if errors.Is(err, ErrNotIssued) {
 			return Booking{}, ErrNotIssued
 		}
 		if err != nil {
+			// При обрыве ответа поставщик мог снять комплект до выдачи
+			// первого номера. Как и при 409, одного сбоя для возврата мало.
+			if action == "issue" {
+				current, lookupErr := c.operation(ctx, t.RouteID, bookingID, nil)
+				if lookupErr == nil && ref.released(current) {
+					return Booking{}, ErrUnissuedReleased
+				}
+			}
 			return Booking{}, ErrUnavailable
 		}
 		return b, nil

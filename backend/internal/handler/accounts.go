@@ -157,7 +157,8 @@ func (a Accounts) session(w http.ResponseWriter, r *http.Request) {
 	case "POST":
 		s, err = a.Store.Activity(r.Context(), token)
 	default:
-		s, err = a.Store.Session(r.Context(), token)
+		guest, _ := sessionKey(r)
+		s, err = a.Store.SessionForGame(r.Context(), token, guest)
 	}
 	if err != nil {
 		accountError(w, err)

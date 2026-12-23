@@ -100,6 +100,16 @@ func (a Accounts) Session(ctx context.Context, token [32]byte) (model.AccountSes
 	return a.WithSession(ctx, token, nil)
 }
 
+// SessionForGame возвращает только поездку, привязанную к обеим cookie.
+// После переноса игры в другой браузер старый вход теряет эту привязку.
+func (a Accounts) SessionForGame(ctx context.Context, token, guest [32]byte) (model.AccountSession, error) {
+	return a.WithSession(ctx, token, func(tx *sql.Tx, s *model.AccountSession) error {
+		return tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT t.id FROM account_sessions a
+ JOIN account_trips t ON t.id=a.trip_id AND t.account_id=a.account_id
+ WHERE a.token_hash=? AND t.account_id=? AND t.session_hash=?),'')`, token[:], s.AccountID, guest[:]).Scan(&s.TripID)
+	})
+}
+
 type SessionAction func(*sql.Tx, *model.AccountSession) error
 
 func (a Accounts) WithSession(ctx context.Context, token [32]byte, action SessionAction) (s model.AccountSession, err error) {

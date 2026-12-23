@@ -178,6 +178,7 @@ func TestReconcileUnissuedBooking(t *testing.T) {
 		{"missing", func(b *Booking) { b.Services = b.Services[:2] }, ErrUnavailable},
 		{"different revision", func(b *Booking) { b.Version++ }, ErrUnavailable},
 		{"issued then cancelled", func(b *Booking) { b.Services[0].Number = "DEMO-1" }, ErrUnavailable},
+		{"document remains", func(b *Booking) { b.Services[0].Documents = []ServiceDocument{{ID: "d"}} }, ErrUnavailable},
 		{"still reserved", func(b *Booking) { b.Services[2].Status = "reserved" }, ErrUnavailable},
 		{"expired", func(b *Booking) { b.Services[2].Status = "expired" }, ErrUnissuedReleased},
 	} {
@@ -193,6 +194,9 @@ func TestReconcileUnissuedBooking(t *testing.T) {
 			}
 			tc.change(&b)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == "POST" && path.Base(r.URL.Path) == "lost" {
+					panic(http.ErrAbortHandler)
+				}
 				if r.Method != "GET" {
 					t.Error("повторная выписка при восстановлении")
 				}
@@ -210,6 +214,9 @@ func TestReconcileUnissuedBooking(t *testing.T) {
 			}
 			if _, err = c.IssueService(t.Context(), trip, b.ID, "ticket-slot-3", "issue", "remind", "check"); err != tc.want {
 				t.Fatalf("неверный результат сверки %v", err)
+			}
+			if _, err = c.IssueService(t.Context(), trip, b.ID, "ticket-slot-3", "lost", "remind", "first"); err != tc.want {
+				t.Fatalf("неверный результат сверки после обрыва POST %v", err)
 			}
 		})
 	}

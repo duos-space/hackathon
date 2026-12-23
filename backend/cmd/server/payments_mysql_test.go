@@ -305,6 +305,7 @@ func checkPayment(t *testing.T, b repository.Billing, provider *testProvider, ho
 		if current.Status != "complete" || !current.Readiness.CanStart || current.Readiness.Boarding != "schedule" || len(holds.issued) != 4 {
 			t.Fatal("новый заказ не готов к посадке", current.Status, current.Readiness, len(holds.issued))
 		}
+		checkPrepaidResume(t, request, holds, current.TripID, id)
 		return
 	}
 	if strings.HasPrefix(outcome, "payment-cancel") {
