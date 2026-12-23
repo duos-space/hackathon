@@ -22,8 +22,8 @@ function fieldErrors(value: unknown): Errors {
   return { body: 'Проверьте параметры запроса.' }
 }
 
-function confirmsTripChange(before: Adventure, after: Adventure, change: 'advance' | 'unchanged' | { pointId: string }) {
-  if (before.stage !== 'travelling' || after.stage !== 'travelling' ||
+function confirmsTripChange(before: Adventure, after: Adventure, change: 'advance' | 'finish' | 'unchanged' | { pointId: string }) {
+  if (before.stage !== 'travelling' || after.stage !== (change === 'finish' ? 'finished' : 'travelling') ||
       after.position !== before.position + (change === 'advance' ? 1 : 0) ||
       after.route.destination !== before.route.destination) return false
   // Награда за прошлую точку может сдвинуть другие открытки в паспорте.
@@ -50,7 +50,7 @@ function confirms(command: Command, before: Adventure, after: Adventure) {
   const { action } = command
   if (after.stage !== resultStage[action] || after.revision !== before.revision + 1) return false
   if (action === 'start') return after.position === 0
-  if (action === 'advance') return confirmsTripChange(before, after, 'advance')
+  if (action === 'advance' || action === 'finish') return confirmsTripChange(before, after, action)
   if (action === 'answer') return confirmsTripChange(before, after, command.data)
   return true
 }

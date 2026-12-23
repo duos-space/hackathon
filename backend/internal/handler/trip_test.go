@@ -71,7 +71,7 @@ func TestTripCommands(t *testing.T) {
 	}
 
 	post("start", 409)
-	store.state = model.State{Stage: "revealed", RouteID: "route-tula"}
+	store.state = model.State{Stage: "revealed", RouteID: "rail-south"}
 	post("advance", 409)
 	post("finish", 409)
 	post("start", 200)
@@ -89,7 +89,7 @@ func TestTripCommands(t *testing.T) {
 
 func TestFinishAfterSessionReplacement(t *testing.T) {
 	const header = "X-Adventure-Generation"
-	store := &testStore{state: model.State{Stage: "travelling", Position: 5, RouteID: "route-tula"}}
+	store := &testStore{state: model.State{Stage: "travelling", Position: 5, RouteID: "rail-south"}}
 	h := testAdventure(t, store)
 	old := send(t, h, httptest.NewRequest("GET", path, nil), 200, "")
 	current := send(t, h, httptest.NewRequest("GET", path, nil), 200, "")
