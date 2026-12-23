@@ -69,6 +69,9 @@ func (a Adventure) Search(ctx context.Context, session model.Session, s model.Se
 			break
 		}
 	}
+	// На чтении доступность у поставщика уже может измениться.
+	count := len(selection.Envelopes)
+	selection.OfferCount = &count
 	return model.State{Stage: "offers", Selection: selection}, nil
 }
 

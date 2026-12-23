@@ -287,12 +287,12 @@ it('после 422 показывает выбранную замену и сб�
 })
 
 it('скрывает историю в видимом окне и прерывает чтение при смене аккаунта в другом окне', async () => {
-  let channel: BroadcastChannel | undefined
+  const channels = new Set<BroadcastChannel>()
   vi.stubGlobal('BroadcastChannel', class {
     constructor(name: string) {
-      if (name === 'tutu:account') channel = this as unknown as BroadcastChannel
+      if (name === 'tutu:account') channels.add(this as unknown as BroadcastChannel)
     }
-    close() {}
+    close() { channels.delete(this as unknown as BroadcastChannel) }
   })
   const late = Promise.withResolvers<Response>()
   const request = vi.fn<(path: string, init: RequestInit) => Promise<Response>>()
@@ -304,7 +304,9 @@ it('скрывает историю в видимом окне и прерыва
   await screen.findByText('Оплачено')
   fireEvent.click(button('Обновить'))
   await waitFor(() => expect(request).toHaveBeenCalledTimes(4))
-  act(() => channel?.onmessage?.(new MessageEvent('message', { data: 'changed' })))
+  act(() => {
+    for (const channel of channels) channel.onmessage?.(new MessageEvent('message', { data: 'changed' }))
+  })
   expect(screen.queryByText('Оплачено')).toBeNull()
   expect(request.mock.calls[3]?.[1].signal?.aborted).toBe(true)
   await act(async () => late.resolve(Response.json(ready)))

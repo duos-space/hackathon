@@ -3,16 +3,22 @@ import { AppShell } from '@/components/AppShell'
 import { ConnectionStatus, type ConnectionState } from '@/components/ConnectionStatus'
 import { SearchScreen } from '@/features/search/SearchScreen'
 import { SupportScreen } from '@/features/support/SupportScreen'
+import { StaffScreen } from '@/features/staff/StaffScreen'
 
 export function App() {
   const query = new URLSearchParams(window.location.search)
   const [aboutOpen, setAboutOpen] = useState(false)
+  const search = query.has('search')
+  const [showBackground, setShowBackground] = useState(!search)
+  if (query.has('staff')) return <StaffScreen />
   if (query.has('support') || query.has('notifications')) {
-    return <AppShell><SupportScreen caseId={query.get('support')} orderId={query.get('notifications')} /></AppShell>
+    return <AppShell showBackground={false}>
+      <SupportScreen caseId={query.get('support')} orderId={query.get('notifications')} />
+    </AppShell>
   }
   return (
-    <AppShell onAboutChange={setAboutOpen}>
-      {query.has('search') ? <SearchScreen aboutOpen={aboutOpen} /> : <HealthCheck />}
+    <AppShell onAboutChange={setAboutOpen} showBackground={showBackground}>
+      {search ? <SearchScreen aboutOpen={aboutOpen} onSearchActive={setShowBackground} /> : <HealthCheck />}
     </AppShell>
   )
 }

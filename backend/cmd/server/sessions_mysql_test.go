@@ -19,6 +19,28 @@ import (
 	"github.com/duos-space/hackathon/backend/internal/repository"
 )
 
+// При замене гостевой сессии вместе с новым токеном приходят удаления старых cookie.
+func replacementCookie(t *testing.T, w *httptest.ResponseRecorder) *http.Cookie {
+	t.Helper()
+	var active *http.Cookie
+	for _, c := range w.Result().Cookies() {
+		if c.Name != "adventure_session" {
+			t.Fatal("при замене игровой сессии затронута посторонняя cookie")
+		}
+		if c.Path != "/api/v1" && c.MaxAge < 0 {
+			continue
+		}
+		if active != nil || c.Path != "/api/v1" || c.MaxAge < 0 || c.Value == "" {
+			t.Fatal("ожидалась одна действующая игровая cookie на /api/v1")
+		}
+		active = c
+	}
+	if active == nil {
+		t.Fatal("нет новой игровой cookie")
+	}
+	return active
+}
+
 func bundledCatalog(t *testing.T) *catalog.Catalog {
 	t.Helper()
 	t.Chdir("../..") // Сервер запускается из backend.
@@ -189,28 +211,28 @@ func TestMySQLSessions(t *testing.T) {
 			return id == pinned && (reflect.DeepEqual(state, model.InitialState()) || reflect.DeepEqual(state, trip))
 		},
 	}
-	_, err = store.Change(ctx, key, 1, func(model.Session) (model.State, error) { return trip, nil })
+	_, err = store.Change(ctx, key, [32]byte{}, 1, func(model.Session) (model.State, error) { return trip, nil })
 	if err != nil {
 		t.Fatal("не удалось сохранить маршрут")
 	}
-	_, err = store.Change(ctx, key, 2, func(model.Session) (model.State, error) { return model.InitialState(), model.ErrActionUnavailable })
+	_, err = store.Change(ctx, key, [32]byte{}, 2, func(model.Session) (model.State, error) { return model.InitialState(), model.ErrActionUnavailable })
 	if !errors.Is(err, model.ErrActionUnavailable) {
 		t.Fatal("ожидалась отмена недоступного действия")
 	}
 	cancelled, cancel := context.WithCancel(ctx)
 	defer cancel()
-	_, err = store.Change(cancelled, key, 2, func(model.Session) (model.State, error) {
+	_, err = store.Change(cancelled, key, [32]byte{}, 2, func(model.Session) (model.State, error) {
 		cancel()
 		return model.InitialState(), nil
 	})
 	if err == nil {
 		t.Fatal("отмена запроса не остановила запись")
 	}
-	saved, err := store.Read(ctx, key)
+	saved, err := store.Read(ctx, key, [32]byte{})
 	if err != nil || saved.CatalogVersion != pinned || !reflect.DeepEqual(saved.State, trip) || saved.Revision != 2 {
 		t.Fatal("откат не сохранил поездку")
 	}
-	reset, err := store.Change(ctx, key, 2, model.Restart)
+	reset, err := store.Change(ctx, key, [32]byte{}, 2, model.Restart)
 	if err != nil || reset.CatalogVersion != pinned || !reflect.DeepEqual(reset.State, model.InitialState()) || reset.Revision != 3 {
 		t.Fatal("поездка не очищена")
 	}
@@ -221,6 +243,22 @@ func TestMySQLSessions(t *testing.T) {
 	check(request(cookie, `{"revision":3}`), 503, "unavailable", 0)
 	h = routes(db, versions)
 	check(request(cookie, ""), 200, "", 3)
+
+	const maxRevision = 1<<53 - 1
+	if _, err := db.ExecContext(ctx, "UPDATE adventures SET revision = ? WHERE session_hash = ?", maxRevision-1, key[:]); err != nil {
+		t.Fatal("не удалось подготовить граничную ревизию")
+	}
+	check(request(cookie, `{"revision":9007199254740990}`), 200, "", maxRevision)
+	check(request(cookie, `{"revision":9007199254740991}`), 503, "unavailable", 0)
+	check(request(cookie, ""), 200, "", maxRevision)
+	if _, err := db.ExecContext(ctx, "UPDATE adventures SET revision = ? WHERE session_hash = ?", maxRevision+1, key[:]); err != nil {
+		t.Fatal("не удалось подготовить недопустимую ревизию")
+	}
+	check(request(cookie, ""), 503, "unavailable", 0)
+	check(request(cookie, restart), 503, "unavailable", 0)
+	if _, err := db.ExecContext(ctx, "UPDATE adventures SET revision = 3 WHERE session_hash = ?", key[:]); err != nil {
+		t.Fatal("не удалось восстановить тестовую ревизию")
+	}
 
 	// Фиксируем маршрут и ID первой точки независимо от текущего демокаталога.
 	h = routes(db, testVersions(t, pinned))

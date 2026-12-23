@@ -70,7 +70,7 @@ paths:
       security: [{}, { guest: [] }, { guest: [], account: [] }]
       responses:
         '200':
-          description: Без обеих сессий владельца привязанная игра недоступна. Новый гость получает пустую форму.
+          description: Для привязанной игры нужны гостевая cookie и действующая сессия привязки. Вход без выбора после выхода не восстанавливает прежнюю игру. Новый гость получает пустую форму.
           headers:
             X-Adventure-Generation:
               required: true
@@ -191,6 +191,7 @@ paths:
         '401': { $ref: '#/components/responses/Authentication' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: './openapi.yaml#/components/responses/Invalid' }
         '503': { $ref: './openapi.yaml#/components/responses/Unavailable' }
   /api/v1/adventure/start:
     post:
@@ -239,7 +240,8 @@ paths:
     post:
       operationId: login
       summary: Войти и однократно закрепить текущий выбор гостя
-      security: [{}, { guest: [] }]
+      description: Повтор привязки того же выбора возвращает прежний tripId только с игровой cookie и действующей account_session, полученной при привязке. При потере Set-Cookie повтор со старым выбором дает 409 revision_conflict. Для восстановления войти без выбора и открыть сохраненную поездку из списка.
+      security: [{}, { guest: [] }, { guest: [], account: [] }]
       parameters:
         - { $ref: '#/components/parameters/LoginGeneration' }
       requestBody:
@@ -449,6 +451,31 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '422': { $ref: './openapi.yaml#/components/responses/Invalid' }
         '503': { $ref: './openapi.yaml#/components/responses/Unavailable' }
+  /api/v1/trips/{tripId}/position:
+    get:
+      operationId: getTripPosition
+      summary: Сверить маршрут и последнюю позицию перед подпиской
+      parameters:
+        - { name: tripId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
+      responses:
+        '200':
+          description: Снимок движения без заданий и документов
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [tripId, routeVersion, revision, sequence, updatedAt, map]
+                properties:
+                  tripId: { $ref: '#/components/schemas/Id' }
+                  routeVersion: { $ref: '#/components/schemas/Id' }
+                  revision: { $ref: '#/components/schemas/Revision' }
+                  sequence: { type: integer, minimum: 0, maximum: 5 }
+                  updatedAt: { $ref: '#/components/schemas/Time' }
+                  map: { $ref: '#/components/schemas/RouteMap' }
+        '401': { $ref: '#/components/responses/Authentication' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '503': { $ref: './openapi.yaml#/components/responses/Unavailable' }
   /api/v1/trips/{tripId}/resume:
     post:
       operationId: resumeTrip
@@ -545,6 +572,25 @@ paths:
         '409': { $ref: '#/components/responses/Conflict' }
         '422': { $ref: './openapi.yaml#/components/responses/Invalid' }
         '503': { $ref: './openapi.yaml#/components/responses/Unavailable' }
+  /api/v1/payments/notifications:
+    post:
+      operationId: notifyPayment
+      summary: Запросить проверку ожидающих операций у провайдера
+      description: Принимает до 64 КиБ. Данные уведомления не подтверждают оплату и не изменяют заказ.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [type, event]
+              properties:
+                type: { type: string, enum: [notification] }
+                event: { type: string, enum: [payment.succeeded, payment.canceled, refund.succeeded] }
+      responses:
+        '200': { description: Сигнал принят без возврата данных заказа }
+        '422': { $ref: './openapi.yaml#/components/responses/Invalid' }
   /api/v1/orders/{orderId}/payments:
     post:
       operationId: startPayment
@@ -576,6 +622,7 @@ paths:
   /api/v1/orders/{orderId}/cancellations:
     post:
       operationId: cancelServices
+      description: Владелец передает версию оплаченного заказа и уникальные услуги. Ответ отражает текущий статус. Повтор не дублирует отмену. Возврат суммы строки начинается после подтверждения поставщика.
       summary: Отменить указанные услуги до использования и начать возврат
       parameters:
         - { name: orderId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
@@ -606,8 +653,10 @@ paths:
         - { name: version, in: path, required: true, schema: { $ref: '#/components/schemas/Version' } }
       responses:
         '200':
-          description: Оригинал без изменений. Cache-Control no-store.
+          description: Оригинал без изменений. Симулятор выдает UTF-8 с нейтральным именем document.txt. Cache-Control no-store.
           content:
+            text/plain:
+              schema: { type: string }
             application/pdf:
               schema: { type: string, format: binary }
         '401': { $ref: '#/components/responses/Authentication' }
@@ -661,7 +710,7 @@ paths:
   /api/v1/staff/cases:
     get:
       operationId: listCases
-      description: Возвращать согласованные replacements для открытых обращений только при наличии view и reissue. В остальных случаях массив пуст.
+      description: Страница объединяет обращения по выписке, проверке посадки, возвратам и платежам. Для проверки посадки передаются serviceId, deadline и пустые массивы attempts и replacements. Возвращать согласованные replacements для открытых обращений только при наличии view и reissue. В остальных случаях массив пуст.
       summary: Получить очередь обращений поддержки
       parameters:
         - { $ref: '#/components/parameters/Cursor' }
@@ -680,7 +729,7 @@ paths:
   /api/v1/staff/cases/{caseId}/actions:
     post:
       operationId: handleCase
-      description: Для replace повторно проверить права, обращение, услугу, согласование и срок replacementId. Чужая или утратившая силу замена дает 409 action_unavailable без изменения заказа.
+      description: Для обращений по проверке посадки действия по выписке недоступны. В финансовом обращении refund ставит на сверку ранее отклоненный возврат с известным внешним ID. Для replace повторно проверить права, обращение, услугу, согласование и срок replacementId. Чужая или утратившая силу замена дает 409 action_unavailable без изменения заказа.
       summary: Выполнить разрешенное действие по обращению
       parameters:
         - { name: caseId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
@@ -722,6 +771,7 @@ paths:
     post:
       operationId: createManager
       summary: Создать менеджера без прав от имени супервайзера
+      description: При занятом логине 409 key_conflict сохраняется по ключу вместе с аудитом. Точный повтор не дублирует запись. Тот же ключ для другой команды дает 409 key_conflict без ее выполнения.
       parameters:
         - { $ref: '#/components/parameters/Key' }
       requestBody:
@@ -743,7 +793,7 @@ paths:
   /api/v1/staff/managers/{managerId}/permissions:
     put:
       operationId: setPermissions
-      description: Атомарно заменить права и увеличить permissionsVersion. Устаревшая версия дает 409 revision_conflict.
+      description: Атомарно заменить права и увеличить permissionsVersion. При расширении прав все сессии менеджера отзываются. При сокращении прав запрет действует сразу. Устаревшая версия дает 409 revision_conflict. Точный повтор возвращает тот же конфликт, изменение команды с тем же ключом дает 409 key_conflict.
       summary: Заменить права менеджера от имени супервайзера
       parameters:
         - { name: managerId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
@@ -894,16 +944,16 @@ components:
       additionalProperties: false
       required: [login, password]
       properties:
-        login: { $ref: '#/components/schemas/Id' }
-        password: { type: string, minLength: 1, format: password, writeOnly: true }
+        login: { type: string, minLength: 1, maxLength: 1024, description: До 1024 байт UTF-8 и хотя бы один непробельный символ }
+        password: { type: string, minLength: 1, maxLength: 1024, format: password, writeOnly: true, description: До 1024 байт UTF-8 }
         guestRevision: { $ref: '#/components/schemas/Revision' }
     Credentials:
       type: object
       additionalProperties: false
       required: [login, password]
       properties:
-        login: { $ref: '#/components/schemas/Id' }
-        password: { type: string, minLength: 1, format: password, writeOnly: true }
+        login: { type: string, minLength: 1, maxLength: 1024, description: До 1024 байт UTF-8 и хотя бы один непробельный символ }
+        password: { type: string, minLength: 1, maxLength: 1024, format: password, writeOnly: true, description: До 1024 байт UTF-8 }
     Session:
       type: object
       additionalProperties: false
@@ -1017,12 +1067,25 @@ components:
     Trip:
       type: object
       additionalProperties: false
-      required: [tripId, routeVersion, adventure, itinerary, map, sequence, updatedAt]
+      description: Для старой игры без расчета возвращается gameOnly без itinerary и orderId. Маршрут, карта и прогресс доступны без повторного подбора. Для заказа расчет обязателен.
+      required: [tripId, routeVersion, adventure, map, sequence, updatedAt]
+      oneOf:
+        - required: [itinerary]
+        - required: [gameOnly]
+      not:
+        properties:
+          gameOnly: {}
+          orderId: {}
+        required: [gameOnly, orderId]
       properties:
         tripId: { $ref: '#/components/schemas/Id' }
         routeVersion: { $ref: '#/components/schemas/Id' }
         orderId: { $ref: '#/components/schemas/Id' }
         adventure: { $ref: '#/components/schemas/Game' }
+        gameOnly:
+          type: boolean
+          enum: [true]
+          description: Игра сохранена до появления расчета. Оформление недоступно.
         itinerary: { $ref: '#/components/schemas/Itinerary' }
         map: { $ref: '#/components/schemas/RouteMap' }
         sequence: { $ref: '#/components/schemas/Revision' }
@@ -1133,7 +1196,7 @@ components:
       required: [quoteVersion, serviceIds]
       properties:
         quoteVersion: { $ref: '#/components/schemas/Version' }
-        serviceIds: { type: array, minItems: 1, uniqueItems: true, items: { $ref: '#/components/schemas/Id' } }
+        serviceIds: { type: array, minItems: 1, uniqueItems: true, items: { type: string, minLength: 1, maxLength: 64, pattern: '^\S(.*\S)?$' } }
     Edit:
       type: object
       additionalProperties: false
@@ -1369,8 +1432,23 @@ components:
     Case:
       type: object
       additionalProperties: false
-      required: [caseId, orderId, serviceId, deadline, status, attempts, replacements]
+      required: [caseId, orderId, status, attempts, replacements]
+      oneOf:
+        - required: [serviceId, deadline]
+          not: { anyOf: [{ required: [payment] }, { required: [refund] }] }
+        - required: [refund]
+          not: { anyOf: [{ required: [serviceId] }, { required: [deadline] }] }
+        - required: [payment]
+          not: { anyOf: [{ required: [serviceId] }, { required: [deadline] }] }
       properties:
+        payment:
+          type: object
+          additionalProperties: false
+          required: [paymentId, reason]
+          properties:
+            paymentId: { $ref: '#/components/schemas/Id' }
+            reason: { type: string, enum: [release_unknown, unknown_operation, payment_unconfirmed] }
+        refund: { $ref: '#/components/schemas/Refund' }
         caseId: { $ref: '#/components/schemas/Id' }
         orderId: { $ref: '#/components/schemas/Id' }
         serviceId: { $ref: '#/components/schemas/Id' }
