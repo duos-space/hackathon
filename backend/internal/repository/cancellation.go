@@ -76,7 +76,7 @@ func (p Profile) cancellationPayment(o order) (string, error) {
 	var payment string
 	err := p.tx.QueryRowContext(p.ctx, `SELECT payment_id FROM payments
  WHERE order_id=? AND quote_version=? AND amount_kopecks=? AND verified_at IS NOT NULL
- AND provider_id<>'' AND status IN ('confirmed','refund_pending','partially_refunded','refunded')
+ AND provider_id<>'' AND provider_id NOT LIKE 'fixture-%' AND status IN ('confirmed','refund_pending','partially_refunded','refunded')
  FOR UPDATE`, o.OrderID, o.Trip.Quote.Version, o.Trip.Quote.TotalKopecks).Scan(&payment)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", model.ErrActionUnavailable

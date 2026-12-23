@@ -2,6 +2,7 @@ package repository
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 
 	"github.com/duos-space/hackathon/backend/internal/model"
@@ -10,7 +11,7 @@ import (
 // Для автономного заказа нет брони у поставщика. Те же условия
 // обязательны и для карточки, и для команды старта.
 func (p Profile) fixtureReady(o order) (bool, error) {
-	if o.BookingID != "" || o.OrderStatus != "complete" || o.Session.State.Stage != "revealed" {
+	if o.OrderStatus != "complete" || o.Session.State.Stage != "revealed" {
 		return false, nil
 	}
 	var ready bool
@@ -18,10 +19,12 @@ func (p Profile) fixtureReady(o order) (bool, error) {
  SELECT 1 FROM payments p JOIN order_notifications n USING(order_id)
  WHERE p.order_id=? AND p.quote_version=? AND p.amount_kopecks=?
  AND p.status='confirmed' AND p.verified_at IS NOT NULL AND p.provider_id LIKE 'fixture-%'
+ AND (?='' OR p.provider_id=CONCAT('fixture-',?))
+ AND NOT EXISTS (SELECT 1 FROM boarding_checks b WHERE b.order_id=p.order_id)
  AND n.recipient_id=? AND n.event_id=CONCAT(p.order_id,'-boarding') AND n.event_type='boarding' AND n.active
  AND NOT EXISTS (SELECT 1 FROM services s WHERE s.order_id=p.order_id AND s.status NOT IN ('issued','booked'))
  AND NOT EXISTS (SELECT 1 FROM ticket_segments t WHERE t.order_id=p.order_id AND t.status<>'issued')
- FOR SHARE)`, o.OrderID, o.Trip.Quote.Version, o.Trip.Quote.TotalKopecks, p.owner).Scan(&ready)
+ FOR SHARE)`, o.OrderID, o.Trip.Quote.Version, o.Trip.Quote.TotalKopecks, o.BookingID, o.BookingID, p.owner).Scan(&ready)
 	if err != nil || !ready {
 		return false, err
 	}
@@ -65,4 +68,38 @@ func (p Profile) prepaid(t model.SavedTrip) (any, error) {
 		return nil, err
 	}
 	return orderRef{OrderID: id}, nil
+}
+
+func (p Profile) agreePrepaid(key string, in Agreement) (string, error) {
+	replay := true
+	raw, err := p.Once(key, in, func() (any, error) {
+		replay = false
+		t, err := p.agreementTrip(in)
+		if err != nil {
+			return nil, err
+		}
+		return p.prepaid(t)
+	})
+	if err != nil {
+		return "", err
+	}
+	var ref orderRef
+	// У ранее записанных команд orderId есть в полном снимке заказа.
+	if json.Unmarshal(raw, &ref) != nil || !validProfileID(ref.OrderID) {
+		return "", model.ErrInvalidState
+	}
+	if replay {
+		t, err := p.Trip(in.TripID)
+		if err != nil {
+			return "", err
+		}
+		if t.Session.State.Chosen == nil || t.Session.CatalogVersion != in.RouteVersion || t.OrderID != "" && t.OrderID != ref.OrderID {
+			return "", ErrDemoMissing
+		}
+		t.OrderID = ref.OrderID
+		if _, err = p.prepaid(t); err != nil {
+			return "", err
+		}
+	}
+	return ref.OrderID, nil
 }

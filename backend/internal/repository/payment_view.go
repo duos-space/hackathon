@@ -1,6 +1,7 @@
 package repository
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -17,6 +18,18 @@ type refundView struct {
 	ServiceIDs []string `json:"serviceIds"`
 	Amount     int64    `json:"amountKopecks"`
 	Status     string   `json:"status"`
+}
+
+// Только для владельца после завершения транзакции чтения заказа.
+func (b Billing) withPaymentURL(ctx context.Context, token [32]byte, view map[string]any) (map[string]any, error) {
+	if payment, ok := view["payment"].(Payment); ok {
+		id, _ := view["orderId"].(string)
+		if err := b.addPaymentURL(ctx, token, id, &payment); err != nil {
+			return nil, err
+		}
+		view["payment"] = payment
+	}
+	return view, nil
 }
 
 func (p Profile) paymentView(o order, history []checkout.Event) (map[string]any, error) {
@@ -45,7 +58,6 @@ func (p Profile) paymentView(o order, history []checkout.Event) (map[string]any,
 		}
 		o.Snapshot = original
 	}
-	payment.hideExpiredURL(o.Trip, p.games)
 	view, err := p.issuanceView(o, history)
 	if err != nil {
 		return nil, err

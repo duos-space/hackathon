@@ -3,7 +3,7 @@ import { revokeUnavailableFiles } from '@/features/offline/sync'
 import { copyRevision, ownerKey } from '@/features/offline/storage'
 import { readOriginal } from './original'
 import {
-  checkout, itinerary, order, payment, session, travellers, trip,
+  checkout, editableOrder, itinerary, order, payment, session, travellers, trip,
   type DocumentInfo, type Itinerary, type Order, type PassengerOptions,
 } from './order'
 
@@ -85,11 +85,6 @@ function checkTrip(bound: z.infer<typeof trip>, selection: Selection) {
   }
 }
 
-export function canRefreshOrder({ status, payment, paidKopecks }: Order) {
-  return (status === 'draft' || status === 'reserved') && paidKopecks === 0 &&
-    (!payment || payment.status === 'failed')
-}
-
 async function requestOrder(url: string, signal: AbortSignal, body?: object) {
   const revision = copyRevision()
   const response = await request(url, signal, body)
@@ -111,7 +106,7 @@ async function withOrder(
   }
   return {
     ...state, bound: { ...state.bound, orderId: value.orderId }, order: value,
-    options: canRefreshOrder(value) ? state.options ?? await choices(signal) : undefined,
+    options: editableOrder(value) ? state.options ?? await choices(signal) : undefined,
   }
 }
 
@@ -162,9 +157,9 @@ export async function agree(state: CheckoutState, selection: Selection, mode: 'c
   })
   const { value } = result
   if (mode === 'prepaid' && value.tripId !== bound.tripId) {
-    if (value.status !== 'complete' || value.payment?.status !== 'confirmed' ||
-        value.acceptedVersion !== value.quote.version || value.payment.quoteVersion !== value.quote.version ||
-        value.paidKopecks !== value.quote.totalKopecks || value.payment.amountKopecks !== value.paidKopecks) {
+    if (value.payment?.status !== 'confirmed' || value.acceptedVersion !== value.quote.version ||
+        value.payment.quoteVersion !== value.quote.version || value.payment.amountKopecks !== value.quote.totalKopecks ||
+        value.paidKopecks !== value.quote.totalKopecks || value.status !== 'complete') {
       throw new CheckoutError(409, 'Демозаказ еще не готов.')
     }
     const resumed = trip.parse(await (await request('/trips/' + path(value.tripId) + '/resume', signal, {
