@@ -5,7 +5,12 @@ import { SearchScreen } from '@/features/search/SearchScreen'
 
 export function App() {
   const search = new URLSearchParams(window.location.search).has('search')
-  return <AppShell>{search ? <SearchScreen /> : <HealthCheck />}</AppShell>
+  const [aboutOpen, setAboutOpen] = useState(false)
+  return (
+    <AppShell onAboutChange={setAboutOpen}>
+      {search ? <SearchScreen aboutOpen={aboutOpen} /> : <HealthCheck />}
+    </AppShell>
+  )
 }
 
 function HealthCheck() {
