@@ -48,7 +48,7 @@ writeFileSync(resolve(cwd, screen), prefix + body)
 
 // Пояснение для игры выводит DemoRoute. Текст #78 относится к оформлению билетов.
 const preview = resolve(cwd, 'frontend/src/features/envelopes/RoutePreview.tsx')
-writeFileSync(preview, readFileSync(preview, 'utf8').replace(
+writeFileSync(preview, readFileSync(preview, 'utf8').replaceAll('\r', '').replace(
   '          <p>Истории и задания откроются в пути. Начать поездку можно после оформления и начала посадки.</p>\n', ''))
 
 const shell = resolve(cwd, 'frontend/src/components/AppShell.tsx')
@@ -58,7 +58,14 @@ writeFileSync(shell, readFileSync(shell, 'utf8')
   .replace('{ children }: { children:', '{ children, onAboutChange }: { onAboutChange?: (open: boolean) => void; children:')
   .replace('<AboutGame main={main} />', '<AboutGame main={main} onOpenChange={onAboutChange} />'))
 
-// Контрольный отпечаток оболочки из двух версий. Старт и тесты не патчим.
-const shellText = readFileSync(shell, 'utf8').replaceAll('\r', '').trimEnd()
-if (createHash('sha256').update(shellText).digest('hex') !==
-    'e4c74d71026629d789ec19bfc8f2e8fa394fe8f1a888f1da255c17a1a2a914b5') throw Error('Изменился AppShell')
+// Проверить составные файлы после всех замен. Компонент старта и тесты не патчим.
+for (const [file, digest] of Object.entries({
+  'components/AppShell.tsx': 'e4c74d71026629d789ec19bfc8f2e8fa394fe8f1a888f1da255c17a1a2a914b5',
+  'features/search/SearchScreen.tsx': '75f5a8270a700feaf9361da8f3396ea584ed46e13dcbd9e7e843735fd79e6098',
+  'features/envelopes/RoutePreview.tsx': '13b66ff4f903f46f0de8ce64959c94eaae4c3e9e802b2ae284dd7494660fc9b8',
+  'api/client.ts': 'b97d72a54524e605d83f7b013348035c2f526a263d584cb4736d5dbb21a54082',
+  'api/adventure.ts': '830fab17b95a81bfa4c137ae2fe7b2cab08568dd64abb4a42f31b5eef8d074d1',
+})) {
+  const text = readFileSync(resolve(cwd, 'frontend/src', file), 'utf8').replaceAll('\r', '').trimEnd()
+  if (createHash('sha256').update(text).digest('hex') !== digest) throw Error('Изменился ' + file)
+}
