@@ -166,7 +166,11 @@ func checkCheckout(t *testing.T, outcome string) {
 				t.Fatal(err)
 			}
 		}
-		cookies = append(cookies, w.Result().Cookies()...)
+		if method == "GET" && path == "/adventure" && len(cookies) > 0 && w.Header().Get("X-Adventure-Session-Created") == "true" {
+			cookies = append(cookies, replacementCookie(t, w))
+		} else {
+			cookies = append(cookies, w.Result().Cookies()...)
+		}
 		if g := w.Header().Get("X-Adventure-Generation"); g != "" {
 			gen = g
 		}
