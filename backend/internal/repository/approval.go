@@ -70,13 +70,13 @@ func (c Checkout) Approve(ctx context.Context, token [32]byte, key, id string, a
 			check = model.ErrQuoteChanged
 		}
 		if check != nil {
-			return closeReservation(ctx, p.tx, current.Trip)
+			return dropHolds(ctx, p.tx, id)
 		}
 		if create == nil {
 			return inventory.ErrUnavailable
 		}
 		result, e = p.Once(key, request, func() (any, error) {
-			if _, e := p.tx.ExecContext(ctx, "UPDATE account_trips SET order_status='paying' WHERE order_id=?", id); e != nil {
+			if e := setOrderStatus(ctx, p.tx, id, "paying"); e != nil {
 				return nil, e
 			}
 			return create(ctx, p.tx, current.Snapshot)
@@ -167,17 +167,15 @@ func (c Checkout) BeforeIssue(ctx context.Context, id string, paid checkout.Appr
 	if check != nil && !errors.Is(check, model.ErrQuoteChanged) {
 		return check
 	}
-	status := "issuing"
 	if check != nil {
-		status = "cancelled"
 		if _, err = tx.ExecContext(ctx, "UPDATE checkout_holds SET state='releasing' WHERE booking_id=?", o.BookingID); err != nil {
 			return err
 		}
-		if _, err = tx.ExecContext(ctx, "UPDATE services SET status='cancelled' WHERE order_id=?", id); err != nil {
-			return err
-		}
+		err = changeStatus(ctx, tx, id, "cancelled", nil, current.Trip.Cancellation)
+	} else {
+		err = setOrderStatus(ctx, tx, id, "issuing")
 	}
-	if _, err = tx.ExecContext(ctx, "UPDATE account_trips SET order_status=? WHERE order_id=?", status, id); err != nil {
+	if err != nil {
 		return err
 	}
 	if err = record(tx, current.Snapshot, check == nil); err != nil {
