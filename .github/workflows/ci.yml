@@ -70,7 +70,13 @@ jobs:
           node-version: '24'
 
       - name: Validate OpenAPI
-        run: npx --yes --ignore-scripts @redocly/cli@2.12.0 lint docs/api/openapi.yaml --extends=minimal
+        run: npx --yes --ignore-scripts @redocly/cli@2.12.0 lint docs/api/openapi.yaml docs/api/mvp.yaml --extends=minimal
+
+      - name: Check shared API fixtures
+        run: |
+          python3 -m venv "$RUNNER_TEMP/contract"
+          "$RUNNER_TEMP/contract/bin/pip" install uv==0.13.10
+          "$RUNNER_TEMP/contract/bin/uv" run docs/api/check_fixtures.py
 
       - uses: actions/setup-go@v5
         with:
