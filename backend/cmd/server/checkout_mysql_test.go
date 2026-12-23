@@ -229,7 +229,7 @@ func checkCheckout(t *testing.T, outcome string) {
 			cleanup("DELETE FROM "+table+" WHERE order_id=?", order.OrderID)
 		}
 		cleanup("DELETE FROM manager_operations WHERE actor_id=?", account.AccountID)
-        cleanup("DELETE FROM profile_operations WHERE owner_id=?", account.AccountID)
+		cleanup("DELETE FROM profile_operations WHERE owner_id=?", account.AccountID)
 		cleanup("DELETE FROM travellers WHERE owner_id=?", account.AccountID)
 		cleanup("DELETE FROM account_sessions WHERE account_id=?", account.AccountID)
 		cleanup("DELETE FROM accounts WHERE id=?", account.AccountID)
