@@ -1,0 +1,245 @@
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { beforeEach, expect, it, vi } from 'vitest'
+import { App } from '@/App'
+import { empty, form, newSessionResponse, offer } from '@/test/adventure'
+import initialForm from '../../../../docs/api/fixtures/form.json'
+import demoRequest from '../../../../docs/api/fixtures/search.json'
+import demoResult from '../../../../docs/api/fixtures/offers-3.json'
+import { demoSearch } from './search'
+
+beforeEach(() => {
+  window.history.replaceState(null, '', '/?search')
+  return () => window.history.replaceState(null, '', '/')
+})
+
+const searchButton = () => screen.getByRole('button', { name: 'Найти направления' })
+const budget = () => screen.getByLabelText('Бюджет на всех, ₽')
+const duration = () => screen.getByLabelText('Длительность, дней')
+
+function mockServer(state: object = form) {
+  const request = vi.fn().mockResolvedValueOnce(Response.json(state))
+  vi.stubGlobal('fetch', request)
+  return request
+}
+
+async function openDemo() {
+  const user = userEvent.setup()
+  render(<App />)
+  await user.click(await screen.findByRole('button', { name: 'Заполнить демоанкету' }))
+  return user
+}
+
+it('позволяет заполнить и отправить анкету вручную для каталога без демоанкеты', async () => {
+  const catalog = { ...form.dictionaries, catalogVersion: 'alt', originCityIds: ['tula'],
+    transports: [{ id: 'bus', label: 'Автобус' }], moods: [{ id: 'walk', label: 'Прогулка' }] }
+  const request = mockServer({ ...form, dictionaries: catalog })
+  const user = userEvent.setup()
+  render(<App />)
+  const origin = await screen.findByLabelText('Откуда')
+  expect(origin).toHaveValue('tula')
+  expect(within(origin).queryByText('Москва')).toBeNull()
+  expect(screen.getByLabelText('Транспорт')).toHaveValue('bus')
+  expect(screen.getByRole('radio', { name: 'Прогулка' })).toBeVisible()
+  expect(screen.queryByText('Заполнить демоанкету')).toBeNull()
+  fireEvent.change(screen.getByLabelText('Начало поездки'), { target: { value: '2026-12-24' } })
+  fireEvent.change(screen.getByLabelText('Конец поездки'), { target: { value: '2026-12-24' } })
+  await user.type(budget(), '5000')
+  await user.type(screen.getByLabelText('В одну сторону, мин'), '90')
+  await user.click(screen.getByRole('radio', { name: 'Прогулка' }))
+  const search = {
+    originCityId: 'tula', transport: 'bus', mood: 'walk', durationDays: 1,
+    dateFrom: '2026-12-24', dateTo: '2026-12-24', budgetRub: 5000, maxTravelMinutes: 90,
+    adults: 1, children: 0, excludedCityIds: [], visitedCityIds: [],
+  }
+  request.mockResolvedValueOnce(Response.json({ ...empty, dictionaries: catalog, search }))
+  await user.click(searchButton())
+  expect(await screen.findByText('Подходящих направлений пока нет')).toBeVisible()
+  expect(JSON.parse(request.mock.calls[1]![1].body)).toEqual({ ...search, revision: 0 })
+})
+
+it('исправляет несколько полей и отправляет точный PUT без двойной записи', async () => {
+  const pending = Promise.withResolvers<Response>()
+  const request = mockServer(initialForm).mockReturnValueOnce(pending.promise)
+  const user = await openDemo()
+  expect(request).toHaveBeenCalledWith('/api/v1/adventure',
+    expect.objectContaining({ credentials: 'same-origin', cache: 'no-store' }))
+  fireEvent.change(budget(), { target: { value: '0' } })
+  fireEvent.change(duration(), { target: { value: '4' } })
+  await user.click(searchButton())
+  await waitFor(() => expect(duration()).toHaveFocus())
+  expect(duration()).toHaveAccessibleDescription(/Сократите поездку/)
+  expect(budget()).toHaveAttribute('aria-invalid', 'true')
+  expect(request).toHaveBeenCalledTimes(1)
+  fireEvent.change(duration(), { target: { value: String(demoRequest.durationDays) } })
+  fireEvent.change(budget(), { target: { value: String(demoRequest.budgetRub) } })
+  await user.dblClick(searchButton())
+  expect(request).toHaveBeenCalledTimes(2)
+  const [url, options] = request.mock.calls[1]!
+  expect(url).toBe('/api/v1/adventure/search')
+  expect(options).toMatchObject({
+    method: 'PUT', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+  })
+  expect(JSON.parse(options.body)).toEqual(demoRequest)
+  expect(demoResult.dictionaries.catalogVersion).toBe(initialForm.dictionaries.catalogVersion)
+  for (const offer of demoResult.offers) {
+    expect(offer.priceRub).toBeLessThanOrEqual(demoRequest.budgetRub)
+    expect(offer.travelMinutes).toBeLessThanOrEqual(demoRequest.maxTravelMinutes)
+  }
+  pending.resolve(Response.json(demoResult))
+  expect(await screen.findByText('Найдено 3 направления')).toBeVisible()
+})
+
+it('по Enter отправляет анкету и переводит фокус на поле с ошибкой 422', async () => {
+  const message = 'Длительность поездки превышает выбранный период.'
+  mockServer().mockResolvedValueOnce(Response.json({
+    code: 'validation_error', message: 'Исправьте параметры поездки.', fields: { durationDays: message },
+  }, { status: 422 }))
+  const user = await openDemo()
+  await user.click(budget())
+  await user.keyboard('{Enter}')
+  await waitFor(() => expect(duration()).toHaveFocus())
+  expect(duration()).toHaveAccessibleDescription(message)
+  expect(budget()).toHaveValue(String(demoRequest.budgetRub))
+})
+
+it('не скрывает независимые ошибки при изменении начала поездки', async () => {
+  mockServer()
+  const user = await openDemo()
+  fireEvent.change(duration(), { target: { value: '0' } })
+  fireEvent.change(screen.getByLabelText('Конец поездки'), { target: { value: '' } })
+  await user.click(searchButton())
+  fireEvent.change(screen.getByLabelText('Начало поездки'), { target: { value: '2026-12-23' } })
+  expect(duration()).toHaveAttribute('aria-invalid', 'true')
+  expect(screen.getByLabelText('Конец поездки')).toHaveAttribute('aria-invalid', 'true')
+})
+
+it('отображает 422 у полей, раскрывает выбор городов и сохраняет черновик', async () => {
+  const request = mockServer().mockResolvedValueOnce(Response.json({
+    code: 'validation_error', message: 'Исправьте параметры поездки.',
+    fields: { excludedCityIds: 'Измените список исключений.', body: 'Проверьте ограничения.' },
+  }, { status: 422 })).mockResolvedValueOnce(Response.json(empty))
+  const user = await openDemo()
+  await user.click(screen.getByLabelText('Праздник'))
+  await user.click(searchButton())
+  const excluded = screen.getByRole('group', { name: 'Исключить города' })
+  const first = within(excluded).getByLabelText('Владимир')
+  await waitFor(() => expect(first).toHaveFocus())
+  expect(first).toHaveAccessibleDescription('Измените список исключений.')
+  expect(screen.getByRole('alert')).toHaveTextContent('Проверьте ограничения.')
+  expect(budget()).toHaveValue(String(demoRequest.budgetRub))
+  expect(screen.getByLabelText('Праздник')).toBeChecked()
+  await user.keyboard(' ')
+  await user.click(searchButton())
+  expect(JSON.parse(request.mock.calls[2]![1].body)).toMatchObject({
+    revision: 0, mood: 'festive', excludedCityIds: ['vladimir', 'kaluga'],
+  })
+})
+
+it.each([0, 1, 2])('после перезагрузки с %i вариантами меняет только бюджет и использует свежую ревизию',
+  async count => {
+    const request = mockServer({ ...empty, offers: Array.from({ length: count }, (_, i) => offer(i)) })
+      .mockResolvedValueOnce(Response.json({
+        ...empty, revision: 2, offers: [offer(1)], search: { ...demoSearch, budgetRub: 6000 },
+      }))
+    const user = userEvent.setup()
+    render(<App />)
+    await user.click(await screen.findByRole('button', { name: 'Изменить условия' }))
+    expect(request).toHaveBeenCalledTimes(1)
+    expect(budget()).toHaveValue('5999')
+    await user.clear(budget())
+    await user.type(budget(), '6000')
+    await user.click(searchButton())
+    expect(await screen.findByText('Найдено 1 направление')).toBeVisible()
+    expect(JSON.parse(request.mock.calls[1]![1].body)).toEqual({ ...demoSearch, budgetRub: 6000, revision: 1 })
+  })
+
+it('при потере ответа восстанавливает состояние чтением без повтора записи', async () => {
+  const request = mockServer().mockRejectedValueOnce(new TypeError('offline'))
+    .mockResolvedValueOnce(Response.json(empty))
+  const user = await openDemo()
+  await user.click(searchButton())
+  expect(searchButton()).toBeDisabled()
+  await user.click(await screen.findByRole('button', { name: 'Обновить данные' }))
+  expect(await screen.findByText('Подходящих направлений пока нет')).toBeVisible()
+  expect(request.mock.calls.map(([, options]) => options.method ?? 'GET')).toEqual(['GET', 'PUT', 'GET'])
+})
+
+it.each([
+  { ...form, dictionaries: { ...form.dictionaries, originCityIds: [] } },
+  { ...form, dictionaries: { ...form.dictionaries, originCityIds: ['moscow', 'moscow'] } },
+  { ...empty, search: { ...empty.search, visitedCityIds: null } },
+  { ...empty, search: { ...empty.search, visitedCityIds: ['tula', 'tula'] } },
+  { ...empty, search: { ...empty.search, dateFrom: '2026-02-30' } },
+  { ...empty, search: { ...empty.search, durationDays: 4 } },
+])('дает перечитать данные после некорректного ответа $stage, случай №%#', async state => {
+  const user = userEvent.setup()
+  mockServer(state).mockResolvedValueOnce(Response.json(form))
+  render(<App />)
+  await screen.findByRole('alert')
+  await user.click(screen.getByRole('button', { name: 'Обновить данные' }))
+  expect(await screen.findByLabelText('Откуда')).toHaveValue('moscow')
+})
+
+it('не подтверждает поиск при пропуске ревизии и сохраняет ввод после чтения исходной версии', async () => {
+  const request = mockServer()
+    .mockResolvedValueOnce(Response.json({ ...empty, revision: 2 }))
+    .mockResolvedValueOnce(Response.json(form))
+  const user = await openDemo()
+  await user.click(searchButton())
+  expect(await screen.findByRole('alert')).toHaveTextContent('Не удалось подтвердить поиск')
+  await user.click(screen.getByRole('button', { name: 'Обновить данные' }))
+  await waitFor(() => expect(searchButton()).toBeEnabled())
+  expect(budget()).toHaveValue(String(demoRequest.budgetRub))
+  expect(request.mock.calls.map(([, options]) => options.method ?? 'GET')).toEqual(['GET', 'PUT', 'GET'])
+})
+
+it('после 503 сохраняет черновик при той же ревизии и очищает его при замене сессии', async () => {
+  const request = mockServer()
+    .mockResolvedValueOnce(new Response(null, { status: 503 }))
+    .mockResolvedValueOnce(Response.json(form))
+    .mockResolvedValueOnce(new Response(null, { status: 503 }))
+    .mockResolvedValueOnce(newSessionResponse())
+  const user = await openDemo()
+  await user.clear(budget())
+  await user.type(budget(), '8000')
+  for (const expected of ['8000', '']) {
+    await user.click(searchButton())
+    await user.click(await screen.findByRole('button', { name: 'Обновить данные' }))
+    await waitFor(() => expect(searchButton()).toBeEnabled())
+    expect(budget()).toHaveValue(expected)
+  }
+  expect(request.mock.calls.map(([, options]) => options.method ?? 'GET')).toEqual(['GET', 'PUT', 'GET', 'PUT', 'GET'])
+})
+
+it('после смены каталога в новой сессии не оставляет выбор из прежнего каталога', async () => {
+  const dictionaries = { ...form.dictionaries, catalogVersion: 'demo-v2',
+    cities: [{ id: 'moscow', label: 'Москва' }] }
+  mockServer().mockResolvedValueOnce(new Response(null, { status: 401 }))
+    .mockResolvedValueOnce(Response.json({ ...form, dictionaries }))
+  const user = await openDemo()
+  const excluded = () => screen.getByText('Исключить города', { selector: 'summary' })
+  expect(excluded()).toHaveTextContent('1')
+  await user.click(searchButton())
+  expect(await screen.findByRole('alert')).toHaveTextContent('Сессия завершилась')
+  await user.click(screen.getByRole('button', { name: 'Обновить данные' }))
+  await waitFor(() => expect(searchButton()).toBeEnabled())
+  expect(excluded()).not.toHaveTextContent('1')
+  expect(screen.queryByText('Заполнить демоанкету')).toBeNull()
+})
+
+it('при конфликте загружает новые условия и не повторяет поиск автоматически', async () => {
+  const request = mockServer(empty)
+    .mockResolvedValueOnce(new Response(null, { status: 409 }))
+    .mockResolvedValueOnce(Response.json({ ...empty, revision: 2, offers: [offer(1)],
+      search: { ...demoSearch, budgetRub: 6000 } }))
+  const user = userEvent.setup()
+  render(<App />)
+  await user.click(await screen.findByRole('button', { name: 'Изменить условия' }))
+  await user.click(searchButton())
+  await user.click(await screen.findByRole('button', { name: 'Обновить данные' }))
+  expect(await screen.findByText('Найдено 1 направление')).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Изменить условия' }))
+  expect(budget()).toHaveValue('6000')
+  expect(request).toHaveBeenCalledTimes(3)
+})
