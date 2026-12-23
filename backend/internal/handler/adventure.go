@@ -75,16 +75,24 @@ func sessionKey(r *http.Request) ([32]byte, bool) {
 	return sha256.Sum256([]byte(token)), true
 }
 
+// Браузер не передает пути cookie. Сохраняем /api/v1 и удаляем
+// остальные перекрывающие пути без выбора токена по порядку.
+func clearDuplicateCookies(w http.ResponseWriter, r *http.Request) {
+	paths := []string{"/", "/api", "/api/", "/api/v1/", "/api/v1/adventure"}
+	if r.Method == http.MethodPost || r.Method == http.MethodPut {
+		paths = append(paths, "/api/v1/adventure/", r.URL.Path)
+	}
+	for _, path := range paths {
+		http.SetCookie(w, &http.Cookie{
+			Name: sessionCookie, Path: path, MaxAge: -1,
+			HttpOnly: true, Secure: secure(r), SameSite: http.SameSiteLaxMode,
+		})
+	}
+}
+
 func (a Adventure) get(w http.ResponseWriter, r *http.Request) {
 	if len(r.CookiesNamed(sessionCookie)) > 1 {
-		// Браузер не передает пути cookie. Сохраняем каноническую /api/v1
-		// и удаляем перекрывающие пути без выбора токена по порядку.
-		for _, path := range []string{"/", "/api", "/api/", "/api/v1/", "/api/v1/adventure"} {
-			http.SetCookie(w, &http.Cookie{
-				Name: sessionCookie, Path: path, MaxAge: -1,
-				HttpOnly: true, Secure: secure(r), SameSite: http.SameSiteLaxMode,
-			})
-		}
+		clearDuplicateCookies(w, r)
 		a.respond(w, model.Session{}, model.ErrSessionRequired)
 		return
 	}

@@ -46,7 +46,9 @@
 
 ## Как тестировать
 
-- Из корня репозитория выполнить `python3 tests/test_demo_catalog.py`. Проверить соответствие анкеты и конвертов фикстурам API, названия и файлы всех 15 открыток.
+- Из корня репозитория выполнить `python3 tests/test_demo_catalog.py`. Проверить соответствие анкеты и конвертов фикстурам API, названия и файлы всех 15 открыток демомаршрутов.
+- Из корня выполнить `python3 tests/test_postcard_files.py`. CI сверяет содержимое `frontend/public/postcards/` со ссылками из всех версий каталога. Открытки, нужные только прежним версиям, остаются в сборке.
+- Из `frontend` выполнить `npm run build` и `diff -r public/postcards dist/postcards`. Проверить, что сборка Vite сохранила все открытки без изменений.
 - Из `backend` выполните `go test -count=1 -run '^TestOfferTextRejectsCityNamesAndCodes$' ./internal/catalog`. Убедитесь, что каталог отклоняет коды и названия всех городов в атмосфере и во второй подсказке при смене регистра.
 - Из `backend` выполните `go test -count=1 -run '^TestOfferTextRejectsCoordinates$' ./internal/catalog`. Проверьте отказ при координатах в атмосфере и второй подсказке и успешную загрузку подсказок с расстоянием и датами.
 - Из `backend` выполните `go test -count=1 -run '^TestRequiredNumbers$' ./internal/catalog`. Проверьте отказ при пропуске и `null` для каждого числа и успешную загрузку разрешенных нулей.
