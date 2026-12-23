@@ -62,11 +62,12 @@ func (a Accounts) orderCommand(w http.ResponseWriter, r *http.Request) (any, err
 	}
 	token, id, ctx := accountToken(r), r.PathValue("orderId"), r.Context()
 	c := repository.Checkout{Accounts: a.Store, Game: a.Game, Supplier: a.Supplier}
+	billing := repository.Billing{Checkout: c, Provider: a.Provider}
 	if r.Method != "POST" {
 		if !noBody(r) {
 			return nil, model.ErrInvalidInput
 		}
-		result, err := c.CheckedOrder(ctx, token, id, "", 0)
+		result, err := billing.CheckedOrder(ctx, token, id, "", 0)
 		if err == nil {
 			a.wakeBilling()
 		}
@@ -81,7 +82,7 @@ func (a Accounts) orderCommand(w http.ResponseWriter, r *http.Request) (any, err
 		if err = decodeAccount(w, r, parameters{"routeVersion": &in.RouteVersion, "revision": &in.Revision, "mode": &in.Mode}); err != nil {
 			return nil, err
 		}
-		return c.Agree(ctx, token, key, in)
+		return billing.Agree(ctx, token, key, in)
 	}
 	if strings.HasSuffix(r.URL.Path, "/cancellations") {
 		in := repository.Cancellation{OrderID: id}
@@ -98,7 +99,7 @@ func (a Accounts) orderCommand(w http.ResponseWriter, r *http.Request) (any, err
 			return nil, err
 		}
 		// После фиксации отмены сверяем остальные услуги вне транзакции.
-		return c.CheckedOrder(ctx, token, id, "", 0)
+		return billing.CheckedOrder(ctx, token, id, "", 0)
 	}
 	if strings.HasSuffix(r.URL.Path, "/payments") {
 		var in checkout.Approval
@@ -108,7 +109,7 @@ func (a Accounts) orderCommand(w http.ResponseWriter, r *http.Request) (any, err
 		if in.Version == 0 || in.Version > 1<<53-1 || in.Total <= 0 || in.Total > 1<<53-1 || in.Currency != "RUB" {
 			return nil, model.ErrInvalidInput
 		}
-		return (repository.Billing{Checkout: c, Provider: a.Provider}).Start(ctx, token, key, id, in)
+		return billing.Start(ctx, token, key, id, in)
 	}
 	in := repository.Refresh{OrderID: id}
 	if err = decodeAccount(w, r, parameters{"quoteVersion": &in.Version, "consents": &in.Consents}); err != nil {
@@ -150,7 +151,7 @@ func (a Accounts) document(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c := repository.Checkout{Accounts: a.Store, Supplier: a.Supplier}
-	file, err := c.CheckedOrder(r.Context(), accountToken(r), r.PathValue("orderId"), r.PathValue("documentId"), version)
+	file, err := repository.Billing{Checkout: c}.CheckedOrder(r.Context(), accountToken(r), r.PathValue("orderId"), r.PathValue("documentId"), version)
 	if err != nil {
 		accountError(w, err)
 		return

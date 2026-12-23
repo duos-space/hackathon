@@ -170,7 +170,7 @@ func checkBoarding(t *testing.T, db *sql.DB, c repository.Checkout, h *testHolds
 	fileID := strings.Split(old, "/")[4]
 	checkAccess := func(want error) {
 		t.Helper()
-		file, err := c.CheckedOrder(t.Context(), token, id, fileID, 1)
+		file, err := (repository.Billing{Checkout: c}).CheckedOrder(t.Context(), token, id, fileID, 1)
 		if !errors.Is(err, want) || want == nil && file != content || want != nil && file != nil {
 			t.Fatal("проверка прав на оригинал", err)
 		}
@@ -371,9 +371,9 @@ func checkBoarding(t *testing.T, db *sql.DB, c repository.Checkout, h *testHolds
 	}
 }
 
-func checkStaffCard(t *testing.T, api http.Handler, h *testHolds, cookie, path, original string, permissions func(string)) {
+func staffReader(t *testing.T, api http.Handler, cookie string) func(string, int, any) string {
 	t.Helper()
-	get := func(url string, want int, out any) string {
+	return func(url string, want int, out any) string {
 		t.Helper()
 		r := httptest.NewRequest("GET", "https://test.local/api/v1"+url, nil)
 		r.AddCookie(&http.Cookie{Name: "account_session", Value: cookie})
@@ -389,6 +389,11 @@ func checkStaffCard(t *testing.T, api http.Handler, h *testHolds, cookie, path, 
 		}
 		return w.Body.String()
 	}
+}
+
+func checkStaffCard(t *testing.T, api http.Handler, h *testHolds, cookie, path, original string, permissions func(string)) {
+	t.Helper()
+	get := staffReader(t, api, cookie)
 	search := "/staff/trips?period=current&orderId=" + strings.TrimPrefix(path, "/orders/")
 	var page model.Page[service.TripSummary]
 	get("/staff/trips?period=current&orderId=a%26b", 200, &page)

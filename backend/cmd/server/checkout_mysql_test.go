@@ -424,6 +424,11 @@ func checkCheckout(t *testing.T, outcome string) {
 		defer db.Exec("DELETE FROM adventures WHERE session_hash=?", fresh[:])
 		var resumed service.TripView
 		request("POST", tripPath+"/resume", fmt.Sprintf(`{"revision":0,"expectedAccountId":%q}`, account.AccountID), "after-login", 200, &resumed)
+		var active model.AccountSession
+		request("GET", "/session", "", "", 200, &active)
+		if active.TripID != account.TripID || active.AccountID != account.AccountID {
+			t.Fatal("не восстановлена поездка текущего входа")
+		}
 		if resumed.Itinerary.Total != order.Quote.TotalKopecks || resumed.OrderID != id {
 			t.Fatal("восстановлены старые условия")
 		}
@@ -449,17 +454,21 @@ func checkCheckout(t *testing.T, outcome string) {
 			holds.schedule = holds.Services[0].Segments[0].Departure.Add(-time.Hour)
 		}
 		api, b = billingRoutesAt(db, versions, holds.source, config.DefaultLimits(), holds, provider, make(chan struct{}, 1), clock)
-		checkPayment(t, b, provider, holds, token, id, order.Quote.TotalKopecks, outcome, request, func() {
-			if outcome == "payment-retry" {
+		checkPayment(t, api, b, provider, holds, token, id, order.Quote.TotalKopecks, outcome, request, func() {
+			if outcome == "payment-retry" || outcome == "payment-rejected" {
 				refresh(2, "retry-reserve", 200)
+				if order.Status != "reserved" || order.Quote.Version != 3 {
+					t.Fatal("не обновили заказ после отказа")
+				}
 				return
 			}
-			if outcome != "payment-issue" {
-				return
+			want := "refunded"
+			if strings.HasPrefix(outcome, "payment-pending-") {
+				want = "pending"
 			}
 			var current paidOrder
 			request("POST", tripPath+"/orders", agree, "draft", 200, &current)
-			if current.Payment.Status != "refunded" || current.Payment.URL != "" {
+			if current.Payment.Status != want || current.Payment.URL != "" {
 				t.Fatal("повтор согласования вернул устаревший снимок")
 			}
 		})

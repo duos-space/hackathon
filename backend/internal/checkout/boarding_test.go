@@ -71,6 +71,18 @@ func TestBoardingAndDisclosure(t *testing.T) {
 	}
 }
 
+func TestInspectionPreservesRefundBalance(t *testing.T) {
+	view := map[string]any{
+		"payment": object{"status": "partially_refunded"}, "services": []object{},
+		"quote": Quote{Quote: pricing.Quote{Version: 4, TotalKopecks: 9000}}, "acceptedVersion": uint64(3),
+		"paidKopecks": int64(8000), "refundedKopecks": int64(2500), "balanceKopecks": int64(5500),
+	}
+	Inspection{}.Apply(view)
+	if view["acceptedVersion"] != uint64(3) || view["paidKopecks"] != int64(8000) || view["balanceKopecks"] != int64(5500) {
+		t.Fatal("сверка билетов изменила расчет платежа")
+	}
+}
+
 func TestInspectionPreservesRefundAndCancellation(t *testing.T) {
 	for _, tc := range []struct{ status, reservation, verification string }{
 		{"cancelling", "releasing", "pending"},
