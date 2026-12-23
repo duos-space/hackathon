@@ -2,7 +2,7 @@ openapi: 3.0.3
 info:
   title: Туту Приключение
   version: 0.2.0
-  description: Проект контракта MVP. Обработчики пока не реализованы.
+  description: Реализованы проверка готовности, чтение сессии на этапе form и перезапуск. Остальные операции описаны как проект контракта MVP.
 servers:
   - url: /
 paths:
@@ -24,6 +24,13 @@ paths:
                   status: { type: string, enum: [ok] }
         '503': { $ref: '#/components/responses/Unavailable' }
   /api/v1/adventure:
+    head:
+      operationId: headAdventure
+      summary: Получить заголовки без чтения и создания сессии
+      security: []
+      responses:
+        '200':
+          description: Без тела, Set-Cookie и X-Adventure-Session-Created.
     get:
       security: [{}, { session: [] }]
       operationId: getAdventure
@@ -50,6 +57,20 @@ paths:
                 revealed: { externalValue: ./fixtures/revealed.json }
                 travelling: { externalValue: ./fixtures/travelling.json }
                 finished: { externalValue: ./fixtures/finished.json }
+        '401':
+          description: Несколько cookie adventure_session. Сервер удаляет cookie на перекрывающих путях и не создает новую сессию. Повторить чтение после очистки.
+          headers:
+            Set-Cookie:
+              description: Удаление cookie вне канонического пути /api/v1
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/Error' }
+                  - type: object
+                    properties:
+                      code: { type: string, enum: [session_required] }
         '503': { $ref: '#/components/responses/Unavailable' }
   /api/v1/adventure/search:
     put:
@@ -180,6 +201,7 @@ paths:
   /api/v1/adventure/restart:
     post:
       operationId: restartAdventure
+      description: До 16 КиБ JSON. Нужен Origin текущего сайта или при его отсутствии Sec-Fetch-Site со значением same-origin. Чужой источник отклоняется с 422.
       summary: Вернуться к пустой анкете с увеличением revision
       security: [{ session: [] }]
       requestBody: { $ref: '#/components/requestBodies/Command' }
@@ -222,7 +244,11 @@ components:
                 properties:
                   position: { type: integer, minimum: 1 }
     Unauthorized:
-      description: Нет действующей сессии. Получить состояние через GET.
+      description: Сессия отсутствует или получено несколько cookie adventure_session. Прочитать состояние через GET. Не повторять команду автоматически.
+      headers:
+        Set-Cookie:
+          description: При дубликатах и подтвержденном источнике перезапуск удаляет cookie перекрывающих путей, сохраняя /api/v1.
+          schema: { type: string }
       content:
         application/json:
           schema:
