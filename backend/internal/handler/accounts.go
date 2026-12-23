@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/duos-space/hackathon/backend/internal/checkout"
 	"github.com/duos-space/hackathon/backend/internal/model"
 	"github.com/duos-space/hackathon/backend/internal/repository"
 	"github.com/duos-space/hackathon/backend/internal/service"
@@ -18,9 +19,11 @@ import (
 const accountCookie = "account_session"
 
 type Accounts struct {
-	Game   service.Adventure
-	Store  repository.Accounts
-	Events *AccessEvents
+	Supplier checkout.Supplier
+	Payment  repository.PaymentIntent
+	Game     service.Adventure
+	Store    repository.Accounts
+	Events   *AccessEvents
 }
 
 func (a Accounts) Register(root *http.ServeMux) {
@@ -32,6 +35,10 @@ func (a Accounts) Register(root *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/v1/session", a.session)
 	a.registerManagers(mux)
 	a.registerProfile(mux)
+	mux.HandleFunc("POST /api/v1/trips/{tripId}/orders", a.order)
+	mux.HandleFunc("GET /api/v1/orders/{orderId}", a.order)
+	mux.HandleFunc("POST /api/v1/orders/{orderId}/refresh", a.order)
+	mux.HandleFunc("POST /api/v1/orders/{orderId}/payments", a.order)
 	root.HandleFunc("GET /api/v1/staff/access-events", a.accessEvents)
 	serve := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
@@ -44,7 +51,7 @@ func (a Accounts) Register(root *http.ServeMux) {
 		mux.ServeHTTP(w, r.WithContext(ctx))
 	})
 	for _, path := range []string{
-		"/api/v1/checkout", "/api/v1/travellers", "/api/v1/travellers/", "/api/v1/trips", "/api/v1/trips/",
+		"/api/v1/orders/", "/api/v1/checkout", "/api/v1/travellers", "/api/v1/travellers/", "/api/v1/trips", "/api/v1/trips/",
 		"/api/v1/accounts", "/api/v1/session", "/api/v1/session/activity", "/api/v1/staff/managers", "/api/v1/staff/managers/",
 	} {
 		root.Handle(path, serve)
@@ -156,6 +163,10 @@ func accountError(w http.ResponseWriter, err error) {
 		writeJSON(w, 401, apiError{Code: "invalid_credentials", Message: "Проверьте логин и пароль."})
 	case errors.Is(err, model.ErrForbidden):
 		writeJSON(w, 403, apiError{Code: "forbidden", Message: "Нет доступа."})
+	case errors.Is(err, model.ErrQuoteChanged):
+		writeJSON(w, 409, apiError{Code: "quote_changed", Message: "Условия изменились. Обновите заказ или подберите поездку заново."})
+	case errors.Is(err, repository.ErrDemoMissing):
+		writeJSON(w, 409, apiError{Code: "demo_order_missing", Message: "Нет подходящего оплаченного тестового заказа."})
 	case errors.Is(err, model.ErrKeyConflict):
 		writeJSON(w, 409, apiError{Code: "key_conflict", Message: "Запись с таким ключом уже существует."})
 	case errors.Is(err, model.ErrInvalidInput):
