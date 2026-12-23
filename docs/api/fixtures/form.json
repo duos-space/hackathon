@@ -1,0 +1,55 @@
+{
+  "revision": 0,
+  "stage": "form",
+  "position": 0,
+  "offers": [],
+  "passport": [],
+  "dictionaries": {
+    "catalogVersion": "demo-v1",
+    "cities": [
+      {
+        "id": "vladimir",
+        "label": "Владимир"
+      },
+      {
+        "id": "kaluga",
+        "label": "Калуга"
+      },
+      {
+        "id": "moscow",
+        "label": "Москва"
+      },
+      {
+        "id": "tula",
+        "label": "Тула"
+      },
+      {
+        "id": "yaroslavl",
+        "label": "Ярославль"
+      }
+    ],
+    "originCityIds": [
+      "moscow"
+    ],
+    "transports": [
+      {
+        "id": "train",
+        "label": "Поезд"
+      }
+    ],
+    "moods": [
+      {
+        "id": "discovery",
+        "label": "Открытия"
+      },
+      {
+        "id": "calm",
+        "label": "Спокойствие"
+      },
+      {
+        "id": "festive",
+        "label": "Праздник"
+      }
+    ]
+  }
+}
