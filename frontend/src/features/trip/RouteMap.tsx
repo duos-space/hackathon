@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { Check, LockKeyhole } from 'lucide-react'
 import type { Journey } from '@/api/adventure'
 import train from './train.svg'
@@ -13,6 +14,11 @@ function place({ x, y }: { x: number; y: number }) {
 }
 
 export function RouteMap({ points, position, onSelect }: Props) {
+  const [move, setMove] = useState({ position, animate: false })
+  if (position !== move.position) {
+    setMove({ position, animate: position === move.position + 1 })
+  }
+
   // Позиция 0 обозначает подход к первой точке, отдельной станции в API нет.
   const first = points[0]!
   const start = { x: first.x < 0.5 ? 0 : 1, y: first.y }
@@ -42,7 +48,7 @@ export function RouteMap({ points, position, onSelect }: Props) {
             </button>
           )
         })}
-        <img className="route-train" src={train} style={place(current ?? start)}
+        <img className="route-train" src={train} style={place(current ?? start)} data-animate={move.animate}
           alt={current ? 'Поезд на остановке «' + current.name + '»' : 'Поезд в начале пути'} />
       </div>
     </div>

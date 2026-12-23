@@ -152,9 +152,12 @@
   position: absolute;
   width: clamp(3.5rem, 6vw, 5.3rem);
   transform: translate(-50%, calc(-100% - 1.1rem));
-  transition: left 950ms ease-in-out, top 950ms ease-in-out;
   filter: drop-shadow(0 4px 3px #10214944);
   pointer-events: none;
+}
+
+.route-train[data-animate="true"] {
+  transition: left 950ms ease-in-out, top 950ms ease-in-out;
 }
 
 .journey-controls {
@@ -372,9 +375,14 @@
   }
 
   .journey-controls {
+    display: grid;
+    grid-template-columns: auto 1fr;
     padding: .85rem .65rem 0;
     gap: .4rem;
-    flex-wrap: wrap;
+  }
+
+  .journey-controls > button:last-child {
+    grid-column: 1 / -1;
   }
 
   .journey-arrival {

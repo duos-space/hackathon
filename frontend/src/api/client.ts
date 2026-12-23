@@ -7,7 +7,7 @@ type Snapshot = {
   adventure?: Adventure
   pending: Pending
   warning: string
-  sessionVersion: number
+  adventureVersion: number
   paused: boolean
 }
 
@@ -27,8 +27,15 @@ function confirmsAdvance(before: Adventure, after: Adventure) {
     if (next?.pointId !== point.pointId || next.name !== point.name ||
         next.x !== point.x || next.y !== point.y) return false
     if (index === before.position) return next.task?.attempts === 0
-    return point.story === next.story && point.task?.attempts === next.task?.attempts &&
-      point.task?.result === next.task?.result
+    if (index > before.position) return true
+    const task = point.task
+    const updated = next.task
+    return point.story === next.story && !!task && !!updated &&
+      task.attempts === updated.attempts && task.result === updated.result &&
+      task.type === updated.type && task.question === updated.question &&
+      task.options.length === updated.options.length &&
+      task.options.every(({ id, text }, i) =>
+        id === updated.options[i]?.id && text === updated.options[i]?.text)
   })
 }
 
@@ -47,12 +54,18 @@ function failureMessage(action?: Command['action']) {
 }
 
 export function createAdventureClient() {
-  let state: Snapshot = { pending: null, warning: '', sessionVersion: 0, paused: true }
+  let state: Snapshot = { pending: null, warning: '', adventureVersion: 0, paused: true }
   let active: AbortController | undefined
   const listeners = new Set<() => void>()
 
   function publish(change: Partial<Snapshot>) {
+    const previous = state.adventure
     state = { ...state, ...change }
+    // После restart в той же сессии можно повторно выбрать тот же маршрут.
+    if (previous?.stage === 'travelling' && state.adventure?.stage === 'travelling' &&
+        state.adventure.position < previous.position) {
+      state.adventureVersion++
+    }
     state.paused = !!state.pending || !!state.warning || !state.adventure ||
       !canSend(state.adventure, { action: 'advance' })
     listeners.forEach(listener => listener())
@@ -102,7 +115,7 @@ export function createAdventureClient() {
       const created = !command && response.headers.get('X-Adventure-Session-Created') === 'true'
       if (created && previous) {
         // Cookie уже сменилась, даже если чтение тела ответа завершится ошибкой.
-        publish({ adventure: undefined, warning: '', sessionVersion: state.sessionVersion + 1 })
+        publish({ adventure: undefined, warning: '', adventureVersion: state.adventureVersion + 1 })
       }
       const next = parseAdventure(await response.json())
       if (active !== controller) return

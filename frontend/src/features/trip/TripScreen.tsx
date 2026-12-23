@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useRef, useState } from 'react'
+import { useEffect, useEffectEvent, useRef, useState, type RefObject } from 'react'
 import { BookOpen, Check, ChevronRight, FastForward, LockKeyhole, Mail, MapPin, Pause,
   Play, SkipForward, X } from 'lucide-react'
 import { Dialog } from 'radix-ui'
@@ -12,6 +12,7 @@ type Props = {
   page: Extract<Journey, { stage: 'travelling' }>
   paused: boolean
   advancing: boolean
+  recoveryRef: RefObject<HTMLElement | null>
   onAdvance: () => Promise<Errors | undefined>
 }
 
@@ -21,22 +22,27 @@ const speeds = [
 ]
 const intervalSeconds = 15
 
-export function TripScreen({ page, paused, advancing, onAdvance }: Props) {
+export function TripScreen({ page, paused, advancing, recoveryRef, onAdvance }: Props) {
   const { route, position, passport } = page
   const { points } = route
   const arrived = position === points.length
   const heading = useRef<HTMLHeadingElement>(null)
+  const stepFocused = useRef(false)
+  const lastStory = useRef<HTMLButtonElement>(null)
   const opener = useRef<HTMLElement | null>(null)
   const lastStep = useRef(-Infinity)
   const [speed, setSpeed] = useState(1)
   const [running, setRunning] = useState(false)
-  const [error, setError] = useState('')
+  const [error, setError] = useState<{ revision: number; message: string }>()
   const [selectedId, setSelectedId] = useState<string>()
   const selected = points.find((point, i) => i < position && point.pointId === selectedId)
   const blocked = paused || !!selected || arrived
   const playing = running && !blocked
 
   useEffect(() => { heading.current?.focus({ preventScroll: true }) }, [])
+  useEffect(() => {
+    if (arrived && stepFocused.current) lastStory.current?.focus()
+  }, [arrived])
 
   async function advance() {
     // Клиент блокирует параллельные команды. Здесь защищаем и от двух
@@ -44,10 +50,10 @@ export function TripScreen({ page, paused, advancing, onAdvance }: Props) {
     const now = performance.now()
     if (blocked || document.hidden || now - lastStep.current < 400) return
     lastStep.current = now
-    setError('')
+    setError(undefined)
     const errors = await onAdvance()
     if (errors) {
-      setError(Object.values(errors).join(' '))
+      setError({ revision: page.revision, message: Object.values(errors).join(' ') })
       setRunning(false)
     }
   }
@@ -90,14 +96,14 @@ export function TripScreen({ page, paused, advancing, onAdvance }: Props) {
           <span>{count} {cards}</span>
         </div>
       </div>
-      {error && <p className="trip-recovery" role="alert">{error}</p>}
+      {error?.revision === page.revision && <p className="trip-recovery" role="alert">{error.message}</p>}
       <div className="journey-layout">
         <div className="journey-board">
           <RouteMap points={points} position={position} onSelect={openStory} />
           {arrived ? (
             <div className="journey-arrival">
               <span role="status">Все истории открыты</span>
-              <Button onClick={event => openStory(points[position - 1]!.pointId, event.currentTarget)}>
+              <Button ref={lastStory} onClick={event => openStory(points[position - 1]!.pointId, event.currentTarget)}>
                 <BookOpen size={19} aria-hidden="true" />Последняя история
               </Button>
             </div>
@@ -116,7 +122,9 @@ export function TripScreen({ page, paused, advancing, onAdvance }: Props) {
                   {running ? <Pause size={19} aria-hidden="true" /> : <Play size={19} aria-hidden="true" />}
                   {running ? 'Пауза' : position ? 'Продолжить' : 'Поехали'}
                 </Button>
-                <Button variant="outline" disabled={blocked}
+                <Button variant="outline" disabled={blocked && !advancing} aria-disabled={blocked}
+                  onFocus={() => { stepFocused.current = true }}
+                  onBlur={() => { stepFocused.current = false }}
                   onClick={event => { if (event.detail < 2) void advance() }}>
                   <SkipForward size={19} aria-hidden="true" />Дальше
                 </Button>
@@ -165,7 +173,13 @@ export function TripScreen({ page, paused, advancing, onAdvance }: Props) {
           <Dialog.Overlay className="fixed inset-0 bg-slate-950/70" />
           <Dialog.Content className="journey-story" onCloseAutoFocus={event => {
             event.preventDefault()
-            opener.current?.focus()
+            const recovery = recoveryRef.current
+            if (recovery) {
+              recovery.focus({ preventScroll: true })
+              recovery.scrollIntoView?.({ block: 'nearest' })
+            } else {
+              opener.current?.focus()
+            }
           }}>
             <Dialog.Title className="pr-10 text-2xl font-bold">{selected?.name}</Dialog.Title>
             <Dialog.Description className="mt-4 leading-relaxed">{selected?.story}</Dialog.Description>

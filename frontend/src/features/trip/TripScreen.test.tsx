@@ -46,7 +46,7 @@ it('показывает пять закрытых точек и ждет под
   expect(request).toHaveBeenLastCalledWith(endpoint + '/advance',
     expect.objectContaining({ method: 'POST', body: JSON.stringify({ revision: 3 }) }))
   expect(screen.getByText('0 из 5')).toBeVisible()
-  expect(step()).toBeDisabled()
+  expect(step()).toHaveAttribute('aria-disabled', 'true')
   const first = travelling.route.points[0]!
   const points = [{ ...first, task: { ...first.task, attempts: 0, result: 'unanswered' } },
     ...started.route.points.slice(1)]
@@ -54,6 +54,38 @@ it('показывает пять закрытых точек и ждет под
     route: { ...started.route, points } })))
   expect(screen.getByText('1 из 5')).toBeVisible()
   expect(stops().getByRole('button', { name: /Утренний перрон/ })).toHaveAttribute('aria-current', 'step')
+})
+
+it('сохраняет фокус при ручном шаге и игнорирует повторный Enter до ответа', async () => {
+  const user = userEvent.setup()
+  const pending = Promise.withResolvers<Response>()
+  const request = await open(journey('travelling', 1))
+  request.mockReturnValueOnce(pending.promise)
+  step().focus()
+  await user.keyboard('{Enter}')
+  expect(step()).toBeEnabled()
+  expect(step()).toHaveAttribute('aria-disabled', 'true')
+  expect(step()).toHaveFocus()
+  await user.keyboard('{Enter}')
+  expect(request).toHaveBeenCalledTimes(2)
+  await act(async () => pending.resolve(Response.json(journey('travelling', 2))))
+  expect(screen.getByText('2 из 5')).toBeVisible()
+  expect(step()).toHaveFocus()
+  expect(step()).not.toHaveAttribute('aria-disabled', 'true')
+})
+
+it.each([true, false])('при прибытии учитывает, остался ли фокус на кнопке шага (%s)', async stay => {
+  const user = userEvent.setup()
+  const pending = Promise.withResolvers<Response>()
+  const request = await open(journey('travelling', 4))
+  request.mockReturnValueOnce(pending.promise)
+  step().focus()
+  await user.keyboard('{Enter}')
+  if (!stay) await user.tab()
+  const first = stops().getByRole('button', { name: /Остановка 1/ })
+  if (!stay) expect(first).toHaveFocus()
+  await act(async () => pending.resolve(Response.json(journey('travelling', 5))))
+  expect(stay ? button('Последняя история') : first).toHaveFocus()
 })
 
 it('после быстрого ответа двойной клик не открывает вторую точку', async () => {
@@ -84,6 +116,33 @@ it.each(['город', 'порядок точек', 'набор открыток
   expect(step()).toBeDisabled()
   expect(button('Обновить данные')).toBeVisible()
 })
+
+it.each(['тип', 'вопрос', 'id', 'текст', 'порядок', 'число вариантов'])(
+  'отклоняет изменение открытого задания (%s) до сверки через GET', async change => {
+    const initial = journey('travelling', 1)
+    const next = journey('travelling', 2)
+    const first = next.route.points[0]!
+    if (!('task' in first)) throw new Error('Ожидалось открытое задание')
+    const { task } = first
+    if (change === 'тип') task.type = 'multiple'
+    if (change === 'вопрос') task.question = 'Другой вопрос'
+    if (change === 'id') task.options[0]!.id = 'c'
+    if (change === 'текст') task.options[1]!.text = 'Город'
+    if (change === 'порядок') task.options.reverse()
+    if (change === 'число вариантов') task.options.push({ id: 'c', text: 'Город' })
+    const request = await open(initial)
+    request.mockResolvedValueOnce(Response.json(next)).mockResolvedValueOnce(Response.json(initial))
+    await act(async () => { fireEvent.click(step()) })
+    expect(screen.getByText('1 из 5')).toBeVisible()
+    expect(step()).toBeDisabled()
+    fireEvent.click(stops().getByRole('button', { name: /Остановка 1/ }))
+    expect(screen.getByRole('dialog')).toHaveTextContent('Что за окном?')
+    fireEvent.click(button('К маршруту'))
+    await act(async () => { fireEvent.click(button('Обновить данные')) })
+    expect(step()).toBeEnabled()
+    expect(request.mock.calls.map(([url]) => url)).toEqual([endpoint, endpoint + '/advance', endpoint])
+  },
+)
 
 it('открывает пройденное место с клавиатуры и с карты, сохраняя позицию и паспорт', async () => {
   const user = userEvent.setup()
@@ -192,6 +251,25 @@ it('останавливается при отключении сети и жд�
   expect(request).toHaveBeenCalledTimes(1)
 })
 
+it.each(['К маршруту', 'Escape'])('после обрыва во время чтения возвращает фокус к восстановлению (%s)', async close => {
+  const user = userEvent.setup()
+  const request = await open(travelling)
+  request.mockResolvedValueOnce(Response.json(travelling))
+  await user.click(stops().getByRole('button', { name: /Снежный мост/ }))
+  fireEvent(window, new Event('offline'))
+  fireEvent(window, new Event('online'))
+  expect(screen.getByRole('dialog')).toContainElement(document.activeElement as HTMLElement)
+  if (close === 'Escape') await user.keyboard('{Escape}')
+  else await user.click(button('К маршруту'))
+  expect(screen.getByRole('alert')).toHaveFocus()
+  expect(step()).toBeDisabled()
+  await user.tab()
+  expect(button('Обновить данные')).toHaveFocus()
+  await user.keyboard('{Enter}')
+  expect(step()).toBeEnabled()
+  expect(request.mock.calls.map(([url]) => url)).toEqual([endpoint, endpoint])
+})
+
 it('после смены маршрута при восстановлении ждет решения пользователя о движении', async () => {
   vi.useFakeTimers()
   const request = await open(journey('travelling', 1))
@@ -207,6 +285,33 @@ it('после смены маршрута при восстановлении �
   expect(screen.getByText('Калуга')).toBeVisible()
   expect(button('Продолжить')).toBeEnabled()
   expect(request).toHaveBeenCalledTimes(3)
+})
+
+it.each([0, 1])('при возврате на позицию %i того же маршрута ждет ручного запуска', async position => {
+  vi.useFakeTimers()
+  const request = await open(journey('travelling', 3))
+  request.mockResolvedValueOnce(new Response(null, { status: 409 }))
+    .mockResolvedValueOnce(Response.json({ ...journey('travelling', position), revision: 13 }))
+  fireEvent.click(button('Ускоренная скорость'))
+  fireEvent.click(button('Продолжить'))
+  await tick(5000)
+  fireEvent.click(button('Обновить данные'))
+  await tick(0)
+  await tick(15000)
+  expect(request.mock.calls.map(([url]) => url)).toEqual([endpoint, endpoint + '/advance', endpoint])
+  expect(screen.getByText(position + ' из 5')).toBeVisible()
+  expect(button(position ? 'Продолжить' : 'Поехали')).toBeEnabled()
+})
+
+it('после скачка с 2 на 4 анимирует только следующий соседний шаг', async () => {
+  const request = await open(journey('travelling', 2))
+  request.mockResolvedValueOnce(Response.json(journey('travelling', 4)))
+    .mockResolvedValueOnce(Response.json(journey('travelling', 5)))
+  fireEvent(window, new Event('offline'))
+  await act(async () => { fireEvent.click(button('Обновить данные')) })
+  expect(screen.getByRole('img', { name: /Остановка 4/ })).toHaveAttribute('data-animate', 'false')
+  await act(async () => { fireEvent.click(step()) })
+  expect(screen.getByRole('img', { name: /Остановка 5/ })).toHaveAttribute('data-animate', 'true')
 })
 
 it('отменяет шаг при обрыве, позднее подтверждение не затирает данные после GET', async () => {
@@ -266,4 +371,20 @@ it('при 422 сообщает причину и не повторяет отк
   await tick(30000)
   expect(request).toHaveBeenCalledTimes(2)
   expect(screen.getByText('2 из 5')).toBeVisible()
+})
+
+it('показывает ошибку 422 только для ревизии отклоненного шага', async () => {
+  const initial = journey('travelling', 3)
+  const request = await open(initial)
+  request.mockResolvedValueOnce(Response.json({ fields: { body: 'Шаг недоступен' } }, { status: 422 }))
+    .mockResolvedValueOnce(Response.json(initial))
+    .mockResolvedValueOnce(Response.json(journey('travelling', 5)))
+  await act(async () => { fireEvent.click(step()) })
+  fireEvent(window, new Event('offline'))
+  await act(async () => { fireEvent.click(button('Обновить данные')) })
+  expect(screen.getByRole('alert')).toHaveTextContent('Шаг недоступен')
+  fireEvent(window, new Event('offline'))
+  await act(async () => { fireEvent.click(button('Обновить данные')) })
+  expect(screen.getByText('Все истории открыты')).toBeVisible()
+  expect(screen.queryByText('Шаг недоступен')).toBeNull()
 })
