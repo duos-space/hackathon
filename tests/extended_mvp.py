@@ -2,9 +2,12 @@
 
 import json
 import os
+import re
 import unittest
 from http.client import HTTPConnection
+from http.cookiejar import CookieJar
 from pathlib import Path
+from urllib.request import Request
 
 
 API = "/api/v1/adventure"
@@ -15,38 +18,63 @@ ROUTES = [("Ярославль", 9000, "p"), ("Тула", 6000, "t"), ("Влад
 class LocalTrip(unittest.TestCase):
     def new_session(self):
         self.port = int(os.environ["PORT"])
-        self.headers = {"Origin": f"http://127.0.0.1:{self.port}", "Content-Type": "application/json"}
+        self.origin = f"http://127.0.0.1:{self.port}"
+        self.cookies = CookieJar()
+        self.generation = None
         return self.request("GET", API)
 
     def request(self, method, path, payload=None, expected=200):
+        request = Request(self.origin + path, method=method)
+        request.add_header("Origin", self.origin)
+        if payload is not None:
+            request.add_header("Content-Type", "application/json")
+            request.add_header("X-Adventure-Generation", self.generation)
+        self.cookies.add_cookie_header(request)
         connection = HTTPConnection("127.0.0.1", self.port, timeout=10)
         try:
-            connection.request(method, path, None if payload is None else json.dumps(payload), self.headers)
+            body = None if payload is None else json.dumps(payload)
+            connection.request(method, path, body, dict(request.header_items()))
             response = connection.getresponse()
+            self.cookies.extract_cookies(response, request)
             self.assertEqual(response.status, expected, f"{method} {path} вернул HTTP {response.status}")
-            if "Cookie" not in self.headers and path == API:
-                cookie = response.getheader("Set-Cookie", "")
+            if method == "GET" and path == API:
                 generation = response.getheader("X-Adventure-Generation")
-                self.assertTrue(cookie.startswith("adventure_session=") and generation, "Нет гостевой сессии")
-                self.headers["Cookie"] = cookie.split(";", 1)[0]
-                self.headers["X-Adventure-Generation"] = generation
+                created = response.getheader("X-Adventure-Session-Created")
+                if self.generation is None:
+                    self.assertEqual(created, "true")
+                    self.assertTrue(any(c.name == "adventure_session" for c in self.cookies))
+                    self.assertTrue(re.fullmatch(r"[A-Za-z0-9_-]{43}", generation or ""),
+                                    "Некорректное поколение гостевой сессии")
+                    self.generation = generation
+                else:
+                    self.assertIsNone(created, "При восстановлении создана новая сессия")
+                    self.assertTrue(generation == self.generation, "Сменилось поколение сессии")
             return json.load(response)
         finally:
             connection.close()
+
+    def search(self, query, prices):
+        result = self.request("PUT", API + "/search", query)
+        offers = result["offers"]
+        self.assertEqual([item["priceRub"] for item in offers], prices)
+        self.assertEqual(len({item["offerId"] for item in offers}), len(prices))
+        self.assertNotIn("route", result)
+        cities = result["dictionaries"]["cities"]
+        self.assertTrue(cities, "Пустой справочник городов")
+        forbidden = {city[key].casefold() for city in cities for key in ("id", "label")}
+        for offer in offers:
+            for text in (offer["offerId"], offer["atmosphere"], *offer["hints"]):
+                folded = text.casefold()
+                self.assertFalse(any(token in folded for token in forbidden), "Код или название города в конверте")
+        self.assertEqual(self.request("GET", API), result)
+        return result
 
     def reveal(self, index):
         form = self.new_session()
         self.assertEqual(form["dictionaries"]["catalogVersion"], "demo-v1")
         self.assertEqual((form["stage"], form["revision"]), ("form", 0))
-        result = self.request("PUT", API + "/search", SEARCH)
-        offers = result["offers"]
-        self.assertEqual([item["priceRub"] for item in offers], [price for _, price, _ in ROUTES])
-        self.assertEqual(len({item["offerId"] for item in offers}), 3)
-        self.assertNotIn("route", result)
-        for city, _, _ in ROUTES:
-            self.assertNotIn(city, json.dumps(offers, ensure_ascii=False))
-        self.assertEqual(self.request("GET", API), result)
-        command = {"revision": result["revision"], "offerId": offers[index]["offerId"]}
+        result = self.search(SEARCH, [price for _, price, _ in ROUTES])
+        command = {"revision": result["revision"], "offerId": result["offers"][index]["offerId"]}
         trip = self.request("POST", API + "/reveal", command)
         city, _, prefix = ROUTES[index]
         self.assertEqual((trip["stage"], trip["revision"], trip["position"]), ("revealed", 2, 0))
@@ -73,9 +101,7 @@ class Selection(LocalTrip):
         for revision, (budget, prices) in enumerate([(5999, []), (6000, [6000]), (11999, [9000, 6000])]):
             with self.subTest(budget=budget):
                 query = dict(SEARCH, revision=revision, budgetRub=budget)
-                result = self.request("PUT", API + "/search", query)
-                self.assertEqual([item["priceRub"] for item in result["offers"]], prices)
-                self.assertEqual(self.request("GET", API), result)
+                self.search(query, prices)
 
 
 class Boarding(LocalTrip):

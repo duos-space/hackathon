@@ -379,8 +379,12 @@ def check_settlement(order, paid_quote):
             or payment["amountKopecks"] != quote["totalKopecks"]
             or order["paidKopecks"] != payment["amountKopecks"]):
         raise ValueError("Оплата не соответствует заказу")
-    if {s["serviceId"] for s in order["services"]} != totals.keys():
+    statuses = {s["serviceId"]: s["status"] for s in order["services"]}
+    if statuses.keys() != totals.keys():
         raise ValueError("Набор услуг не соответствует расчету")
+    for doc in order["documents"]:
+        if statuses.get(doc["serviceId"]) not in ("issued", "booked"):
+            raise ValueError("Документ неподтвержденной услуги")
     refunded = set()
     refund_ids = set()
     for refund in order["refunds"]:
@@ -393,6 +397,9 @@ def check_settlement(order, paid_quote):
             raise ValueError("Возврат не соответствует оплаченным строкам")
         refund_ids.add(refund["refundId"])
         refunded.update(ids)
+    cancelled = {sid for sid, amount in totals.items() if amount > 0 and statuses[sid] == "cancelled"}
+    if cancelled != refunded:
+        raise ValueError("Возврат не соответствует отмененным услугам")
     if (order["refundedKopecks"] != sum(totals[i] for i in refunded)
             or order["balanceKopecks"] != order["paidKopecks"] - order["refundedKopecks"]):
         raise ValueError("Остаток не соответствует возвратам")
@@ -459,15 +466,8 @@ def check_paid_order(order):
     for doc in order["documents"]:
         if doc["passengerId"] not in participants.get(doc["serviceId"], set()):
             raise ValueError("Документ не принадлежит пассажиру услуги")
-        if services[doc["serviceId"]]["status"] not in ("issued", "booked"):
-            raise ValueError("Документ неподтвержденной услуги")
 
-    cancelled = {line["serviceId"] for line in order["quote"]["lines"]
-                 if line["totalKopecks"] > 0 and services[line["serviceId"]]["status"] == "cancelled"}
-    refunded = {sid for r in order["refunds"] if r["status"] == "confirmed" for sid in r["serviceIds"]}
-    if cancelled != refunded:
-        raise ValueError("Возврат не соответствует отмененным услугам")
-    expected_payment = "partially_refunded" if refunded else "confirmed"
+    expected_payment = "partially_refunded" if order["refunds"] else "confirmed"
     if order["payment"]["status"] != expected_payment:
         raise ValueError("Статус платежа не соответствует оплате и возвратам")
 
@@ -766,14 +766,24 @@ class MVPContract(unittest.TestCase):
         for reverse in (False, True):
             order = sample("ready")
             order["quote"] = deepcopy(paid)
+            services = {service["serviceId"]: service for service in order["services"]}
             for line in sorted(paid["lines"], key=lambda item: item["serviceId"], reverse=reverse):
                 sid, amount = line["serviceId"], line["totalKopecks"]
+                documents = order["documents"]
+                before = {k: deepcopy(order[k]) for k in ("balanceKopecks", "refundedKopecks", "refunds")}
+                services[sid]["status"] = "cancelled"
+                order["documents"] = [doc for doc in documents if doc["serviceId"] != sid]
                 refund = dict(sample("cancelled")["refunds"][0], refundId="return-" + sid,
                               serviceIds=[sid], amountKopecks=amount)
                 if amount == 0:
+                    self.assertEqual([doc["documentId"] for doc in documents if doc["serviceId"] == sid], ["d4"])
+                    with self.assertRaisesRegex(ValueError, "Документ"):
+                        check_settlement(dict(order, documents=documents), paid)
                     with self.assertRaisesRegex(ValueError, "Возврат"):
                         check_settlement(dict(order, refunds=order["refunds"] + [refund]), paid)
                     check_settlement(order, paid)
+                    for field, value in before.items():
+                        self.assertEqual(order[field], value)
                     continue
                 order["refunds"].append(refund)
                 order["refundedKopecks"] += amount
