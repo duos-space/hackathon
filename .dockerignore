@@ -15,6 +15,9 @@
 **/.netrc
 **/.ssh
 docs
+!docs/api/fixtures/form.json
+!docs/api/fixtures/search.json
+!docs/api/fixtures/offers-3.json
 tests
 **/.my.cnf
 **/.mylogin.cnf
