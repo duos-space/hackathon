@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react'
-import { OfflineBoundary } from '@/features/offline/OfflineBoundary'
 import { AppShell } from '@/components/AppShell'
 import { ConnectionStatus, type ConnectionState } from '@/components/ConnectionStatus'
 import { SearchScreen } from '@/features/search/SearchScreen'
@@ -9,9 +8,7 @@ export function App() {
   const [aboutOpen, setAboutOpen] = useState(false)
   return (
     <AppShell onAboutChange={setAboutOpen}>
-      <OfflineBoundary>
-        {search ? <SearchScreen aboutOpen={aboutOpen} /> : <HealthCheck />}
-      </OfflineBoundary>
+      {search ? <SearchScreen aboutOpen={aboutOpen} /> : <HealthCheck />}
     </AppShell>
   )
 }

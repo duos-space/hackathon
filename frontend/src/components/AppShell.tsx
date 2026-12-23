@@ -2,6 +2,7 @@ import type { ReactNode } from 'react'
 import { CircleHelp, TrainFront, X } from 'lucide-react'
 import { Dialog } from 'radix-ui'
 import { Button } from '@/components/ui/button'
+import { OfflineBoundary } from '@/features/offline/OfflineBoundary'
 
 function AboutGame({ onOpenChange }: { onOpenChange?: (open: boolean) => void }) {
   return (
@@ -52,7 +53,9 @@ export function AppShell({ children, onAboutChange }: Props) {
         </div>
         <AboutGame onOpenChange={onAboutChange} />
       </header>
-      <main className="flex flex-1 flex-col">{children}</main>
+      <main className="flex flex-1 flex-col">
+        <OfflineBoundary>{children}</OfflineBoundary>
+      </main>
     </div>
   )
 }

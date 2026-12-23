@@ -36,13 +36,14 @@ function path(id: string) {
   return encodeURIComponent(id)
 }
 
-async function get(url: string, signal: AbortSignal) {
+async function get(url: string, signal: AbortSignal, scope: 'session' | 'saved' | 'other') {
   const response = await fetch(url, {
     cache: 'no-store', credentials: 'same-origin', redirect: 'error',
     signal: AbortSignal.any([signal, AbortSignal.timeout(12_000)]),
   })
   signal.throwIfAborted()
-  if (response.status === 401 || (!url.includes('/documents/') && [403, 404, 410].includes(response.status))) {
+  // Отказ по списку, отдельному файлу или другой поездке не отзывает сохраненную поездку.
+  if (response.status === 401 || (scope !== 'other' && [403, 404, 410].includes(response.status))) {
     throw new Denied()
   }
   check(response.status === 200)
@@ -50,9 +51,11 @@ async function get(url: string, signal: AbortSignal) {
 }
 
 async function confirm(signal: AbortSignal) {
-  const response = await get('/api/v1/session', signal)
+  const response = await get('/api/v1/session', signal, 'session')
+  // Обрыв тела после HTTP 200 прерывает обновление, но не подтверждает отзыв сессии.
+  const raw = await response.json()
   try {
-    return ownerOf(await response.json())
+    return ownerOf(raw)
   } catch {
     throw new Denied()
   }
@@ -61,7 +64,7 @@ async function confirm(signal: AbortSignal) {
 async function choices({ period, cursor }: Page, signal: AbortSignal) {
   const query = new URLSearchParams({ period })
   if (cursor) query.set('cursor', cursor)
-  const { items, nextCursor } = await (await get('/api/v1/trips?' + query, signal)).json()
+  const { items, nextCursor } = await (await get('/api/v1/trips?' + query, signal, 'other')).json()
   check(Array.isArray(items) && (nextCursor === undefined || isText(nextCursor) && nextCursor !== cursor))
   const choices = items.map(({ tripId, destination, stage }: Choice) => {
     check(isText(tripId) && isText(destination) && ['revealed', 'travelling', 'finished'].includes(stage))
@@ -80,17 +83,22 @@ async function postcard(url: string, signal: AbortSignal) {
   check(response.status === 200)
   const blob = await response.blob()
   check(blob.type.split(';')[0] === 'image/svg+xml' && blob.size > 0)
-  return new Promise<string>((resolve, reject) => {
+  const src = await new Promise<string>((resolve, reject) => {
     const reader = new FileReader()
     reader.onerror = () => reject(reader.error)
     reader.onload = () => resolve(String(reader.result))
     reader.readAsDataURL(blob.slice(0, blob.size, 'image/svg+xml'))
   })
+  const image = new Image()
+  image.src = src
+  await image.decode()
+  check(image.naturalWidth > 0 && image.naturalHeight > 0)
+  return src
 }
 
 async function original(orderId: string, doc: Original, signal: AbortSignal) {
   const response = await get('/api/v1/orders/' + path(orderId) + '/documents/' +
-    path(doc.documentId) + '/versions/' + doc.version, signal)
+    path(doc.documentId) + '/versions/' + doc.version, signal, 'other')
   check(response.headers.get('content-type')?.split(';')[0] === 'application/pdf')
   const data = await response.arrayBuffer()
   const decode = new TextDecoder()
@@ -123,10 +131,11 @@ export async function synchronize(signal: AbortSignal, action?: Action): Promise
       if (!copy && !action) return { session }
       const tripId = action?.add ? copy?.trip.tripId : action?.selected ?? action?.session.tripId ?? copy?.trip.tripId
       check(tripId && (!action || action.add || action.selected || action.session.tripId === session.tripId))
-      const trip: Trip = await (await get('/api/v1/trips/' + path(tripId), signal)).json()
+      const scope = copy?.trip.tripId === tripId ? 'saved' : 'other'
+      const trip: Trip = await (await get('/api/v1/trips/' + path(tripId), signal, scope)).json()
       check(trip.tripId === tripId)
       const order: Order | undefined = trip.orderId === undefined ? undefined :
-        await (await get('/api/v1/orders/' + path(trip.orderId), signal)).json()
+        await (await get('/api/v1/orders/' + path(trip.orderId), signal, scope)).json()
       check(!order || (order.orderId === trip.orderId && order.tripId === tripId))
       const available = order ? permitted(order) : []
       const current = copy && copy.trip.tripId === tripId && copy.trip.order?.orderId === order?.orderId
@@ -170,7 +179,7 @@ export async function synchronize(signal: AbortSignal, action?: Action): Promise
       if (session ? session.until <= Date.now() : !(error instanceof TypeError)) return { message: login }
       return {
         session, copy: copy && valid(copy) ? copy : undefined,
-        message: 'Не удалось обновить поездку. Проверьте связь и свободное место на устройстве.',
+        message: 'Не удалось обновить поездку. Проверьте доступ к поездке, связь и свободное место. Повторите попытку.',
       }
     }
   })

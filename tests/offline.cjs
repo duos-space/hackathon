@@ -17,6 +17,9 @@ async function check(width) {
   let pdf
   let issued = false
   let cancelled = false
+  let cutSession = 0
+  let denyTrip = ''
+  let brokenCard = false
   let owner = session.accountId
   let expires = Date.now() + 600_000
   const calls = []
@@ -27,9 +30,19 @@ async function check(width) {
       res.end(JSON.stringify(value))
     }
     if (path.startsWith('/api/')) calls.push(req.method + ' ' + path)
+    if (path === '/api/v1/session' && cutSession && --cutSession === 0) {
+      // HTTP 200 уже получен, но соединение закрывается до конца тела ответа.
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': 512, Connection: 'close' })
+      return res.end('{"accountId":')
+    }
     if (path === '/api/v1/session') return send({ ...session, accountId: owner,
       expiresAt: new Date(expires + 10000), idleExpiresAt: new Date(expires) })
-    if (path === '/api/v1/trips') return send({ items: [{ tripId: trip.tripId, stage: 'finished', destination: 'Ярославль' }] })
+    if (path === '/api/v1/trips') return send({ items: [
+      { tripId: trip.tripId, stage: 'finished', destination: 'Ярославль' },
+      { tripId: 'trip-02', stage: 'finished', destination: 'Тверь' },
+    ] })
+    if (path === '/api/v1/trips/' + denyTrip || path === '/api/v1/orders/order-02') return res.writeHead(403).end()
+    if (path === '/api/v1/trips/trip-02') return send({ ...trip, tripId: 'trip-02', orderId: 'order-02' })
     if (path === '/api/v1/trips/trip-01') return send({ ...trip, adventure: finished })
     if (path === '/api/v1/orders/order-01') return send({ ...order, documents: issued && !cancelled ? order.documents.slice(0, 1) : [] })
     if (path === '/api/v1/orders/order-01/documents/d1/versions/1' && issued && !cancelled) {
@@ -41,6 +54,7 @@ async function check(width) {
       return res.writeHead(404).end()
     }
     res.setHeader('Content-Type', types[extname(file)])
+    if (brokenCard && file === '/postcards/p1.svg') return res.end('<svg xmlns="http://www.w3.org/2000/svg"><path')
     res.end(readFileSync(join(__dirname, '../frontend/dist', file)))
   })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
@@ -64,6 +78,7 @@ async function check(width) {
   const password = 'demo-local-only'
   const pdfVisible = () => page.locator('iframe[src^="blob:"]').waitFor()
   const layout = async () => assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+  const marker = () => page.evaluate(() => localStorage.getItem('tutu:offline:v1'))
   try {
     await launch(false)
     await button('Сохранить поездку').waitFor()
@@ -80,6 +95,28 @@ async function check(width) {
     const cached = await page.evaluate(async () => (await Promise.all((await caches.keys()).map(async key =>
       (await caches.open(key)).keys().then(list => list.map(request => new URL(request.url).pathname))))).flat())
     assert.ok(cached.includes('/') && cached.every(path => path === '/' || path.startsWith('/assets/')))
+    const saved = await marker()
+    assert.ok(saved)
+    const checkPreserved = async () => {
+      await page.getByText(/Не удалось обновить/).waitFor()
+      assert.equal(await marker(), saved)
+      await button('Разблокировать').waitFor()
+      assert.match(await page.locator('main').innerText(), /Ярославль/)
+    }
+    cutSession = 2
+    await button('Обновить копию').click()
+    await checkPreserved()
+    assert.equal(cutSession, 0)
+    for (denyTrip of ['trip-02', '']) {
+      await button('Выбрать поездку').click()
+      await button('Сохранить · Тверь · Завершена').click()
+      await checkPreserved()
+      assert.equal(calls.at(-1), denyTrip ? 'GET /api/v1/trips/trip-02' : 'GET /api/v1/orders/order-02')
+    }
+    brokenCard = true
+    await button('Обновить копию').click()
+    await checkPreserved()
+    brokenCard = false
     await context.close()
     await launch(true)
     await button('Разблокировать').waitFor()
@@ -102,6 +139,15 @@ async function check(width) {
     cancelled = false
     await context.setOffline(false)
     await page.locator('input').waitFor()
+    denyTrip = 'trip-01'
+    await button('Обновить копию').click()
+    await page.getByText(/Для доступа войдите/).waitFor()
+    assert.equal(await marker(), null)
+    assert.equal(await page.locator('summary').count(), 0)
+    denyTrip = ''
+    await button('Проверить связь').click()
+    await button('Сохранить поездку').click()
+    await button('Обновить копию').waitFor()
     owner = 'another-owner'
     await button('Обновить копию').click()
     await page.getByText(/Для доступа войдите/).waitFor()
