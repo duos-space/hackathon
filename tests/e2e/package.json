@@ -1,0 +1,12 @@
+{
+  "name": "e2e",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "playwright test",
+    "test:api-start": "playwright test --config=api-start.config.js"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.1"
+  }
+}
