@@ -1,6 +1,7 @@
 package model
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 )
@@ -12,11 +13,22 @@ var (
 	ErrInvalidState      = errors.New("неподдерживаемое состояние приключения")
 )
 
+type Envelope struct {
+	ID             string `json:"id"`
+	CatalogOfferID string `json:"catalogOfferId"`
+}
+
+type Selection struct {
+	Search    Search     `json:"search"`
+	Envelopes []Envelope `json:"envelopes"`
+}
+
 // State хранит только изменяемую часть игры. Ревизия и версии лежат в столбцах MySQL.
 type State struct {
-	Stage    string `json:"stage"`
-	Position int    `json:"position"`
-	RouteID  string `json:"routeId,omitempty"`
+	Selection *Selection `json:"selection,omitempty"`
+	Stage     string     `json:"stage"`
+	Position  int        `json:"position"`
+	RouteID   string     `json:"routeId,omitempty"`
 }
 
 func InitialState() State {
@@ -31,13 +43,26 @@ func DecodeState(data []byte) (State, error) {
 		return State{}, ErrInvalidState
 	}
 	for key, value := range fields {
-		if string(value) == "null" || (key != "stage" && key != "position" && key != "routeId") {
+		if string(value) == "null" || (key != "stage" && key != "position" && key != "routeId" && key != "selection") {
 			return State{}, ErrInvalidState
 		}
 	}
 	var state State
-	if json.Unmarshal(data, &state) != nil || (fields["routeId"] != nil && state.RouteID == "") {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&state) != nil || (fields["routeId"] != nil && state.RouteID == "") {
 		return State{}, ErrInvalidState
+	}
+	// Ноль детей допустим, но пропуск поля или null не равны нулю.
+	if state.Selection != nil {
+		var saved struct {
+			Search struct {
+				Children *int `json:"children"`
+			} `json:"search"`
+		}
+		if json.Unmarshal(fields["selection"], &saved) != nil || saved.Search.Children == nil {
+			return State{}, ErrInvalidState
+		}
 	}
 	return state, nil
 }
@@ -49,8 +74,8 @@ type Session struct {
 }
 
 // Command выполняется под блокировкой строки. Ошибка отменяет всю команду.
-type Command func(State) (State, error)
+type Command func(Session) (State, error)
 
-func Restart(State) (State, error) {
+func Restart(Session) (State, error) {
 	return InitialState(), nil
 }

@@ -59,7 +59,7 @@ jobs:
             cd backend
             TEST_MYSQL_SCHEMA="$1" go test -count=1 -v -run '^TestMySQLHealth$' ./cmd/server
             if [ "${2:-}" = sessions ]; then
-              TEST_MYSQL_SCHEMA=ready go test -race -count=1 -v -run '^TestMySQLSessions$' ./cmd/server
+              TEST_MYSQL_SCHEMA=ready go test -race -count=1 -v -run '^TestMySQL(Sessions|Offers)$' ./cmd/server
             fi
           )
           trap 'docker compose down -v' EXIT
