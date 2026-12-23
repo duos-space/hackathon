@@ -15,6 +15,7 @@ const schemaVersion = 1
 type Sessions struct {
 	DB             *sql.DB
 	CatalogVersion string
+	SearchVersion  func(string) string
 	ValidState     func(string, model.State) bool
 }
 
@@ -92,6 +93,19 @@ func (s Sessions) scan(row *sql.Row) (model.Session, error) {
 	if err != nil || !s.ValidState(session.CatalogVersion, session.State) {
 		return model.Session{}, model.ErrInvalidState
 	}
+	// При чтении не меняем строку и ревизию. Неактуальные конверты
+	// нельзя раскрыть даже из вкладки, открытой до смены расписания.
+	if s.SearchVersion != nil && (session.State.Stage == "form" || session.State.Stage == "offers") {
+		if version := s.SearchVersion(session.CatalogVersion); version != session.CatalogVersion {
+			session.CatalogVersion = version
+			if selected := session.State.Selection; selected != nil {
+				session.State.Selection = &model.Selection{Search: selected.Search, WithQuotes: true, Envelopes: []model.Envelope{}}
+			}
+			if !s.ValidState(version, session.State) {
+				return model.Session{}, model.ErrInvalidState
+			}
+		}
+	}
 	return session, nil
 }
 
@@ -130,6 +144,10 @@ func (s Sessions) Change(ctx context.Context, key, token [32]byte, revision uint
 	if err != nil {
 		return model.Session{}, err
 	}
+	// При перезапуске старая поездка остается в account_trips со своей версией.
+	if next.Stage == "form" && s.SearchVersion != nil {
+		session.CatalogVersion = s.SearchVersion(session.CatalogVersion)
+	}
 	if !s.ValidState(session.CatalogVersion, next) {
 		return model.Session{}, model.ErrInvalidState
 	}
@@ -137,8 +155,8 @@ func (s Sessions) Change(ctx context.Context, key, token [32]byte, revision uint
 	if err != nil {
 		return model.Session{}, err
 	}
-	result, err := tx.ExecContext(ctx, `UPDATE adventures SET state = ?, revision = revision + 1
-		WHERE session_hash = ? AND revision = ?`, data, key[:], revision)
+	result, err := tx.ExecContext(ctx, `UPDATE adventures SET state = ?, catalog_version = ?, revision = revision + 1
+		WHERE session_hash = ? AND revision = ?`, data, session.CatalogVersion, key[:], revision)
 	if err != nil {
 		return model.Session{}, err
 	}

@@ -155,6 +155,21 @@ func TestUnissuedRequiresCompleteBooking(t *testing.T) {
 		{"reserved", func(*Booking) {}, true},
 		{"lost reply", func(b *Booking) { issueReply(*b, 1) }, false},
 		{"missing service", func(b *Booking) { b.Services = b.Services[:2] }, false},
+		{"duplicate segment", func(b *Booking) { b.Services[0].Segments[1] = b.Services[0].Segments[0] }, false},
+		{"wrong passenger", func(b *Booking) { b.Services[0].Passenger = b.Services[1].Passenger }, false},
+		{"missing hotel details", func(b *Booking) { b.Services[2].Nights, b.Services[2].Guests = nil, nil }, false},
+		{"duplicate night", func(b *Booking) { b.Services[2].Nights[1] = b.Services[2].Nights[0] }, false},
+		{"wrong guest", func(b *Booking) { b.Services[2].Guests[1] = "a1" }, false},
+		{"inactive", func(b *Booking) {
+			for i := range b.Services {
+				s := &b.Services[i]
+				s.Status = "expired"
+				for j := range s.Segments {
+					s.Segments[j].Status = s.Status
+				}
+			}
+			b.Services[2].Status = "cancelled"
+		}, true},
 		{"missing segment", func(b *Booking) { b.Services[0].Segments = nil }, false},
 		{"issued segment", func(b *Booking) { b.Services[0].Segments[0].Status = "issued" }, false},
 		{"number", func(b *Booking) { b.Services[2].Number = "issued" }, false},

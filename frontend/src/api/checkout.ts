@@ -74,15 +74,19 @@ function checkTrip(bound: z.infer<typeof trip>, selection: Selection) {
   }
 }
 
+export function canRefreshOrder({ status, payment, paidKopecks }: Order) {
+  return (status === 'draft' || status === 'reserved') && paidKopecks === 0 &&
+    (!payment || payment.status === 'failed')
+}
+
 async function withOrder(state: CheckoutState, data: unknown, signal: AbortSignal): Promise<CheckoutState> {
   const value = order.parse(data)
   if (value.tripId !== state.bound?.tripId ||
       (state.bound.orderId && state.bound.orderId !== value.orderId) ||
       (state.order && value.quote.version < state.order.quote.version)) throw new Error()
-  const editable = !value.payment && (value.status === 'draft' || value.status === 'reserved')
   return {
     ...state, bound: { ...state.bound, orderId: value.orderId }, order: value,
-    options: editable ? state.options ?? await choices(signal) : undefined,
+    options: canRefreshOrder(value) ? state.options ?? await choices(signal) : undefined,
   }
 }
 

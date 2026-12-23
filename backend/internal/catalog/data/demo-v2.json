@@ -1,4 +1,5 @@
 {
+  "searchUpgradeFrom": "demo-v1",
   "dictionaries": {
     "catalogVersion": "demo-v2",
     "cities": [

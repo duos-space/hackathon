@@ -194,23 +194,51 @@ func (a Accounts) ChangeManager(ctx context.Context, token [32]byte, key string,
 	return m, err == nil, err
 }
 
+type managerKey struct {
+	actor             string
+	hash, fingerprint [32]byte
+}
+
+// Authenticate уже заблокировал запись исполнителя. Команды управления
+// сотрудниками и платежными обращениями разделяют журнал идемпотентности.
+func managerOperation(ctx context.Context, tx *sql.Tx, actor, key string, command any) (managerKey, []byte, error) {
+	data, err := json.Marshal(command)
+	if err != nil {
+		return managerKey{}, nil, err
+	}
+	op := managerKey{actor, sha256.Sum256([]byte(key)), sha256.Sum256(data)}
+	var stored, response []byte
+	err = tx.QueryRowContext(ctx, `SELECT fingerprint,response FROM manager_operations
+        WHERE actor_id=? AND key_hash=? FOR UPDATE`, actor, op.hash[:]).Scan(&stored, &response)
+	if errors.Is(err, sql.ErrNoRows) {
+		return op, nil, nil
+	}
+	if err != nil {
+		return op, nil, err
+	}
+	if !bytes.Equal(stored, op.fingerprint[:]) {
+		return op, nil, model.ErrKeyConflict
+	}
+	return op, response, nil
+}
+
+func (op managerKey) save(ctx context.Context, tx *sql.Tx, outcome any) error {
+	response, err := json.Marshal(outcome)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO manager_operations(actor_id,key_hash,fingerprint,response)
+        VALUES (?,?,?,?)`, op.actor, op.hash[:], op.fingerprint[:], response)
+	return err
+}
+
 func (a Accounts) manage(ctx context.Context, tx *sql.Tx, actor, key string, c ManagerChange) (Manager, bool, error) {
-	// Authenticate уже заблокировал запись исполнителя. Не сохраняем пароль
-	// или его быстрый отпечаток даже для сравнения повторных запросов.
-	data, err := json.Marshal(c)
+	// Не сохраняем пароль или его быстрый отпечаток даже для сравнения повторов.
+	op, data, err := managerOperation(ctx, tx, actor, key, c)
 	if err != nil {
 		return Manager{}, false, err
 	}
-	keyHash := sha256.Sum256([]byte(key))
-	fingerprint := sha256.Sum256(data)
-	var stored []byte
-	var m Manager
-	err = tx.QueryRowContext(ctx, `SELECT fingerprint,response FROM manager_operations
-        WHERE actor_id=? AND key_hash=? FOR UPDATE`, actor, keyHash[:]).Scan(&stored, &data)
-	if err == nil {
-		if !bytes.Equal(stored, fingerprint[:]) {
-			return Manager{}, false, model.ErrKeyConflict
-		}
+	if data != nil {
 		var saved struct {
 			Manager
 			Code string `json:"code"`
@@ -228,7 +256,7 @@ func (a Accounts) manage(ctx context.Context, tx *sql.Tx, actor, key string, c M
 		if !validManagerID(saved.ID) {
 			return Manager{}, false, model.ErrInvalidState
 		}
-		m = saved.Manager
+		m := saved.Manager
 		if c.Action == "create" {
 			var hash []byte
 			if err := tx.QueryRowContext(ctx, `SELECT password_hash FROM accounts WHERE id=?`, m.ID).Scan(&hash); err != nil {
@@ -239,9 +267,6 @@ func (a Accounts) manage(ctx context.Context, tx *sql.Tx, actor, key string, c M
 			}
 		}
 		return m, true, nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return Manager{}, false, err
 	}
 	m, changeErr := a.applyManagerChange(ctx, tx, c)
 	// Сюда попадаем только с новым ключом. При несовпадении отпечатка
@@ -254,13 +279,7 @@ func (a Accounts) manage(ctx context.Context, tx *sql.Tx, actor, key string, c M
 		}
 		outcome = map[string]string{"code": code}
 	}
-	response, err := json.Marshal(outcome)
-	if err != nil {
-		return Manager{}, false, err
-	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO manager_operations(actor_id,key_hash,fingerprint,response)
-        VALUES (?,?,?,?)`, actor, keyHash[:], fingerprint[:], response)
-	if err != nil {
+	if err = op.save(ctx, tx, outcome); err != nil {
 		return Manager{}, false, err
 	}
 	return m, false, changeErr

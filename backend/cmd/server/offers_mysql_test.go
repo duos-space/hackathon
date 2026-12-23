@@ -69,6 +69,7 @@ func TestMySQLOffers(t *testing.T) {
 	if os.Getenv("TEST_MYSQL_SCHEMA") != "ready" {
 		t.Skip("нужна изолированная MySQL с таблицей adventures")
 	}
+	t.Run("SearchUpgrade", checkSearchUpgrade)
 	for _, stage := range []string{"revealed", "finished"} {
 		t.Run(stage, func(t *testing.T) { checkTripRestart(t, stage) })
 	}

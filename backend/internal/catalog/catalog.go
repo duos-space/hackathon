@@ -32,19 +32,21 @@ type Version struct {
 }
 
 type dataset struct {
-	Dictionaries model.Dictionaries   `json:"dictionaries"`
-	Demo         model.Search         `json:"demo"`
-	Offers       []model.CatalogOffer `json:"offers"`
-	Routes       []model.CatalogRoute `json:"routes"`
+	SearchUpgradeFrom string               `json:"searchUpgradeFrom,omitempty"`
+	Dictionaries      model.Dictionaries   `json:"dictionaries"`
+	Demo              model.Search         `json:"demo"`
+	Offers            []model.CatalogOffer `json:"offers"`
+	Routes            []model.CatalogRoute `json:"routes"`
 }
 
 // Для обязательных полей с допустимым нулем отличаем число от пропуска и null
 // при чтении JSON. После загрузки расчеты работают с обычными целыми числами.
 func (d *dataset) decode(raw []byte) error {
 	var input struct {
-		Dictionaries model.Dictionaries   `json:"dictionaries"`
-		Routes       []model.CatalogRoute `json:"routes"`
-		Demo         struct {
+		SearchUpgradeFrom string               `json:"searchUpgradeFrom,omitempty"`
+		Dictionaries      model.Dictionaries   `json:"dictionaries"`
+		Routes            []model.CatalogRoute `json:"routes"`
+		Demo              struct {
 			model.Search
 			Children *int `json:"children"`
 		} `json:"demo"`
@@ -65,6 +67,7 @@ func (d *dataset) decode(raw []byte) error {
 	if input.Demo.Children == nil {
 		return errors.New("демоанкета: укажите children")
 	}
+	d.SearchUpgradeFrom = input.SearchUpgradeFrom
 	d.Dictionaries, d.Routes = input.Dictionaries, input.Routes
 	d.Demo = input.Demo.Search
 	d.Demo.Children = *input.Demo.Children
@@ -136,6 +139,15 @@ func (c *Catalog) CurrentVersion() string {
 		return ""
 	}
 	return c.current
+}
+
+// SearchVersion меняет только явно замененное расписание. Произвольные
+// обновления каталога не снимают закрепление версии за сессией.
+func (c *Catalog) SearchVersion(id string) string {
+	if c.HasVersion(id) && c.Ready() && c.versions[c.current].data.SearchUpgradeFrom == id {
+		return c.current
+	}
+	return id
 }
 
 func (c *Catalog) HasVersion(id string) bool {

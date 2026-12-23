@@ -60,42 +60,22 @@ func reservationStatus(status string) error {
 // Unissued подтверждает отсутствие выписки по всему исходному комплекту.
 // Просроченные резервы допустимы, неполный или противоречивый ответ - нет.
 func (b Booking) Unissued(t model.Trip) bool {
-	ids, err := supplierPassengers(t.Slots)
-	if err != nil || !b.Demo || b.RouteID != t.RouteID || b.Version != t.SupplierVersion ||
-		!b.ExpiresAt.Truncate(time.Microsecond).Equal(t.ExpiresAt.Truncate(time.Microsecond)) {
-		return false
-	}
-	expected := map[string]bool{"hotel": true}
-	for _, id := range ids {
-		expected["ticket-"+id] = true
-	}
-	if _, complete := b.pendingRelease(expected); !complete {
-		return false
-	}
-	for _, s := range b.Services {
-		if s.Number != "" || len(s.Documents) > 0 {
-			return false
-		}
-		if s.ID != "hotel" && len(s.Segments) != len(t.Segments) {
-			return false
-		}
-		for _, leg := range s.Segments {
-			if leg.Status != s.Status {
-				return false
-			}
-		}
-	}
-	return true
+	return b.ExpiresAt.Truncate(time.Microsecond).Equal(t.ExpiresAt.Truncate(time.Microsecond)) &&
+		b.validate(t, time.Time{}, true) == nil
 }
 
 // Validate сверяет снимок с версией заказа до оплаты или первой выписки.
 // Актуальность условий маршрута проверяется отдельно по инвентарю #53.
 func (b Booking) Validate(t model.Trip, now time.Time) error {
+	return b.validate(t, now, false)
+}
+
+func (b Booking) validate(t model.Trip, now time.Time, allowInactive bool) error {
 	if !b.Demo || !supplierID.MatchString(b.ID) || b.RouteID != t.RouteID || b.Version == 0 || b.ExpiresAt.IsZero() ||
 		len(b.Services) != len(t.Slots)+1 {
 		return ErrUnavailable
 	}
-	if b.Version != t.SupplierVersion || !now.Before(b.ExpiresAt) {
+	if b.Version != t.SupplierVersion || (!allowInactive && !now.Before(b.ExpiresAt)) {
 		return model.ErrQuoteChanged
 	}
 	ids, err := supplierPassengers(t.Slots)
@@ -108,11 +88,12 @@ func (b Booking) Validate(t model.Trip, now time.Time) error {
 	}
 	seen := map[string]bool{}
 	for _, s := range b.Services {
-		if seen[s.ID] || s.Price == nil || s.Access == "" || s.Number != "" {
+		if seen[s.ID] || s.Price == nil || s.Access == "" || s.Number != "" || len(s.Documents) != 0 {
 			return ErrUnavailable
 		}
 		seen[s.ID] = true
-		if err := reservationStatus(s.Status); err != nil {
+		inactive := s.Status == "expired" || s.Status == "cancelled"
+		if err := reservationStatus(s.Status); err != nil && !(allowInactive && inactive) {
 			return err
 		}
 		id := s.ID
@@ -139,14 +120,19 @@ func (b Booking) Validate(t model.Trip, now time.Time) error {
 }
 
 func (s ReservedService) checkHotel(t model.Trip, ids []string) error {
-	if s.Access != "voucher" || s.Property == "" || len(s.Nights) != len(t.Nights) || len(s.Segments) != 0 ||
+	if s.Access != "voucher" || s.Passenger != "" || s.Property == "" || len(s.Nights) == 0 || len(s.Nights) != len(t.Nights) || len(s.Segments) != 0 ||
 		len(s.Guests) < len(ids) || slices.Contains(s.Guests, "") {
 		return ErrUnavailable
 	}
 	if s.Property != t.Hotel || !slices.Equal(s.Guests, ids) {
 		return model.ErrQuoteChanged
 	}
+	seen := map[string]bool{}
 	for i, n := range s.Nights {
+		if seen[n.Date] {
+			return ErrUnavailable
+		}
+		seen[n.Date] = true
 		if n.Price == nil || n.Room == "" || n.Date == "" {
 			return ErrUnavailable
 		}
@@ -158,7 +144,7 @@ func (s ReservedService) checkHotel(t model.Trip, ids []string) error {
 }
 
 func (s ReservedService) checkTicket(t model.Trip, slot string) error {
-	if s.Carrier == "" || len(s.Segments) != len(t.Segments) || len(s.Nights) != 0 ||
+	if s.Carrier == "" || len(s.Guests) != 0 || s.Property != "" || len(s.Segments) != len(t.Segments) || len(s.Nights) != 0 ||
 		(s.Access != "early" && s.Access != "immediate" && s.Access != "boarding") {
 		return ErrUnavailable
 	}
@@ -173,7 +159,12 @@ func (s ReservedService) checkTicket(t model.Trip, slot string) error {
 			return model.ErrQuoteChanged
 		}
 	}
+	seen := map[string]bool{}
 	for i, l := range s.Segments {
+		if seen[l.ID] {
+			return ErrUnavailable
+		}
+		seen[l.ID] = true
 		if l.Status != s.Status {
 			if err := reservationStatus(l.Status); err != nil {
 				return err

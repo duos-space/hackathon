@@ -261,6 +261,56 @@ it('блокирует обновление без пригодного проф
   expect(writes).toHaveLength(0)
 })
 
+it('после отказа обновляет брони и запрашивает новую оплату только после подтверждения нового расчета', async () => {
+  const failed = { ...operation, status: 'failed', checkoutUrl: undefined }
+  const notifications = [{ eventId: 'declined', occurredAt: until, status: 'Оплата отклонена', action: 'Проверить заказ' }]
+  const next = { ...reserved, quote: { ...reserved.quote, version: 3 }, payment: failed, notifications }
+  const checking = { ...operation, paymentId: 'payment-02', quoteVersion: 3, status: 'checking', checkoutUrl: undefined }
+  const { replies, writes } = setup({ ...reserved, status: 'draft', payment: failed, notifications }, {
+    [base + '/refresh']: next, [base + '/payments']: checking,
+  })
+  await screen.findByText('Заказ № order-01')
+  expect(screen.getByText(/Оплата отклонена.*обновите/i)).toBeVisible()
+  expect(screen.queryByText('Перейти к тестовой оплате')).toBeNull()
+  select('Взрослый 1', 1)
+  select('Взрослый 2', 2)
+  select('Ребенок 1', 3)
+  click('Обновить все брони')
+  const confirm = await screen.findByLabelText(/Подтверждаю условия.*№ 3/)
+  expect(confirm).not.toBeChecked()
+  expect(button('Перейти к тестовой оплате')).toBeDisabled()
+  fireEvent.click(screen.getByText('История уведомлений'))
+  expect(screen.getByText(/Оплата отклонена. Проверить заказ/)).toBeVisible()
+  replies[base] = { ...next, status: 'paying', payment: checking, acceptedVersion: 3 }
+  fireEvent.click(confirm)
+  click('Перейти к тестовой оплате')
+  await screen.findByText('Проверяем оплату')
+  expect(screen.queryByText('Обновить все брони')).toBeNull()
+  expect(writes.map(({ url, body }) => ({ url, body }))).toEqual([
+    { url: base + '/refresh', body: { ...consent, quoteVersion: 2 } },
+    { url: base + '/payments', body: { quoteVersion: 3, totalKopecks: 900000, currency: 'RUB' } },
+  ])
+})
+
+it('не дает повторить оплату отклоненного расчета, даже если бронь еще действует', async () => {
+  const { writes } = setup({ ...reserved, payment: { ...operation, status: 'failed' } })
+  await screen.findByText('Заказ № order-01')
+  expect(screen.queryByLabelText(/Подтверждаю условия/)).toBeNull()
+  expect(screen.queryByText('Продолжить тестовую оплату')).toBeNull()
+  expect(screen.getByText('Обновить все брони')).toBeVisible()
+  expect(writes).toHaveLength(0)
+})
+
+it.each(['pending', 'checking', 'confirmed', 'refund_pending', 'partially_refunded', 'refunded'])(
+  'не разрешает менять брони и создавать новый платеж при статусе %s', async status => {
+    const { writes } = setup({ ...reserved, payment: { ...operation, status }, quote: { ...reserved.quote, version: 3 } })
+    await screen.findByText('Заказ № order-01')
+    expect(screen.queryByText('Обновить все брони')).toBeNull()
+    expect(screen.queryByText('Перейти к тестовой оплате')).toBeNull()
+    expect(writes).toHaveLength(0)
+  },
+)
+
 it('после конфликта оплаты и обрыва сети не использует прежнее подтверждение', async () => {
   const { writes } = setup(reserved, { [base + '/payments']: new Response(null, { status: 409 }) })
   fireEvent.click(await screen.findByLabelText(/Подтверждаю условия/))

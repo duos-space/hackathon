@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { canRefreshOrder } from '@/api/checkout'
 import type { Itinerary, Order } from '@/api/order'
 import { Button } from '@/components/ui/button'
 import { canPay, canStart, date, deadline, price, resumePaymentUrl } from './rules'
@@ -26,6 +27,8 @@ export function Summary({ order, route, onPay, onStart, onDiscard }: Props) {
   const [accepted, setAccepted] = useState(false)
   const [now, setNow] = useState(Date.now)
   const until = deadline(order)
+  const editable = canRefreshOrder(order)
+  const needsRefresh = payment && (order.status === 'draft' || quote.version <= payment.quoteVersion)
   useEffect(() => {
     if (!(until > now)) return
     const timer = window.setTimeout(() => setNow(Date.now()), Math.min(until - Date.now(), 2147483647))
@@ -40,7 +43,10 @@ export function Summary({ order, route, onPay, onStart, onDiscard }: Props) {
     <section className="order-panel" aria-live="polite">
       <p>Заказ № {order.orderId}</p>
       <h2>{statuses[order.status]}</h2>
-      {!payment && order.status === 'reserved' && <>
+      {editable && needsRefresh && <p className="order-note">
+        Оплата отклонена. Выберите пассажиров и обновите все брони, чтобы получить новый расчет.
+      </p>}
+      {editable && !needsRefresh && order.status === 'reserved' && <>
         {quote.changes.map((change, i) => <p className="order-note" key={i}>{change}</p>)}
         {route.totalKopecks !== quote.totalKopecks && <p>При выборе {price(route.totalKopecks)}</p>}
         {quote.validUntil && <p>Расчет действует до {date(quote.validUntil)}</p>}
@@ -54,7 +60,7 @@ export function Summary({ order, route, onPay, onStart, onDiscard }: Props) {
           <p>Форма откроется на сайте провайдера. Не вводите данные настоящей карты.</p>
         </> : <p className="order-note">Бронь истекла или состав и сумма не подтверждены. Обновите все брони.</p>}
       </>}
-      {payment && <>
+      {payment && !editable && <>
         <strong>{payments[payment.status]}</strong>
         {payment.status === 'pending' && (resumePaymentUrl(order, route, now)
           ? <Button onClick={resume}>Продолжить тестовую оплату</Button>

@@ -1,3 +1,4 @@
+import { canRefreshOrder } from '@/api/checkout'
 import type { Itinerary, Order, Payment } from '@/api/order'
 
 const rub = new Intl.NumberFormat('ru-RU')
@@ -70,7 +71,8 @@ function validReservation(order: Order, route: Itinerary, now: number) {
 }
 
 export function canPay(order: Order, route: Itinerary, now: number) {
-  return order.status === 'reserved' && !order.payment && validReservation(order, route, now)
+  return order.status === 'reserved' && canRefreshOrder(order) &&
+    (!order.payment || order.quote.version > order.payment.quoteVersion) && validReservation(order, route, now)
 }
 
 export function resumePaymentUrl(order: Order, route: Itinerary, now: number) {

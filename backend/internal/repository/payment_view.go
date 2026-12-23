@@ -105,6 +105,11 @@ func (p Profile) paymentView(o order, history []checkout.Event) (any, error) {
 			payment.Status == "confirmed" && payment.Version == o.Trip.Quote.Version && payment.Amount == o.Trip.Quote.TotalKopecks && view["gameSegmentId"] != "" {
 			view["readiness"] = map[string]any{"canStart": true, "boarding": "event", "reasons": []string{}}
 		}
+		// После отмены активный состав выписки больше не загружается.
+		if o.OrderStatus == "cancelled" && note.Kind == "waiting" && note.ServiceID != "" {
+			history = append(history, checkout.Event{Status: "waiting", ServiceID: note.ServiceID, Time: note.OccurredAt})
+			continue
+		}
 		// Уведомления выписки не заменяют последнюю запись статуса заказа.
 		if strings.HasPrefix(note.EventID, o.OrderID+"-") {
 			continue

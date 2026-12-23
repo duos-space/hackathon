@@ -228,7 +228,8 @@ func checkCheckout(t *testing.T, outcome string) {
 		for _, table := range []string{"checkout_holds", "checkout_versions", "passengers", "fee_allocations", "discount_allocations", "fees", "discounts", "fare_lines", "room_nights", "hotel_stays", "ticket_segments", "tickets", "service_slots", "rail_segments", "flight_segments", "segments", "order_slots", "services", "quotes", "orders"} {
 			cleanup("DELETE FROM "+table+" WHERE order_id=?", order.OrderID)
 		}
-		cleanup("DELETE FROM profile_operations WHERE owner_id=?", account.AccountID)
+		cleanup("DELETE FROM manager_operations WHERE actor_id=?", account.AccountID)
+        cleanup("DELETE FROM profile_operations WHERE owner_id=?", account.AccountID)
 		cleanup("DELETE FROM travellers WHERE owner_id=?", account.AccountID)
 		cleanup("DELETE FROM account_sessions WHERE account_id=?", account.AccountID)
 		cleanup("DELETE FROM accounts WHERE id=?", account.AccountID)
@@ -391,7 +392,7 @@ func checkCheckout(t *testing.T, outcome string) {
 		provider := &testProvider{}
 		var b repository.Billing
 		api, b = billingRoutes(db, versions, holds.source, config.DefaultLimits(), holds, provider, make(chan struct{}, 1))
-		checkPayment(t, b, provider, holds, token, id, order.Quote.TotalKopecks, outcome, request, func() {
+		checkPayment(t, b, provider, holds, token, id, order.Quote.TotalKopecks, outcome, request, refresh, func() {
 			if outcome != "payment-issue" {
 				return
 			}

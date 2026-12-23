@@ -33,13 +33,14 @@ func TestMySQLProfile(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	orderID := rand.Text()
-	defer func() {
+	removeOrder := func(orderID string) {
 		exec("DELETE FROM account_trips WHERE order_id=?", orderID)
-		for _, table := range []string{"passengers", "fee_allocations", "discount_allocations", "fees", "discounts", "fare_lines", "room_nights", "hotel_stays", "ticket_segments", "tickets", "service_slots", "rail_segments", "flight_segments", "segments", "order_slots", "services", "quotes", "orders"} {
+		for _, table := range []string{"checkout_versions", "passengers", "fee_allocations", "discount_allocations", "fees", "discounts", "fare_lines", "room_nights", "hotel_stays", "ticket_segments", "tickets", "service_slots", "rail_segments", "flight_segments", "segments", "order_slots", "services", "quotes", "orders"} {
 			exec("DELETE FROM "+table+" WHERE order_id=?", orderID)
 		}
-	}()
+	}
+	orderID := rand.Text()
+	defer removeOrder(orderID)
 	type client struct {
 		account, guest *http.Cookie
 		id, gen        string
@@ -73,8 +74,9 @@ func TestMySQLProfile(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	register := func() client {
-		w := request(client{}, "POST", "/accounts", fmt.Sprintf(`{"login":%q,"password":%q}`, rand.Text(), rand.Text()), "", 200)
+	credentials := func() string { return fmt.Sprintf(`{"login":%q,"password":%q}`, rand.Text(), rand.Text()) }
+	register := func(input string) client {
+		w := request(client{}, "POST", "/accounts", input, "", 200)
 		var session model.AccountSession
 		read(w, &session)
 		id := session.AccountID
@@ -95,7 +97,8 @@ func TestMySQLProfile(t *testing.T) {
 		t.Cleanup(func() { exec("DELETE FROM adventures WHERE session_hash=?", hash[:]) })
 		return c
 	}
-	one, two := newGame(register()), register()
+	login := credentials()
+	one, two := newGame(register(login)), register(credentials())
 	request(client{guest: one.guest}, "GET", "/travellers", "", "", 401)
 	request(one, "GET", "/checkout", "", "", 200)
 	request(one, "POST", "/travellers", `{"demoProfileId":"other"}`, "x", 422)
@@ -258,6 +261,26 @@ func TestMySQLProfile(t *testing.T) {
 		read(request(resumed, "POST", path+"/resume", selection(one.id, 0), "r2", 200), &again)
 	}
 	command(one, "advance", 6, 401)
+	// Перенос на второе устройство сохраняет заказ и освобождает первый вход.
+	loginResponse := request(client{}, "POST", "/session", login, "", 200)
+	device := newGame(client{id: one.id, account: loginResponse.Result().Cookies()[0]})
+	sessionTrip := func(c client) string {
+		var s model.AccountSession
+		read(request(c, "GET", "/session", "", "", 200), &s)
+		return s.TripID
+	}
+	exec("UPDATE account_trips SET order_status='cancelled' WHERE id=?", trip.ID)
+	request(device, "POST", path+"/resume", selection(one.id, 0), "device", 409)
+	if sessionTrip(resumed) != trip.ID || sessionTrip(device) != "" {
+		t.Fatal("отказ при переносе изменил привязку")
+	}
+	exec("UPDATE account_trips SET order_status='complete' WHERE id=?", trip.ID)
+	read(request(device, "POST", path+"/resume", selection(one.id, 0), "device", 200), &again)
+	if sessionTrip(resumed) != "" || sessionTrip(device) != trip.ID || again.OrderID != orderID || again.Adventure.Position != 1 {
+		t.Fatal("неверная привязка сессии или потерян прогресс при переносе")
+	}
+	command(resumed, "advance", int(again.Adventure.Revision)-1, 401)
+	resumed = device
 	abandoned := request(client{guest: one.guest}, "GET", "/adventure", "", "", 200)
 	var fresh service.View
 	read(abandoned, &fresh)
@@ -280,7 +303,25 @@ func TestMySQLProfile(t *testing.T) {
 	if finished.Sequence != 5 || finished.Adventure.Summary == nil || finished.Adventure.Summary.CompletedCount != 0 || len(finished.Adventure.Passport) != 0 {
 		t.Fatal("добавлены награды за пропуски")
 	}
-	exec("DELETE FROM account_sessions WHERE token_hash=?", token[:])
+	// На первом устройстве можно выбрать другой город и создать новый заказ.
+	next := client{id: one.id, account: one.account, guest: abandoned.Result().Cookies()[0], gen: abandoned.Header().Get("X-Adventure-Generation")}
+	read(request(next, "PUT", "/adventure/search", string(raw), "", 200), &offers)
+	if len(offers.Offers) < 2 {
+		t.Fatal("для проверки нужен еще один город")
+	}
+	request(next, "POST", "/adventure/reveal", fmt.Sprintf(`{"revision":1,"offerId":%q}`, offers.Offers[1].ID), "", 200)
+	var freshTrip service.TripView
+	read(request(next, "POST", "/trips", bind, "new-trip", 200), &freshTrip)
+	var draft struct{ OrderID, Status string }
+	agree := fmt.Sprintf(`{"revision":2,"routeVersion":%q,"mode":"checkout"}`, freshTrip.Version)
+	read(request(next, "POST", "/trips/"+freshTrip.ID+"/orders", agree, "new-order", 200), &draft)
+	defer removeOrder(draft.OrderID)
+	if draft.OrderID == "" || draft.OrderID == orderID || draft.Status != "draft" || freshTrip.Adventure.Route.Destination == trip.Adventure.Route.Destination ||
+		sessionTrip(next) != freshTrip.ID || sessionTrip(device) != trip.ID {
+		t.Fatal("новое оформление затронуло перенесенную поездку")
+	}
+	deviceToken := sha256.Sum256([]byte(device.account.Value))
+	exec("DELETE FROM account_sessions WHERE token_hash=?", deviceToken[:])
 	request(resumed, "GET", path, "", "", 401)
-	request(resumed, "POST", path+"/resume", selection(one.id, 0), "r2", 401)
+	request(resumed, "POST", path+"/resume", selection(one.id, 0), "device", 401)
 }

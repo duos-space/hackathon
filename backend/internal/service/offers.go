@@ -27,7 +27,7 @@ func (a Adventure) Search(ctx context.Context, session model.Session, s model.Se
 	if session.State.Stage != "form" && session.State.Stage != "offers" {
 		return model.State{}, model.ErrActionUnavailable
 	}
-	v, err := a.Catalog.Version(session.CatalogVersion)
+	v, err := a.Catalog.Version(a.Catalog.SearchVersion(session.CatalogVersion))
 	if err != nil {
 		return model.State{}, err
 	}

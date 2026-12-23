@@ -15,10 +15,11 @@ import (
 var form []byte
 
 type Dataset struct {
-	Dictionaries model.Dictionaries   `json:"dictionaries"`
-	Demo         model.Search         `json:"demo"`
-	Offers       []model.CatalogOffer `json:"offers"`
-	Routes       []model.CatalogRoute `json:"routes"`
+	SearchUpgradeFrom string               `json:"searchUpgradeFrom,omitempty"`
+	Dictionaries      model.Dictionaries   `json:"dictionaries"`
+	Demo              model.Search         `json:"demo"`
+	Offers            []model.CatalogOffer `json:"offers"`
+	Routes            []model.CatalogRoute `json:"routes"`
 }
 
 // Анкета и справочники совпадают с offers-3 из #6. Точки синтетические, без авторских данных #9.

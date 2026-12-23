@@ -12,10 +12,12 @@ import (
 	"os"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/duos-space/hackathon/backend/internal/checkout"
 	"github.com/duos-space/hackathon/backend/internal/inventory"
 	"github.com/duos-space/hackathon/backend/internal/model"
+	"github.com/duos-space/hackathon/backend/internal/notification"
 	"github.com/duos-space/hackathon/backend/internal/payments"
 	"github.com/duos-space/hackathon/backend/internal/repository"
 )
@@ -77,7 +79,7 @@ func TestMySQLPayments(t *testing.T) {
 	if os.Getenv("TEST_MYSQL_SCHEMA") != "ready" {
 		t.Skip("нужна изолированная MySQL")
 	}
-	for _, outcome := range []string{"issue", "failed", "late", "changed", "changed-at-issue", "version", "unknown", "window"} {
+	for _, outcome := range []string{"issue", "failed", "late", "changed", "changed-at-issue", "incomplete", "version", "unknown", "window"} {
 		t.Run(outcome, func(t *testing.T) { checkCheckout(t, "payment-"+outcome) })
 	}
 }
@@ -96,10 +98,12 @@ type paidOrder struct {
 		Status      string
 		Reservation struct{ Status string }
 	}
-	Notifications []struct{ Kind, Status string }
+	Notifications []notification.Notification
+	History       []checkout.Event
+	Quote         checkout.Quote
 }
 
-func checkPayment(t *testing.T, b repository.Billing, provider *testProvider, holds *testHolds, token [32]byte, id string, total int64, outcome string, request func(string, string, string, string, int, any), replayAgreement func()) {
+func checkPayment(t *testing.T, b repository.Billing, provider *testProvider, holds *testHolds, token [32]byte, id string, total int64, outcome string, request func(string, string, string, string, int, any), refresh func(int, string, int), replayAgreement func()) {
 	t.Helper()
 	ctx := t.Context()
 	db := b.DB
@@ -224,6 +228,19 @@ func checkPayment(t *testing.T, b repository.Billing, provider *testProvider, ho
 		if len(o.Notifications) != 2 || len(read().Notifications) != len(o.Notifications) {
 			t.Fatal("лишнее обращение по другой брони")
 		}
+		request("POST", path+"/payments", body, "old-version", 409, nil)
+		refresh(2, "refresh-after-failure", 200)
+		updated := read()
+		if updated.Status != "reserved" || updated.Quote.Version != 3 || updated.Payment.Status != "failed" || updated.AcceptedVersion != 0 {
+			t.Fatal("после отказа не получена новая версия", updated)
+		}
+		provider.status = "pending"
+		var next repository.Payment
+		request("POST", path+"/payments", fmt.Sprintf(`{"quoteVersion":3,"totalKopecks":%d,"currency":"RUB"}`, updated.Quote.TotalKopecks), "pay-new", 200, &next)
+		current := read()
+		if next.ID == "" || next.ID == first.ID || next.Status != "pending" || current.AcceptedVersion != 3 || current.Payment.ID != next.ID || len(current.Notifications) != 2 || current.Notifications[1].Status != "Оплата отклонена" {
+			t.Fatal("не удалось повторить оплату с сохранением истории", current)
+		}
 		return
 	}
 	if outcome == "payment-unknown" {
@@ -297,10 +314,30 @@ func checkPayment(t *testing.T, b repository.Billing, provider *testProvider, ho
 		replayAgreement()
 		return
 	}
-	if outcome == "payment-changed-at-issue" {
+	if outcome == "payment-changed-at-issue" || outcome == "payment-incomplete" {
 		checkJobCount(t, db, id, 4)
 		holds.scenario = "changed-at-issue"
 		queue := repository.Issuance{Accounts: b.Accounts, Supplier: holds}
+		var waiting time.Time
+		if outcome == "payment-incomplete" {
+			exec("UPDATE issuance_jobs SET run_at=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND WHERE order_id=? AND service_id='hotel'", id)
+			legs := holds.Services[0].Segments
+			original := legs[1]
+			legs[1] = legs[0]
+			if done, err := queue.ProcessOne(ctx); !done || err != nil {
+				t.Fatal("сверка неполного ответа", err)
+			}
+			legs[1] = original
+			current := read()
+			if current.Status != "issuing" || current.Payment.Status != "confirmed" || len(current.Refunds) != 0 || !holds.held {
+				t.Fatal("возврат при неполном ответе", current)
+			}
+			var result string
+			if err := db.QueryRow("SELECT result FROM issuance_attempts a JOIN issuance_jobs j ON j.id=a.job_id WHERE j.order_id=? AND j.service_id='hotel' AND j.phase='ready'", id).Scan(&result); err != nil || result != "unknown" {
+				t.Fatal("не назначена сверка", result, err)
+			}
+			waiting = checkWaiting(t, current)
+		}
 		if done, err := queue.ProcessOne(ctx); !done || err != nil {
 			t.Fatal("отмена до первой выписки", err)
 		}
@@ -308,6 +345,9 @@ func checkPayment(t *testing.T, b repository.Billing, provider *testProvider, ho
 			t.Fatal("остались активные задания после отмены", err)
 		}
 		o = read()
+		if !waiting.IsZero() && !checkWaiting(t, o).Equal(waiting) {
+			t.Fatal("время ожидания изменилось после отмены")
+		}
 	} else {
 		checkJobCount(t, db, id, 0)
 	}
@@ -323,17 +363,96 @@ func checkPayment(t *testing.T, b repository.Billing, provider *testProvider, ho
 	advance()
 	pending := read()
 	wantEvents := 4
+	if outcome == "payment-incomplete" {
+		wantEvents++
+	}
 	if outcome == "payment-late" {
 		wantEvents++
 	}
 	if pending.RefundedKopecks != 0 || len(pending.Notifications) != wantEvents || pending.Payment.Status != "refund_pending" {
 		t.Fatal("передача поддержке", pending)
 	}
+	var finishCase func()
+	if outcome == "payment-changed" {
+		finishCase = checkRefundCase(t, db, id, request)
+	}
 	provider.status = "succeeded"
 	advance()
 	advance()
+	if finishCase != nil {
+		finishCase()
+	}
 	final := read()
 	if len(provider.calls) != 6 || provider.calls[3].Key != provider.calls[5].Key || provider.calls[5].PaymentID != "test-"+first.ID || final.RefundedKopecks != total || final.BalanceKopecks != 0 || final.Payment.Status != "refunded" || len(final.Refunds) != 1 {
 		t.Fatal("дубли или потеря возврата", final)
+	}
+}
+
+func checkWaiting(t *testing.T, o paidOrder) time.Time {
+	t.Helper()
+	var history, note []time.Time
+	for _, e := range o.History {
+		if e.Status == "waiting" && e.ServiceID == "hotel" {
+			history = append(history, e.Time)
+		}
+	}
+	for _, n := range o.Notifications {
+		if n.Kind == "waiting" && n.ServiceID == "hotel" {
+			note = append(note, n.OccurredAt)
+		}
+	}
+	if len(history) != 1 || len(note) != 1 || history[0].IsZero() || !history[0].Equal(note[0]) {
+		t.Fatal("ожидание отеля в истории и уведомлениях", history, note)
+	}
+	return history[0]
+}
+
+func checkRefundCase(t *testing.T, db *sql.DB, order string, request func(string, string, string, string, int, any)) func() {
+	t.Helper()
+	const path = "/staff/payment-cases"
+	var actor string
+	if err := db.QueryRow("SELECT account_id FROM account_trips WHERE order_id=?", order).Scan(&actor); err != nil {
+		t.Fatal(err)
+	}
+	setRole := func(role string, permissions string) {
+		t.Helper()
+		if _, err := db.Exec("UPDATE accounts SET role=?,permissions=? WHERE id=?", role, permissions, actor); err != nil {
+			t.Fatal(err)
+		}
+	}
+	request("GET", path, "", "", 403, nil)
+	setRole("manager", `["view"]`)
+	var page repository.PaymentCases
+	request("GET", path, "", "", 200, &page)
+	var item repository.PaymentCase
+	for _, v := range page.Items {
+		if v.Order == order {
+			item = v
+		}
+	}
+	if item.ID == "" || item.Reason != "refund_unconfirmed" || item.Status != "open" || item.Mine || item.Resolved || item.Time.IsZero() {
+		t.Fatal("обращение по неподтвержденному возврату", item)
+	}
+	actions := path + "/" + item.ID + "/actions"
+	const claim = `{"action":"claim"}`
+	const closeCase = `{"action":"close"}`
+	request("POST", actions, claim, "take", 403, nil)
+	setRole("manager", `["view","edit"]`)
+	for range 2 {
+		var claimed repository.PaymentCase
+		request("POST", actions, claim, "take", 200, &claimed)
+		if claimed.Status != "in_progress" || !claimed.Mine || claimed.Resolved {
+			t.Fatal("повтор взятия обращения", claimed)
+		}
+	}
+	request("POST", actions, closeCase, "take", 409, nil)
+	request("POST", actions, closeCase, "early", 409, nil)
+	return func() {
+		var closed repository.PaymentCase
+		request("POST", actions, closeCase, "finish", 200, &closed)
+		if closed.ID != item.ID || closed.Status != "closed" || !closed.Resolved || !closed.Mine {
+			t.Fatal("закрытие после сверки", closed)
+		}
+		setRole("user", "[]")
 	}
 }

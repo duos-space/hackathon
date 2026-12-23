@@ -64,6 +64,23 @@ func prepaidDemo(t *testing.T) (Profile, []model.SavedTrip, service.Adventure) {
 	return Profile{ctx: t.Context(), tx: tx, games: Sessions{ValidState: game.ValidState}}, trips, game
 }
 
+func checkPreparedOrder(p Profile, trip model.SavedTrip) error {
+	ref, err := p.prepaid(trip)
+	if err != nil {
+		return err
+	}
+	view, err := p.Order(ref.(orderRef).OrderID)
+	if err != nil {
+		return err
+	}
+	order, _ := view.(map[string]any)
+	readiness, _ := order["readiness"].(map[string]any)
+	if readiness["canStart"] != true {
+		return errors.New("заказ оплачен, но поездку нельзя начать")
+	}
+	return nil
+}
+
 // Проверка стенда перед показом. Читает заказы одного владельца без записи и без сети провайдера.
 func TestPreparedOrders(t *testing.T) {
 	owner := os.Getenv("PREPAID_OWNER_ID")
@@ -76,7 +93,7 @@ func TestPreparedOrders(t *testing.T) {
 	p, trips, _ := prepaidDemo(t)
 	p.owner = owner
 	for _, trip := range trips {
-		if _, err := p.prepaid(trip); err != nil {
+		if err := checkPreparedOrder(p, trip); err != nil {
 			t.Errorf("%s: %v", trip.Session.State.RouteID, err)
 		}
 	}
@@ -100,6 +117,17 @@ func TestMySQLPrepaid(t *testing.T) {
 		}
 	}
 	want := prepareThree(t, p, trips)
+	for _, trip := range trips {
+		if err := checkPreparedOrder(p, trip); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec("SAVEPOINT boarding")
+	exec("DELETE FROM order_notifications WHERE order_id=? AND event_type='boarding'", want[trips[0].Session.State.RouteID])
+	if err := checkPreparedOrder(p, trips[0]); err == nil {
+		t.Fatal("поездка без посадки прошла проверку стенда")
+	}
+	exec("ROLLBACK TO SAVEPOINT boarding")
 	p.token = [32]byte([]byte(newID()))
 	exec(`INSERT INTO account_sessions(token_hash,account_id,offline_binding,expires_at,idle_expires_at)
  VALUES (?,?,?,UTC_TIMESTAMP(6)+INTERVAL 1 HOUR,UTC_TIMESTAMP(6)+INTERVAL 1 HOUR)`, p.token[:], p.owner, newID())
@@ -337,7 +365,7 @@ func TestPrepareOfflineFixtures(t *testing.T) {
 		t.Fatal("не удалось открыть тестовый аккаунт")
 	}
 	for _, trip := range trips {
-		if _, err := p.prepaid(trip); err != nil {
+		if err := checkPreparedOrder(p, trip); err != nil {
 			t.Fatal(err)
 		}
 	}
