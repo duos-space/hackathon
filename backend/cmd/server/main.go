@@ -41,15 +41,15 @@ func run() error {
 	if err != nil {
 		log.Printf("Каталог недоступен: %v", err)
 	}
-	if err := checkRelease(db, routesCatalog); err != nil {
-		return err
-	}
 	h := routes(db, routesCatalog)
 	dist, err := os.OpenRoot("../frontend/dist")
 	if err == nil {
 		defer dist.Close()
 		h = withFrontend(h, dist.FS())
 	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := checkRelease(db, routesCatalog); err != nil {
 		return err
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

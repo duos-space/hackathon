@@ -67,7 +67,12 @@ jobs:
           python3 scripts/check-docs.py
           python3 tests/test_northflank.py
           checkout=$(mktemp -d)
-          git ls-files -z -- 'deploy/*.sh' tests/release.sh | git -c core.autocrlf=true checkout-index --prefix="$checkout/" -z --stdin
+          catalog=backend/internal/catalog/data/current.txt
+          git ls-files -z -- 'deploy/*.sh' tests/release.sh "$catalog" | git -c core.autocrlf=true checkout-index --prefix="$checkout/" -z --stdin
+          cmp "$checkout/$catalog" <(git show "HEAD:$catalog")
+          RELEASE_CATALOG=$(cat "$checkout/$catalog")
+          test -n "$RELEASE_CATALOG"
+          jq -e --arg version "$RELEASE_CATALOG" '.dictionaries.catalogVersion == $version' "backend/internal/catalog/data/$RELEASE_CATALOG.json"
           for script in "$checkout"/deploy/*.sh "$checkout"/tests/release.sh; do
             if grep -q $'\r' "$script"; then
               echo "Use LF for $script"
