@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import secrets
 import unittest
 from http.client import HTTPConnection
 from http.cookiejar import CookieJar
@@ -23,11 +24,14 @@ class LocalTrip(unittest.TestCase):
         self.generation = None
         return self.request("GET", API)
 
-    def request(self, method, path, payload=None, expected=200):
+    def request(self, method, path, payload=None, expected=200, *, key=None):
         request = Request(self.origin + path, method=method)
         request.add_header("Origin", self.origin)
+        if key is not None:
+            request.add_header("Idempotency-Key", key)
         if payload is not None:
             request.add_header("Content-Type", "application/json")
+        if payload is not None or path.startswith(API + "/itinerary?"):
             request.add_header("X-Adventure-Generation", self.generation)
         self.cookies.add_cookie_header(request)
         connection = HTTPConnection("127.0.0.1", self.port, timeout=10)
@@ -109,17 +113,71 @@ class Boarding(LocalTrip):
 
     def test_guest_has_no_account(self):
         self.new_session()
-        self.request("GET", "/api/v1/session", expected=401)
+        error = self.request("GET", "/api/v1/session", expected=401)
+        self.assertEqual(error["code"], "login_required")
+
+    def assert_start_blocked(self, trip, status, code):
+        with self.subTest(check="status"):
+            error = self.request("POST", API + "/start", {"revision": trip["revision"]}, expected=status)
+            self.assertEqual(error["code"], code)
+        with self.subTest(check="adventure"):
+            restored = self.request("GET", API)
+            self.assertEqual((restored["stage"], restored["revision"]), ("revealed", trip["revision"]))
+            self.assertEqual(restored, trip)
 
     def test_guest_without_order_cannot_start(self):
         for index, (city, _, _) in enumerate(ROUTES):
             with self.subTest(city=city):
-                trip = self.reveal(index)
-                with self.subTest(check="status"):
-                    self.request("POST", API + "/start", {"revision": trip["revision"]}, expected=401)
-                restored = self.request("GET", API)
-                self.assertEqual((restored["stage"], restored["revision"]), ("revealed", trip["revision"]))
-                self.assertEqual(restored, trip)
+                self.assert_start_blocked(self.reveal(index), 401, "session_required")
+
+    def owner_trip(self, index, price):
+        trip = self.reveal(index)
+        itinerary = API + "/itinerary?revision=" + str(trip["revision"])
+        plan = self.request("GET", itinerary)
+        self.assertEqual(plan["totalKopecks"], price * 100)
+        owner = self.request("POST", "/api/v1/accounts", {
+            "login": "demo-" + secrets.token_hex(12),
+            "password": secrets.token_urlsafe(24),
+            "guestRevision": trip["revision"],
+        })
+        session = self.request("GET", "/api/v1/session")
+        self.assertEqual(session["accountId"], owner["accountId"])
+        path = "/api/v1/trips/" + owner["tripId"]
+        saved = self.request("GET", path)
+        self.assertEqual(saved["tripId"], owner["tripId"])
+        self.assertEqual(saved["adventure"], trip)
+        self.assertEqual(saved["itinerary"], plan)
+        self.assertEqual(self.request("GET", itinerary), plan)
+        self.assertNotIn("orderId", saved)
+        return path, saved
+
+    def test_owner_without_order_cannot_start(self):
+        for index, (city, price, _) in enumerate(ROUTES):
+            with self.subTest(city=city):
+                path, saved = self.owner_trip(index, price)
+                self.assert_start_blocked(saved["adventure"], 409, "action_unavailable")
+                restored = self.request("GET", path)
+                self.assertNotIn("orderId", restored)
+                self.assertEqual(restored["adventure"], saved["adventure"])
+
+    def test_draft_cannot_start(self):
+        for index, (city, price, _) in enumerate(ROUTES):
+            with self.subTest(city=city):
+                path, saved = self.owner_trip(index, price)
+                trip = saved["adventure"]
+                choice = {"revision": trip["revision"], "routeVersion": saved["routeVersion"]}
+                orders = path + "/orders"
+                missing = self.request("POST", orders, dict(choice, mode="prepaid"), expected=409, key="prepaid")
+                self.assertEqual(missing["code"], "demo_order_missing")
+                self.assertNotIn("orderId", self.request("GET", path))
+                draft = self.request("POST", orders, dict(choice, mode="checkout"), key="draft")
+                self.assertEqual(draft["status"], "draft")
+                self.assertEqual(draft["quote"]["totalKopecks"], price * 100)
+                self.assert_start_blocked(trip, 409, "action_unavailable")
+                restored = self.request("GET", path)
+                self.assertEqual(restored["orderId"], draft["orderId"])
+                self.assertEqual(restored["adventure"], trip)
+                self.assertEqual(self.request("GET", "/api/v1/orders/" + draft["orderId"]), draft)
 
 
 if __name__ == "__main__":
