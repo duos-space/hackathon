@@ -1,14 +1,19 @@
 package main
 
 import (
+	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/duos-space/hackathon/backend/internal/checkout"
 	"github.com/duos-space/hackathon/backend/internal/inventory"
+	"github.com/duos-space/hackathon/backend/internal/model"
 	"github.com/duos-space/hackathon/backend/internal/repository"
 	"github.com/duos-space/hackathon/backend/internal/service"
 )
@@ -106,6 +111,29 @@ func checkBoarding(t *testing.T, db *sql.DB, c repository.Checkout, h *testHolds
 	if content != game.Documents[0].Content {
 		t.Fatal("изменен оригинал")
 	}
+	// Вторая сессия не наследует доступ по прямой ссылке.
+	outsider := rand.Text()
+	token := sha256.Sum256([]byte(rand.Text()))
+	exec("INSERT INTO accounts(id,login,password_hash,role,permissions) VALUES (?,?,?,'user',JSON_ARRAY())", outsider, outsider, []byte{1})
+	defer exec("DELETE FROM accounts WHERE id=?", outsider)
+	exec(`INSERT INTO account_sessions(token_hash,account_id,offline_binding,expires_at,idle_expires_at)
+        VALUES(?,?,?,UTC_TIMESTAMP(6)+INTERVAL 1 HOUR,UTC_TIMESTAMP(6)+INTERVAL 1 HOUR)`, token[:], outsider, rand.Text())
+	defer exec("DELETE FROM account_sessions WHERE account_id=?", outsider)
+	fileID := strings.Split(old, "/")[4]
+	checkAccess := func(want error) {
+		t.Helper()
+		file, err := c.CheckedOrder(t.Context(), token, id, fileID, 1)
+		if !errors.Is(err, want) || want == nil && file != content || want != nil && file != nil {
+			t.Fatal("проверка прав на оригинал", err)
+		}
+	}
+	checkAccess(model.ErrForbidden)
+	exec("UPDATE accounts SET role='manager',permissions=JSON_ARRAY('view') WHERE id=?", outsider)
+	checkAccess(model.ErrForbidden)
+	exec("UPDATE accounts SET permissions=JSON_ARRAY('view','protected') WHERE id=?", outsider)
+	checkAccess(nil)
+	exec("UPDATE accounts SET permissions=JSON_ARRAY('view') WHERE id=?", outsider)
+	checkAccess(model.ErrForbidden)
 	start(409)
 	event := *now
 	game.Segments[0].BoardingAt = &event
@@ -116,10 +144,20 @@ func checkBoarding(t *testing.T, db *sql.DB, c repository.Checkout, h *testHolds
 	start(409)
 	request("GET", old, "", "", 403, nil)
 	failed := read()
-	if failed.Readiness.CanStart || len(failed.Documents) != 0 || len(failed.Notifications) != 1 || failed.Notifications[0].Kind != "support" || failed.Services[0].CaseID == "" {
+	support := 0
+	for _, event := range failed.Notifications {
+		if event.Kind == "support" {
+			support++
+		}
+	}
+	if failed.Readiness.CanStart || len(failed.Documents) != 0 || support != 1 || failed.Services[0].CaseID == "" {
 		t.Fatal("нет предупреждения или повторное обращение")
 	}
 	request("GET", "/staff/cases", "", "", 403, nil)
+	cases, err := c.BoardingCases(t.Context(), token, "")
+	if err != nil || len(cases.Items) != 1 || cases.Items[0]["caseId"] != failed.Services[0].CaseID {
+		t.Fatal("очередь поддержки", err)
+	}
 	h.scenario = ""
 	issue(0, 2)
 	request("GET", old, "", "", 403, nil)
@@ -145,6 +183,9 @@ func checkBoarding(t *testing.T, db *sql.DB, c repository.Checkout, h *testHolds
 	exec("UPDATE services SET status='issued' WHERE order_id=? AND service_id='ticket-slot-1'", id)
 	start(409)
 	issue(0, 3)
+	exec("UPDATE ticket_segments SET status='used' WHERE order_id=? AND position=1 AND service_id='ticket-slot-1'", id)
+	start(409)
+	exec("UPDATE ticket_segments SET status='issued' WHERE order_id=? AND position=1 AND service_id='ticket-slot-1'", id)
 	start(200)
 	if read().Readiness.CanStart {
 		t.Fatal("повторный старт разрешен")

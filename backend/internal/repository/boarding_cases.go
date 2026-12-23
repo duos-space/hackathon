@@ -3,10 +3,13 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"fmt"
 	"time"
 
 	"github.com/duos-space/hackathon/backend/internal/checkout"
 	"github.com/duos-space/hackathon/backend/internal/model"
+	"github.com/duos-space/hackathon/backend/internal/notification"
 )
 
 func (p Profile) recordInspection(o order, check checkout.Inspection) error {
@@ -15,49 +18,85 @@ func (p Profile) recordInspection(o order, check checkout.Inspection) error {
 	if err != nil {
 		return err
 	}
-	if check.FailedService == "" {
-		_, err = p.tx.ExecContext(p.ctx, "UPDATE boarding_cases SET resolved_at=? WHERE active_order=?", check.CheckedAt, o.OrderID)
+	event := notification.Event{OrderID: o.OrderID, RecipientID: p.owner, OccurredAt: check.CheckedAt}
+	record := func(kind, key string) error {
+		event.EventID = key
+		event.Type = kind
+		return notification.Record(p.ctx, p.tx, event)
+	}
+	for _, d := range check.Documents {
+		if err = record("document", "document-"+d.ID); err != nil {
+			return err
+		}
+	}
+	if check.Readiness.Boarding != "closed" {
+		game := check.Services["ticket-"+o.Trip.Slots[0].ID]
+		if err = record("boarding", fmt.Sprintf("boarding-%d", game.Remote.Documents[0].Version)); err != nil {
+			return err
+		}
+	}
+	var key string
+	err = p.tx.QueryRowContext(p.ctx, "SELECT case_id FROM boarding_cases WHERE active_order=? FOR UPDATE", o.OrderID).Scan(&key)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
+	if check.FailedService == "" {
+		if key == "" {
+			return nil
+		}
+		if _, err = p.tx.ExecContext(p.ctx, "UPDATE boarding_cases SET resolved_at=? WHERE case_id=?", check.CheckedAt, key); err != nil {
+			return err
+		}
+		return notification.Resolve(p.ctx, p.tx, o.OrderID, p.owner, key+"-ticket")
+	}
+	if key != "" {
+		_, err = p.tx.ExecContext(p.ctx, "UPDATE boarding_cases SET service_id=? WHERE case_id=?", check.FailedService, key)
+		return err
+	}
+	key = newID()
 	deadline := o.Trip.Segments[0].Departure.UTC()
+	for _, leg := range o.Trip.Segments {
+		if leg.Departure.After(check.CheckedAt) {
+			deadline = leg.Departure.UTC()
+			break
+		}
+	}
+	if !deadline.After(check.CheckedAt) {
+		deadline = check.CheckedAt.Add(time.Minute)
+	}
 	_, err = p.tx.ExecContext(p.ctx, `INSERT INTO boarding_cases(case_id,order_id,service_id,deadline,opened_at)
-        VALUES(?,?,?,?,?) ON DUPLICATE KEY UPDATE service_id=?`, newID(), o.OrderID, check.FailedService, deadline, check.CheckedAt, check.FailedService)
-	return err
-}
-
-func (p Profile) warnings(id string, view map[string]any) error {
-	rows, err := p.tx.QueryContext(p.ctx, "SELECT case_id,service_id,opened_at,resolved_at FROM boarding_cases WHERE order_id=? ORDER BY opened_at", id)
+        VALUES(?,?,?,?,?)`, key, o.OrderID, check.FailedService, deadline, check.CheckedAt)
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
-	messages, _ := view["notifications"].([]map[string]any)
-	for rows.Next() {
-		var key, service string
-		var opened time.Time
-		var closed sql.NullTime
-		if err = rows.Scan(&key, &service, &opened, &closed); err != nil {
-			return err
-		}
-		messages = append(messages, map[string]any{"eventId": key, "occurredAt": opened, "kind": "support",
-			"status": "Проверка документов не пройдена", "action": "Обращение у менеджера. Проверьте статус до отправления.",
-			"urgent": true, "deliveries": []any{}})
-		if !closed.Valid {
-			for _, item := range view["services"].([]map[string]any) {
-				if item["serviceId"] == service {
-					item["caseId"] = key
-				}
+	if err = record("support", key); err != nil {
+		return err
+	}
+	event.Deadline = deadline
+	event.Phone = o.DemoContact(p.owner)
+	event.Verified = event.Phone != ""
+	return record("ticket_problem", key+"-ticket")
+}
+
+func (p Profile) warnings(id string, view map[string]any) error {
+	var key, service string
+	err := p.tx.QueryRowContext(p.ctx, "SELECT case_id,service_id FROM boarding_cases WHERE active_order=?", id).Scan(&key, &service)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if key != "" {
+		for _, item := range view["services"].([]map[string]any) {
+			if item["serviceId"] == service {
+				item["caseId"] = key
 			}
 		}
-		if closed.Valid {
-			messages = append(messages, map[string]any{"eventId": key + "-closed", "occurredAt": closed.Time, "kind": "support",
-				"status": "Проверка завершена", "action": "Проверьте доступные документы", "urgent": false, "deliveries": []any{}})
-		}
 	}
-	if len(messages) > 0 {
-		view["notifications"] = messages
+	messages, err := notification.History(p.ctx, p.tx, id, p.owner)
+	if err != nil {
+		return err
 	}
-	return rows.Err()
+	view["notifications"] = messages
+	return nil
 }
 
 func (a Accounts) BoardingCases(ctx context.Context, token [32]byte, cursor string) (model.Page[map[string]any], error) {

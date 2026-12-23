@@ -81,9 +81,10 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if os.Getenv("SUPPLIER_URL") != "" {
-		cleanup := repository.Checkout{Accounts: repository.Accounts{DB: db}, Supplier: supplier}
-		go cleanup.RunCleanup(ctx)
-		watcher := repository.Checkout{Accounts: repository.Accounts{DB: db, Games: repository.Sessions{ValidState: service.Adventure{Catalog: routesCatalog}.ValidState}}, Supplier: supplier}
+		game := service.Adventure{Catalog: routesCatalog, Inventory: source}
+		accounts := repository.Accounts{DB: db, Games: repository.Sessions{ValidState: game.ValidState}}
+		watcher := repository.Checkout{Accounts: accounts, Supplier: supplier}
+		go watcher.RunCleanup(ctx)
 		if routesCatalog != nil {
 			go watcher.RunBoarding(ctx)
 		}

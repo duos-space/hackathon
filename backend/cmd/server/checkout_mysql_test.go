@@ -189,6 +189,8 @@ func checkCheckout(t *testing.T, outcome string) {
 				t.Error(err)
 			}
 		}
+		cleanup("DELETE d FROM notification_deliveries d JOIN order_notifications n ON n.id=d.notification_id WHERE n.order_id=?", order.OrderID)
+		cleanup("DELETE FROM order_notifications WHERE order_id=?", order.OrderID)
 		cleanup("DELETE FROM account_trips WHERE account_id=?", account.AccountID)
 		for _, table := range []string{"boarding_cases", "boarding_documents", "boarding_checks", "checkout_holds", "checkout_versions", "passengers", "fee_allocations", "discount_allocations", "fees", "discounts", "fare_lines", "room_nights", "hotel_stays", "ticket_segments", "tickets", "service_slots", "rail_segments", "flight_segments", "segments", "order_slots", "services", "quotes", "orders"} {
 			cleanup("DELETE FROM "+table+" WHERE order_id=?", order.OrderID)

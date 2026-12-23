@@ -69,7 +69,7 @@ func (s Snapshot) Inspect(checks map[string]Check, stage, status string, now tim
 		if c.Status == "cancelled" || c.Status == "used" {
 			continue
 		}
-		if c.Status != "issued" && c.Status != "booked" {
+		if c.Status != "issued" && c.Status != "booked" || c.Verification == "pending" {
 			pending = true
 		}
 		if (c.Verification == "unknown" || c.Verification == "invalid") && result.FailedService == "" {

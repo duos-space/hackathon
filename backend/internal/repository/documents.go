@@ -6,6 +6,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/duos-space/hackathon/backend/internal/inventory"
 	"github.com/duos-space/hackathon/backend/internal/model"
 )
 
@@ -18,7 +19,7 @@ func (c Checkout) CheckedOrder(ctx context.Context, token [32]byte, id, document
 			return result, err
 		}
 	}
-	return nil, model.ErrRevisionConflict
+	return nil, inventory.ErrUnavailable
 }
 
 func (c Checkout) readChecked(ctx context.Context, token [32]byte, id, document string, version int) (any, error) {

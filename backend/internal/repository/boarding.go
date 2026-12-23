@@ -85,10 +85,27 @@ func (p Profile) inspect(o order, q *probe) (checkout.Inspection, error) {
 				c.Verification = "unknown"
 			}
 			if found && record.matches(o, id, s) {
+				if id != "hotel" {
+					ok, err := p.matchUsage(o.OrderID, id, s)
+					if err != nil {
+						return empty, err
+					}
+					if !ok {
+						break
+					}
+				}
 				var docs []checkout.Document
 				var valid bool
 				docs, valid, err = p.saveOriginals(o, id, record, s, now)
 				if valid && record.status != "cancelling" {
+					for _, leg := range s.Segments {
+						if leg.Status == "used" {
+							if _, err = p.tx.ExecContext(p.ctx, `UPDATE ticket_segments SET status='used'
+                                WHERE order_id=? AND service_id=? AND segment_id=? AND status<>'used'`, o.OrderID, id, leg.ID); err != nil {
+								return empty, err
+							}
+						}
+					}
 					c.Verification = "valid"
 					c.Remote = s
 					files = append(files, docs...)
@@ -183,6 +200,39 @@ func (r serviceRecord) matches(o order, id string, s inventory.ReservedService) 
 		return err == nil && r.number == s.Number && r.property == s.Property && r.first == nights[0].Date && r.last == last.AddDate(0, 0, 1).Format(time.DateOnly)
 	}
 	return "ticket-"+r.slot == id && r.carrier == s.Carrier
+}
+
+// Уже использованный участок нельзя заново открыть запоздалым ответом
+// или обменом билета. Выписка может оставить исходный статус draft.
+func (p Profile) matchUsage(orderID, serviceID string, s inventory.ReservedService) (bool, error) {
+	rows, err := p.tx.QueryContext(p.ctx, `SELECT position,status FROM ticket_segments
+        WHERE order_id=? AND service_id=? ORDER BY position FOR UPDATE`, orderID, serviceID)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	count := 0
+	for rows.Next() {
+		var pos int
+		var status string
+		if err = rows.Scan(&pos, &status); err != nil {
+			return false, err
+		}
+		if pos != count+1 || pos > len(s.Segments) {
+			return false, nil
+		}
+		switch status {
+		case "used":
+			if s.Segments[count].Status != "used" {
+				return false, nil
+			}
+		case "draft", "reserved", "issued":
+		default:
+			return false, nil
+		}
+		count++
+	}
+	return count == len(s.Segments), rows.Err()
 }
 
 func (p Profile) revoke(orderID, serviceID string, now time.Time) error {

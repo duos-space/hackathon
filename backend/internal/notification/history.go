@@ -129,7 +129,9 @@ func Record(ctx context.Context, tx *sql.Tx, e Event) error {
 }
 
 // History reads the projection for an already authorized order and recipient.
-func History(ctx context.Context, db *sql.DB, order, recipient string) ([]Notification, error) {
+func History(ctx context.Context, db interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, order, recipient string) ([]Notification, error) {
 	rows, err := db.QueryContext(ctx, `SELECT n.event_id,n.event_type,n.occurred_at,COALESCE(n.service_id,''),
  n.deadline,d.channel,d.status FROM order_notifications n
  LEFT JOIN notification_deliveries d ON n.id=d.notification_id
