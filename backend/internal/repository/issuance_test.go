@@ -3,6 +3,8 @@ package repository
 import (
 	"testing"
 	"time"
+
+	"github.com/duos-space/hackathon/backend/internal/model"
 )
 
 func TestRetryDeadline(t *testing.T) {
@@ -18,6 +20,25 @@ func TestRetryDeadline(t *testing.T) {
 		j := issueJob{attempt: tc.attempt, runAt: now.Add(time.Second << (tc.attempt - 1)), deadline: now.Add(time.Duration(tc.deadline) * time.Second)}
 		if got := j.urgent(now.Add(time.Duration(tc.elapsed) * time.Second)); got != tc.want {
 			t.Errorf("%+v: %v", tc, got)
+		}
+	}
+}
+
+func TestIssueDeadline(t *testing.T) {
+	msk := time.FixedZone("MSK", 3*60*60)
+	departure := time.Date(2026, 12, 24, 8, 0, 0, 0, msk)
+	for _, hour := range []int{14, 17} {
+		now := time.Date(2026, 12, 24, hour, 0, 0, 0, msk)
+		trip := model.Trip{ExpiresAt: now.Add(15 * time.Minute), Segments: []model.Segment{{Departure: departure}}}
+		for _, tc := range []struct{ schedule, want time.Time }{
+			{departure.Add(-20 * time.Minute), trip.ExpiresAt},
+			{departure.Add(-time.Minute), now.Add(time.Minute)},
+			{departure, now},
+			{now, departure},
+		} {
+			if got := issueDeadline(trip, now, tc.schedule); !got.Equal(tc.want) {
+				t.Errorf("показ %s, время расписания %s: срок %s вместо %s", now, tc.schedule, got, tc.want)
+			}
 		}
 	}
 }

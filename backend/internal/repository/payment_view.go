@@ -45,6 +45,7 @@ func (p Profile) paymentView(o order, history []checkout.Event) (any, error) {
 		}
 		o.Snapshot = original
 	}
+	payment.hideExpiredURL(o.Trip, p.games)
 	view, err := p.issuanceView(o, history)
 	if err != nil {
 		return nil, err
@@ -61,7 +62,11 @@ func (p Profile) paymentView(o order, history []checkout.Event) (any, error) {
 			}
 		}
 	}
-	view["payment"] = payment
+	// Старый отказ остается в истории. Обновленная бронь ожидает
+	// согласования уже другой версии, у которой еще нет платежа.
+	if payment.Status != "failed" || payment.Version == o.Trip.Quote.Version {
+		view["payment"] = payment
+	}
 	if payment.Status != "failed" {
 		view["acceptedVersion"] = payment.Version
 	}

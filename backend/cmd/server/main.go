@@ -30,6 +30,19 @@ func main() {
 	}
 }
 
+// DEMO_TIME задает часы расписания. Резервы, сессии, платежи и очередь
+// всегда используют текущее время.
+func scheduleClock(value string) (func() time.Time, error) {
+	if value == "" {
+		return time.Now, nil
+	}
+	fixed, err := time.Parse(time.RFC3339, value)
+	if err != nil {
+		return nil, errors.New("DEMO_TIME должен содержать время в формате RFC3339")
+	}
+	return func() time.Time { return fixed }, nil
+}
+
 func run() error {
 	cfg, err := config.Load()
 	if err != nil {
@@ -72,7 +85,11 @@ func run() error {
 		return err
 	}
 	wake := make(chan struct{}, 1)
-	h, billing := billingRoutes(db, routesCatalog, source, limits, supplier, provider, wake)
+	clock, err := scheduleClock(os.Getenv("DEMO_TIME"))
+	if err != nil {
+		return err
+	}
+	h, billing := billingRoutesAt(db, routesCatalog, source, limits, supplier, provider, wake, clock)
 	dist, err := os.OpenRoot("../frontend/dist")
 	if err == nil {
 		defer dist.Close()

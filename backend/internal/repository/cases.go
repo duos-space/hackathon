@@ -19,15 +19,21 @@ type Attempt struct {
 	Reply  string    `json:"providerReply"`
 }
 
+type PaymentCase struct {
+	PaymentID string `json:"paymentId"`
+	Reason    string `json:"reason"`
+}
+
 type IssueCase struct {
-	ID           string      `json:"caseId"`
-	Order        string      `json:"orderId"`
-	Service      string      `json:"serviceId,omitempty"`
-	Refund       *refundView `json:"refund,omitempty"`
-	Deadline     *time.Time  `json:"deadline,omitempty"`
-	Status       string      `json:"status"`
-	Attempts     []Attempt   `json:"attempts"`
-	Replacements []struct{}  `json:"replacements"`
+	ID           string       `json:"caseId"`
+	Order        string       `json:"orderId"`
+	Service      string       `json:"serviceId,omitempty"`
+	Payment      *PaymentCase `json:"payment,omitempty"`
+	Refund       *refundView  `json:"refund,omitempty"`
+	Deadline     *time.Time   `json:"deadline,omitempty"`
+	Status       string       `json:"status"`
+	Attempts     []Attempt    `json:"attempts"`
+	Replacements []struct{}   `json:"replacements"`
 }
 
 type Cases struct {
@@ -57,17 +63,18 @@ func readCases(ctx context.Context, tx *sql.Tx, cursor, id string) (Cases, error
 		cursor = id
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT c.case_id,c.order_id,c.service_id,c.deadline,c.status,
- a.attempt,a.occurred_at,a.result,c.refund_id,c.payment_id,c.amount_kopecks,c.refund_status,l.service_id
+ a.attempt,a.occurred_at,a.result,c.refund_id,c.payment_id,c.amount_kopecks,c.refund_status,l.service_id,c.reason
  FROM (SELECT m.case_id,COALESCE(j.order_id,p.order_id) AS order_id,COALESCE(j.service_id,'') AS service_id,
  j.id,j.deadline,CASE WHEN m.closed_at IS NOT NULL THEN 'closed' WHEN m.manager_id IS NULL THEN 'open' ELSE 'in_progress' END AS status,
- COALESCE(r.refund_id,'') AS refund_id,COALESCE(r.payment_id,'') AS payment_id,
+ COALESCE(r.refund_id,'') AS refund_id,COALESCE(p.payment_id,'') AS payment_id,COALESCE(e.status,'') AS reason,
  COALESCE(r.amount_kopecks,0) AS amount_kopecks,COALESCE(r.status,'') AS refund_status
  FROM manager_case_assignments m
  LEFT JOIN issuance_jobs j ON j.case_id=m.case_id
  LEFT JOIN payment_events e ON e.event_id=m.case_id AND e.kind='support'
  LEFT JOIN payment_refunds r ON r.payment_id=e.payment_id AND r.refund_id=e.operation_id
- LEFT JOIN payments p ON p.payment_id=r.payment_id
- WHERE `+where+` AND (j.id IS NOT NULL OR r.refund_id IS NOT NULL)
+ LEFT JOIN payments p ON p.payment_id=e.payment_id
+ WHERE `+where+` AND (j.id IS NOT NULL OR r.refund_id IS NOT NULL
+ OR (e.operation_id=p.payment_id AND e.status IN ('release_unknown','unknown_operation','payment_unconfirmed')))
  ORDER BY m.case_id LIMIT 51) c
  LEFT JOIN issuance_attempts a ON a.job_id=c.id
  LEFT JOIN refund_lines l ON l.payment_id=c.payment_id AND l.refund_id=c.refund_id
@@ -82,8 +89,9 @@ func readCases(ctx context.Context, tx *sql.Tx, cursor, id string) (Cases, error
 		var at sql.NullTime
 		var status, line sql.NullString
 		var refund refundView
+		var reason string
 		if err = rows.Scan(&item.ID, &item.Order, &item.Service, &item.Deadline, &item.Status, &n, &at, &status,
-			&refund.ID, &refund.PaymentID, &refund.Amount, &refund.Status, &line); err != nil {
+			&refund.ID, &refund.PaymentID, &refund.Amount, &refund.Status, &line, &reason); err != nil {
 			return page, err
 		}
 		size := len(page.Items)
@@ -94,6 +102,8 @@ func readCases(ctx context.Context, tx *sql.Tx, cursor, id string) (Cases, error
 			}
 			if refund.ID != "" {
 				item.Refund = &refund
+			} else if refund.PaymentID != "" {
+				item.Payment = &PaymentCase{PaymentID: refund.PaymentID, Reason: reason}
 			}
 			item.Attempts = []Attempt{}
 			item.Replacements = []struct{}{}
@@ -279,6 +289,12 @@ func (q Issuance) HandleCase(ctx context.Context, token [32]byte, key, id, actio
 		}
 		if !ok {
 			return model.ErrActionUnavailable
+		}
+		if result == "released" {
+			if err = j.cancelUnissued(ctx, tx); err != nil {
+				return err
+			}
+			return c.save(ctx, tx, user.AccountID, "failed")
 		}
 		if result == "confirmed" {
 			err = j.confirm(ctx, tx, ticket)

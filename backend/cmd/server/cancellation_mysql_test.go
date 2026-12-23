@@ -40,7 +40,7 @@ func TestMySQLCancellation(t *testing.T) {
 	if os.Getenv("TEST_MYSQL_SCHEMA") != "ready" {
 		t.Skip("нужна изолированная MySQL")
 	}
-	for _, scenario := range []string{"payment-cancel", "payment-cancel-all", "payment-cancel-late", "payment-cancel-manual", "payment-cancel-zero-first", "payment-cancel-zero-last", "payment-cancel-segment", "payment-cancel-recovered", "payment-cancel-declined", "payment-cancel-usedcase", "payment-cancel-free-game"} {
+	for _, scenario := range []string{"payment-cancel", "payment-cancel-all", "payment-cancel-late", "payment-cancel-manual", "payment-cancel-zero-first", "payment-cancel-zero-last", "payment-cancel-segment", "payment-cancel-recovered", "payment-cancel-repriced", "payment-cancel-declined", "payment-cancel-usedcase", "payment-cancel-free-game"} {
 		t.Run(scenario, func(t *testing.T) { checkCheckout(t, scenario) })
 	}
 }
@@ -124,7 +124,48 @@ func checkCancellation(t *testing.T, b repository.Billing, provider *testProvide
 			t.Fatal(err)
 		}
 	}
-	exec("UPDATE issuance_jobs SET deadline=UTC_TIMESTAMP(6)+INTERVAL 5 MINUTE WHERE order_id=?", id)
+	if outcome == "payment-cancel-repriced" {
+		// Поставщик меняет версию уже после проверки платежа. После
+		// отказа в первой выписке сверка видит весь снятый комплект.
+		for i := range h.Services {
+			s := &h.Services[i]
+			s.Status = "cancelled"
+			for n := range s.Segments {
+				s.Segments[n].Status = "cancelled"
+			}
+		}
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == "POST" {
+				w.WriteHeader(409)
+				fmt.Fprint(w, `{"code":"quote_changed"}`)
+				return
+			}
+			json.NewEncoder(w).Encode(h.Booking)
+		}))
+		defer server.Close()
+		remote, err := inventory.NewReservations(server.URL, strings.Repeat("x", 32))
+		if err != nil {
+			t.Fatal(err)
+		}
+		q.Supplier = remote
+		if ok, err := q.ProcessOne(ctx); err != nil || !ok {
+			t.Fatal("не сверена версия", err)
+		}
+		if ok, err := q.ProcessOne(ctx); err != nil || ok {
+			t.Fatal("осталась выписка после смены версии", err)
+		}
+		current := read()
+		if current.Status != "cancelled" || current.Payment.Status != "refund_pending" || len(current.Refunds) != 1 || current.Refunds[0].AmountKopecks != initial.PaidKopecks || len(current.Refunds[0].ServiceIDs) != 4 {
+			t.Fatal("нет полного возврата после смены версии")
+		}
+		advance()
+		advance()
+		final := read()
+		if final.BalanceKopecks != 0 || final.Payment.Status != "refunded" || len(provider.calls) != 4 {
+			t.Fatal("ошибка подтверждения полного возврата")
+		}
+		return
+	}
 	if outcome == "payment-cancel-recovered" {
 		// Первая выписка удалась у поставщика. Ответ потерян, а при
 		// восстановлении по тому же ключу первый участок уже использован.

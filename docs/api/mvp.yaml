@@ -683,7 +683,7 @@ paths:
   /api/v1/staff/cases:
     get:
       operationId: listCases
-      description: Возвращать согласованные replacements для открытых обращений только при наличии view и reissue. В остальных случаях массив пуст.
+      description: Страница объединяет обращения по выписке, возвратам и платежам. Возвращать согласованные replacements для открытых обращений только при наличии view и reissue. В остальных случаях массив пуст.
       summary: Получить очередь обращений поддержки
       parameters:
         - { $ref: '#/components/parameters/Cursor' }
@@ -1407,13 +1407,19 @@ components:
       required: [caseId, orderId, status, attempts, replacements]
       oneOf:
         - required: [serviceId, deadline]
-          not: { required: [refund] }
+          not: { anyOf: [{ required: [payment] }, { required: [refund] }] }
         - required: [refund]
-          not:
-            anyOf:
-              - required: [serviceId]
-              - required: [deadline]
+          not: { anyOf: [{ required: [serviceId] }, { required: [deadline] }] }
+        - required: [payment]
+          not: { anyOf: [{ required: [serviceId] }, { required: [deadline] }] }
       properties:
+        payment:
+          type: object
+          additionalProperties: false
+          required: [paymentId, reason]
+          properties:
+            paymentId: { $ref: '#/components/schemas/Id' }
+            reason: { type: string, enum: [release_unknown, unknown_operation, payment_unconfirmed] }
         refund: { $ref: '#/components/schemas/Refund' }
         caseId: { $ref: '#/components/schemas/Id' }
         orderId: { $ref: '#/components/schemas/Id' }

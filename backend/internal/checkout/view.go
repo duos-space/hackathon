@@ -26,6 +26,9 @@ type object = map[string]any
 func (s Snapshot) View(tripID, status string, history []Event) map[string]any {
 	t := s.Trip
 	quote := Quote{Quote: t.Quote, Changes: s.Changes}
+	if quote.Changes == nil {
+		quote.Changes = []string{}
+	}
 	reservation := object{"status": "pending"}
 	if status == "reserved" || status == "paying" || status == "issuing" {
 		if time.Now().Before(t.ExpiresAt) {

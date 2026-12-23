@@ -15,6 +15,7 @@ import (
 )
 
 type issuanceProbe struct {
+	direct         bool
 	mu             sync.Mutex
 	hotelKey       string
 	partialOnRetry string
@@ -42,7 +43,25 @@ func (h *testHolds) IssueService(ctx context.Context, trip model.Trip, booking, 
 		}
 		return "confirmed-" + service, nil
 	}
-	if service == "hotel" {
+	if h.direct {
+		if mode != "first" {
+			return "", model.ErrInvalidState
+		}
+		for i := range h.Services {
+			item := &h.Services[i]
+			if service != fmt.Sprintf("ticket-slot-%d", i+1) && !(service == "hotel" && item.ID == "hotel") {
+				continue
+			}
+			item.Status = "issued"
+			if service == "hotel" {
+				item.Status = "booked"
+			}
+			item.Number = "confirmed-" + service
+			for i := range item.Segments {
+				item.Segments[i].Status = "issued"
+			}
+		}
+	} else if service == "hotel" {
 		if h.hotelKey == "" {
 			h.hotelKey = key
 		}
@@ -95,8 +114,6 @@ func checkIssuance(t *testing.T, db *sql.DB, h *testHolds, id, actor string, req
 			t.Fatal(err)
 		}
 	}
-	// Отправление демокаталога фиксировано. Для проверки очереди задаем время относительно запуска теста.
-	exec("UPDATE issuance_jobs SET deadline=UTC_TIMESTAMP(6)+INTERVAL 5 MINUTE WHERE order_id=?", id)
 	// Поставщик успел записать билет, процесс оборвался до записи результата.
 	exec("UPDATE issuance_jobs SET run_at=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND WHERE order_id=? AND service_id=(SELECT MIN(service_id) FROM tickets WHERE order_id=?)", id, id)
 	step, cancel := context.WithCancel(ctx)

@@ -125,13 +125,19 @@ func TestMySQLPrepaid(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			var view struct{ OrderID, TripID, Status string }
+			var view struct {
+				OrderID, TripID, Status string
+				Quote                   checkout.Quote
+			}
 			data, err := json.Marshal(result)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if err = json.Unmarshal(data, &view); err != nil {
 				t.Fatal(err)
+			}
+			if view.Quote.Changes == nil {
+				t.Fatal("quote.changes должен быть массивом")
 			}
 			if view.OrderID != want[trip.Session.State.RouteID] || view.TripID == trip.ID || view.Status != "issuing" {
 				t.Fatal("изменена привязка или выбран другой заказ")

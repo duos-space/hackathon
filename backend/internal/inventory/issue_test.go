@@ -167,3 +167,50 @@ func TestIssueHotel(t *testing.T) {
 		t.Fatal("номер отеля изменился")
 	}
 }
+
+func TestReconcileUnissuedBooking(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*Booking)
+		want   error
+	}{
+		{"released", func(*Booking) {}, ErrUnissuedReleased},
+		{"missing", func(b *Booking) { b.Services = b.Services[:2] }, ErrUnavailable},
+		{"different revision", func(b *Booking) { b.Version++ }, ErrUnavailable},
+		{"issued then cancelled", func(b *Booking) { b.Services[0].Number = "DEMO-1" }, ErrUnavailable},
+		{"still reserved", func(b *Booking) { b.Services[2].Status = "reserved" }, ErrUnavailable},
+		{"expired", func(b *Booking) { b.Services[2].Status = "expired" }, ErrUnissuedReleased},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			trip, b := demoReservation(t, "rail-south")
+			trip.ExpiresAt = b.ExpiresAt
+			for i := range b.Services {
+				s := &b.Services[i]
+				s.Status = "cancelled"
+				for n := range s.Segments {
+					s.Segments[n].Status = "cancelled"
+				}
+			}
+			tc.change(&b)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != "GET" {
+					t.Error("повторная выписка при восстановлении")
+				}
+				if path.Base(r.URL.Path) == "issue" {
+					w.WriteHeader(404)
+					w.Write([]byte(`{"code":"not_found"}`))
+					return
+				}
+				json.NewEncoder(w).Encode(b)
+			}))
+			defer server.Close()
+			c, err := NewReservations(server.URL, strings.Repeat("x", 32))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = c.IssueService(t.Context(), trip, b.ID, "ticket-slot-3", "issue", "remind", "check"); err != tc.want {
+				t.Fatalf("неверный результат сверки %v", err)
+			}
+		})
+	}
+}

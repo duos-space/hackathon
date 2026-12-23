@@ -66,7 +66,8 @@ func (c Checkout) Approve(ctx context.Context, token [32]byte, key, id string, a
 				return check
 			}
 		}
-		if !time.Now().Before(current.Trip.ExpiresAt) {
+		now := time.Now()
+		if !now.Before(issueDeadline(current.Trip, now, c.Games.now())) {
 			check = model.ErrQuoteChanged
 		}
 		if check != nil {
@@ -161,7 +162,9 @@ func (c Checkout) BeforeIssue(ctx context.Context, id string, paid checkout.Appr
 		}
 		check = err
 	}
-	if !time.Now().Before(current.Trip.ExpiresAt) {
+	now := time.Now()
+	deadline := issueDeadline(current.Trip, now, c.Games.now())
+	if !now.Before(deadline) {
 		check = model.ErrQuoteChanged
 	}
 	if check != nil && !errors.Is(check, model.ErrQuoteChanged) {
@@ -184,7 +187,7 @@ func (c Checkout) BeforeIssue(ctx context.Context, id string, paid checkout.Appr
 		return err
 	}
 	if check == nil {
-		if err = enqueueIssuance(ctx, tx, current.Snapshot); err != nil {
+		if err = enqueueIssuance(ctx, tx, current.Snapshot, deadline); err != nil {
 			return err
 		}
 	}

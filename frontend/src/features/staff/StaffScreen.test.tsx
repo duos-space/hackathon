@@ -98,10 +98,33 @@ const refundCase = {
   refund: { refundId: 'r1', paymentId: 'p1', serviceIds: ['s4'], amountKopecks: 299333, status: 'failed' },
 }
 
+const paymentCase = {
+  caseId: 'payment-unknown', orderId: order.orderId, status: 'open', attempts: [], replacements: [],
+  payment: { paymentId: 'p2', reason: 'unknown_operation' },
+}
+
+it('показывает в очереди возврат и причины обращений по платежу без задания выписки', async () => {
+  const { api, respond } = await setup(['view'])
+  respond({ items: [refundCase, ...cases.items, paymentCase], nextCursor: 'a+b' },
+    { items: [{ ...paymentCase, caseId: 'release', payment: { paymentId: 'p3', reason: 'release_unknown' } }] })
+  await click('Открыть очередь обращений')
+  expect(screen.getByText(/Обращение case-01/)).toBeVisible()
+  expect(screen.getByText(/Платеж p1 · Возврат r1/)).toBeVisible()
+  expect(screen.getByText(/2\s?993,33 ₽ · Ошибка возврата/)).toBeVisible()
+  expect(screen.getByText('Платеж p2')).toBeVisible()
+  expect(screen.getByText(/Срок повтора истек/)).toBeVisible()
+  await click('Следующая страница обращений')
+  expect(screen.getByText('Снятие брони не подтверждено')).toBeVisible()
+  expect(screen.getByText('Платеж p3')).toBeVisible()
+  expect(api.mock.lastCall?.[0]).toBe('/staff/cases?cursor=a%2Bb')
+  await click('К поиску поездок')
+  expect(screen.getByRole('button', { name: 'Найти поездки' })).toBeVisible()
+})
+
 it('находит обращение по выписке среди финансовых обращений на разных страницах', async () => {
   const { respond, open, api } = await setup(['view'])
   await open()
-  respond({ items: [refundCase], nextCursor: 'next' },
+  respond({ items: [refundCase, paymentCase], nextCursor: 'next' },
     { items: [{ ...refundCase, caseId: 'closed', status: 'closed' }, ...cases.items] })
   await click('Обращение case-01')
   expect(screen.getByText(/В работе/)).toBeVisible()
@@ -109,6 +132,8 @@ it('находит обращение по выписке среди финан�
 })
 
 it.each([
+  { ...refundCase, payment: paymentCase.payment },
+  { ...paymentCase, payment: { paymentId: 'p2', reason: 'invalid' } },
   { ...refundCase, serviceId: 's4', deadline: cases.items[0]!.deadline },
   { ...refundCase, refund: { ...refundCase.refund, serviceIds: [] } },
 ])('отклоняет страницу с противоречивым или неполным обращением', async invalid => {

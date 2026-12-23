@@ -31,6 +31,7 @@ services:
         condition: service_healthy
     environment:
       PORT: ${PORT:-8080}
+      DEMO_TIME: "${DEMO_TIME-2026-12-24T07:40:00+03:00}"
       DB_HOST: db
       DB_PORT: "3306"
       DB_NAME: ${DB_NAME:-hackathon}

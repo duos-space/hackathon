@@ -12,6 +12,10 @@ import (
 	"github.com/duos-space/hackathon/backend/internal/model"
 )
 
+// ErrUnissuedReleased означает, что в проверенной версии не выписано
+// ни одной услуги и у поставщика не осталось действующих резервов.
+var ErrUnissuedReleased = errors.New("комплект снят до первой выписки")
+
 var ErrNotIssued = errors.New("поставщик не оформил услугу")
 
 type ServiceDocument struct {
@@ -54,7 +58,15 @@ func (c *Reservations) IssueService(ctx context.Context, t model.Trip, bookingID
 	defer cancel()
 	send := func(key, action string) (Booking, error) {
 		b, err := c.operation(ctx, t.RouteID, key, &bookingCommand{Action: action, BookingID: bookingID, ServiceID: ref.remote})
-		if errors.Is(err, model.ErrQuoteChanged) || errors.Is(err, ErrNotIssued) {
+		if errors.Is(err, model.ErrQuoteChanged) && action == "issue" {
+			// Одного отказа на POST недостаточно для полного возврата.
+			current, lookupErr := c.operation(ctx, t.RouteID, bookingID, nil)
+			if lookupErr == nil && ref.released(current) {
+				return Booking{}, ErrUnissuedReleased
+			}
+			return Booking{}, ErrUnavailable
+		}
+		if errors.Is(err, ErrNotIssued) {
 			return Booking{}, ErrNotIssued
 		}
 		if err != nil {
@@ -103,7 +115,43 @@ type issueRef struct {
 	service, remote, slot string
 }
 
+// Снимок симулятора под блокировкой маршрута охватывает и те операции,
+// чей ответ не дошел до исполнителя. При отмене выданный номер сохраняется.
+func (r issueRef) released(b Booking) bool {
+	if b.Version != r.trip.SupplierVersion || !b.ExpiresAt.Truncate(time.Microsecond).Equal(r.trip.ExpiresAt.Truncate(time.Microsecond)) {
+		return false
+	}
+	expected := map[string]bool{"hotel": true}
+	for _, id := range r.guests {
+		expected["ticket-"+id] = true
+	}
+	pending, complete := b.pendingRelease(expected)
+	if !complete || len(pending) != 0 {
+		return false
+	}
+	for _, s := range b.Services {
+		if s.Number != "" || len(s.Documents) != 0 {
+			return false
+		}
+		slot := ""
+		if s.ID != "hotel" {
+			i := slices.Index(r.guests, s.Passenger)
+			if i < 0 {
+				return false
+			}
+			slot = r.trip.Slots[i].ID
+		}
+		if done, err := s.cancellationState(r.trip, r.guests, slot); err != nil || !done {
+			return false
+		}
+	}
+	return true
+}
+
 func (r issueRef) inspect(b Booking) (string, error) {
+	if r.released(b) {
+		return "", ErrUnissuedReleased
+	}
 	t := r.trip
 	if b.Version != t.SupplierVersion || !b.ExpiresAt.Truncate(time.Microsecond).Equal(t.ExpiresAt.Truncate(time.Microsecond)) {
 		return "", ErrUnavailable

@@ -306,6 +306,12 @@ func TestMySQL(t *testing.T) {
 		if result.Code != "quote_changed" {
 			t.Fatal(result.Code)
 		}
+		after := c.send(prefix+"reserve", "", nil, 200)
+		for _, service := range after.Services {
+			if service.Status != "cancelled" || service.Number != "" || len(service.Documents) > 0 {
+				t.Fatal("сохранен резерв измененного заказа")
+			}
+		}
 		cancel := Command{Action: "cancel", BookingID: b.ID, ServiceID: "ticket-a1"}
 		c.send(prefix+"cancel", "", &cancel, 200)
 		c.inventory("normal")

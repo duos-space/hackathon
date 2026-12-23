@@ -23,7 +23,25 @@ import (
 	"github.com/duos-space/hackathon/backend/internal/service"
 )
 
+const demoTime = "2026-12-24T07:40:00+03:00"
+
+func TestScheduleClock(t *testing.T) {
+	before := time.Now()
+	clock, err := scheduleClock("")
+	if err != nil || clock().Before(before) || clock().After(time.Now()) {
+		t.Fatal("ожидались реальные часы", err)
+	}
+	if _, err := scheduleClock("2026-12-24 07:40"); err == nil {
+		t.Fatal("время без зоны принято")
+	}
+	fixed, err := scheduleClock(demoTime)
+	if err != nil || fixed().Format(time.RFC3339) != demoTime {
+		t.Fatal("демовремя", err)
+	}
+}
+
 type testHolds struct {
+	schedule   time.Time
 	discounted bool
 	freeGame   bool
 	inventory.Booking
@@ -150,7 +168,13 @@ func checkCheckout(t *testing.T, outcome string) {
 	db, _ := testDatabase(t)
 	versions := bundledCatalog(t)
 	holds := &testHolds{discounted: strings.Contains(outcome, "-zero-"), freeGame: outcome == "payment-cancel-free-game"}
-	api := routesWithLimits(db, versions, holds.source, config.DefaultLimits(), holds)
+	demo, err := scheduleClock(demoTime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	holds.schedule = demo()
+	clock := func() time.Time { return holds.schedule }
+	api, _ := billingRoutesAt(db, versions, holds.source, config.DefaultLimits(), holds, nil, nil, clock)
 	var cookies []*http.Cookie
 	var gen string
 	request := func(method, path, body, key string, want int, out any) {
@@ -281,7 +305,7 @@ func checkCheckout(t *testing.T, outcome string) {
 		t.Fatal("бронь до согласия")
 	}
 	game := service.Adventure{Catalog: versions, Inventory: holds.source}
-	c := repository.Checkout{Accounts: repository.Accounts{DB: db, Games: repository.Sessions{DB: db, ValidState: game.ValidState}}, Game: game, Supplier: holds}
+	c := repository.Checkout{Accounts: repository.Accounts{DB: db, Games: repository.Sessions{DB: db, ValidState: game.ValidState, BoardingTime: clock}}, Game: game, Supplier: holds}
 	for _, tc := range []struct {
 		name string
 		code int
@@ -358,8 +382,15 @@ func checkCheckout(t *testing.T, outcome string) {
 	if strings.HasPrefix(outcome, "payment-") {
 		provider := &testProvider{}
 		var b repository.Billing
-		api, b = billingRoutesAt(db, versions, holds.source, config.DefaultLimits(), holds, provider, make(chan struct{}, 1), func() time.Time { return holds.Services[0].Segments[0].Departure.Add(-time.Hour) })
+		if strings.HasPrefix(outcome, "payment-cancel") {
+			holds.schedule = holds.Services[0].Segments[0].Departure.Add(-time.Hour)
+		}
+		api, b = billingRoutesAt(db, versions, holds.source, config.DefaultLimits(), holds, provider, make(chan struct{}, 1), clock)
 		checkPayment(t, b, provider, holds, token, id, order.Quote.TotalKopecks, outcome, request, func() {
+			if outcome == "payment-retry" {
+				refresh(2, "retry-reserve", 200)
+				return
+			}
 			if outcome != "payment-issue" {
 				return
 			}

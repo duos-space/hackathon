@@ -157,3 +157,65 @@ func (q Cancellations) finish(ctx context.Context, j issueJob, result error) err
 	}
 	return tx.Commit()
 }
+
+// Снятие всего комплекта подтверждено под блокировкой у симулятора.
+// lockResult уже проверил поколение и заблокировал заказ. Одно решение
+// отзывает все аренды и создает возврат только для еще не учтенных строк.
+func (j issueJob) cancelUnissued(ctx context.Context, tx *sql.Tx) error {
+	p := Profile{ctx: ctx, tx: tx}
+	o := order{Snapshot: *j.snapshot}
+	o.OrderID = j.order
+	id, err := p.cancellationPayment(o)
+	if err != nil {
+		return err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT service_id,case_id IS NOT NULL,confirmed_at IS NOT NULL FROM issuance_jobs WHERE order_id=? AND quote_version=? FOR UPDATE`, j.order, j.version)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var manual []string
+	count := 0
+	for rows.Next() {
+		var service string
+		var hasCase, confirmed bool
+		if err = rows.Scan(&service, &hasCase, &confirmed); err != nil {
+			return err
+		}
+		if confirmed {
+			return model.ErrInvalidState
+		}
+		if hasCase {
+			manual = append(manual, service)
+		}
+		count++
+	}
+	if err = rows.Err(); err != nil {
+		return err
+	}
+	if count != len(o.Trip.Quote.Lines) {
+		return model.ErrInvalidState
+	}
+	for _, service := range manual {
+		job := issueJob{order: j.order, service: service}
+		if err = job.notify(ctx, tx, "resolve", time.Now().UTC()); err != nil {
+			return err
+		}
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE issuance_jobs SET phase='stopped',generation=generation+1,lease_until=NULL WHERE order_id=?`, j.order); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, "UPDATE checkout_holds SET state='released' WHERE order_id=? AND booking_id=?", j.order, o.BookingID); err != nil {
+		return err
+	}
+	for _, query := range []string{
+		"UPDATE ticket_segments SET status='cancelled' WHERE order_id=?",
+		"UPDATE services SET status='cancelled' WHERE order_id=?",
+		"UPDATE account_trips SET order_status='cancelled' WHERE order_id=?",
+	} {
+		if _, err = tx.ExecContext(ctx, query, j.order); err != nil {
+			return err
+		}
+	}
+	return refundUnissued(ctx, tx, id)
+}

@@ -78,7 +78,7 @@ func TestMySQLPayments(t *testing.T) {
 	if os.Getenv("TEST_MYSQL_SCHEMA") != "ready" {
 		t.Skip("нужна изолированная MySQL")
 	}
-	for _, outcome := range []string{"issue", "failed", "late", "changed", "version", "unknown", "window"} {
+	for _, outcome := range []string{"demo", "departed", "departure-pending", "issue", "failed", "late", "changed", "version", "unknown", "window", "retry"} {
 		t.Run(outcome, func(t *testing.T) { checkCheckout(t, "payment-"+outcome) })
 	}
 }
@@ -144,6 +144,15 @@ func checkPayment(t *testing.T, b repository.Billing, provider *testProvider, ho
 	}
 	body := fmt.Sprintf(`{"quoteVersion":2,"totalKopecks":%d,"currency":"RUB"}`, total)
 	request("POST", path+"/payments", fmt.Sprintf(`{"quoteVersion":2,"totalKopecks":%d,"currency":"RUB"}`, total+1), "wrong", 409, nil)
+	if outcome == "payment-departed" {
+		holds.schedule = holds.Services[0].Segments[0].Departure
+		request("POST", path+"/payments", body, "pay", 409, nil)
+		if len(provider.calls) != 0 || holds.held || read().Payment.ID != "" {
+			t.Fatal("платеж или бронь после отправления")
+		}
+		checkJobCount(t, db, id, 0)
+		return
+	}
 	if outcome == "payment-issue" {
 		var group sync.WaitGroup
 		for range 2 {
@@ -170,6 +179,7 @@ func checkPayment(t *testing.T, b repository.Billing, provider *testProvider, ho
 		if len(provider.calls) != 1 || len(read().Notifications) != 1 {
 			t.Fatal("повтор вне окна идемпотентности")
 		}
+		checkPaymentCases(t, b, id, request)
 		return
 	}
 	request("POST", "/payments/notifications", `{"type":"notification","event":"unknown"}`, "", 422, nil)
@@ -194,9 +204,17 @@ func checkPayment(t *testing.T, b repository.Billing, provider *testProvider, ho
 			t.Fatal("форма не восстановлена")
 		}
 	}
+	if outcome == "payment-departure-pending" {
+		holds.schedule = holds.Services[0].Segments[0].Departure
+		var replay repository.Payment
+		request("POST", path+"/payments", body, "pay", 200, &replay)
+		if read().Payment.URL != "" || replay.URL != "" {
+			t.Fatal("после отправления доступна форма оплаты")
+		}
+	}
 	provider.status = "succeeded"
 	switch outcome {
-	case "payment-failed":
+	case "payment-failed", "payment-retry":
 		provider.status = "canceled"
 	case "payment-late":
 		exec("UPDATE checkout_holds SET deadline=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND WHERE order_id=? AND state='held'", id)
@@ -215,6 +233,39 @@ func checkPayment(t *testing.T, b repository.Billing, provider *testProvider, ho
 	}
 	advance()
 	o := read()
+	if outcome == "payment-retry" {
+		if o.Payment.Status != "failed" || o.Status != "draft" {
+			t.Fatal("нет черновика после отказа")
+		}
+		replayAgreement()
+		var current struct {
+			paidOrder
+			Quote   checkout.Quote
+			History []checkout.Event
+		}
+		request("GET", path, "", "", 200, &current)
+		failed := false
+		for _, e := range current.History {
+			if e.Status == "payment_failed" {
+				failed = true
+			}
+		}
+		if current.Status != "reserved" || current.Quote.Version != 3 || current.Payment.ID != "" || !failed {
+			t.Fatal("старая оплата блокирует новую версию или потерян отказ", current.Status, current.Payment.Status, failed)
+		}
+		provider.status = "pending"
+		var retry repository.Payment
+		request("POST", path+"/payments", fmt.Sprintf(`{"quoteVersion":3,"totalKopecks":%d,"currency":"RUB"}`, current.Quote.TotalKopecks), "retry", 200, &retry)
+		if retry.ID == "" || retry.ID == first.ID || retry.Status != "pending" || retry.URL == "" {
+			t.Fatal("не открыта новая оплата")
+		}
+		provider.status = "succeeded"
+		advance()
+		if result := read(); result.Payment.ID != retry.ID || result.Payment.Status != "confirmed" || result.Status != "issuing" {
+			t.Fatal("не подтверждена повторная оплата")
+		}
+		return
+	}
 	if outcome == "payment-failed" {
 		if o.Payment.Status != "failed" || o.PaidKopecks != 0 || o.Status != "draft" || holds.held {
 			t.Fatal("неверный отказ", o)
@@ -238,6 +289,23 @@ func checkPayment(t *testing.T, b repository.Billing, provider *testProvider, ho
 	}
 	if o.PaidKopecks != total || o.BalanceKopecks != total || o.AcceptedVersion != 2 || o.Payment.URL != "" || len(provider.calls) != 3 || provider.calls[2].ProviderID != "test-"+first.ID {
 		t.Fatal("суммы или повтор", o)
+	}
+	if outcome == "payment-demo" {
+		// Время показа меняет только расписание. Задания должны выполняться
+		// сразу с исходным сроком резерва и без изменений в очереди через SQL.
+		holds.direct = true
+		q := repository.Issuance{Accounts: b.Accounts, Supplier: holds}
+		for range 4 {
+			if worked, err := q.ProcessOne(ctx); err != nil || !worked {
+				t.Fatal("выписка на показе", err)
+			}
+		}
+		var current cancellationOrder
+		request("GET", path, "", "", 200, &current)
+		if current.Status != "complete" || !current.Readiness.CanStart || current.Readiness.Boarding != "schedule" || len(holds.issued) != 4 {
+			t.Fatal("новый заказ не готов к посадке", current.Status, current.Readiness, len(holds.issued))
+		}
+		return
 	}
 	if strings.HasPrefix(outcome, "payment-cancel") {
 		checkCancellation(t, b, provider, holds, token, id, outcome, request, advance)

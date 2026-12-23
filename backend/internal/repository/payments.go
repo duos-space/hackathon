@@ -61,12 +61,26 @@ func (b Billing) Start(ctx context.Context, token [32]byte, key, id string, a ch
 	}
 	var result Payment
 	err = b.WithProfile(ctx, token, func(p Profile) error {
-		if _, e := p.loadOrder(id); e != nil {
+		o, e := p.loadOrder(id)
+		if e != nil {
 			return e
 		}
-		return scanPayment(p.tx.QueryRowContext(ctx, paymentFields+" WHERE payment_id=? AND order_id=?", paymentID, id), &result)
+		if e = scanPayment(p.tx.QueryRowContext(ctx, paymentFields+" WHERE payment_id=? AND order_id=?", paymentID, id), &result); e != nil {
+			return e
+		}
+		result.hideExpiredURL(o.Trip, p.games)
+		return nil
 	})
 	return result, err
+}
+
+func (p *Payment) hideExpiredURL(t model.Trip, games Sessions) {
+	if p.URL != "" {
+		now := time.Now()
+		if !now.Before(issueDeadline(t, now, games.now())) {
+			p.URL = ""
+		}
+	}
 }
 
 const paymentFields = `SELECT payment_id,quote_version,amount_kopecks,status,IF(status='pending'
@@ -209,10 +223,7 @@ func (b Billing) decide(ctx context.Context, op operation) error {
 		if issue {
 			return nil
 		}
-		if e = event(ctx, tx, op, "cancellation", "reservation_changed", "new_search"); e != nil {
-			return e
-		}
-		return QueueRefund(ctx, tx, op.payment, nil)
+		return refundUnissued(ctx, tx, op.payment)
 	})
 	if errors.Is(err, model.ErrQuoteChanged) {
 		// BeforeIssue уже попытался освободить резерв. Сбой или перезапуск
@@ -220,6 +231,14 @@ func (b Billing) decide(ctx context.Context, op operation) error {
 		return b.checkRelease(ctx, op)
 	}
 	return err
+}
+
+func refundUnissued(ctx context.Context, tx *sql.Tx, payment string) error {
+	op := operation{payment: payment, Operation: payments.Operation{Key: payment}}
+	if err := event(ctx, tx, op, "cancellation", "reservation_changed", "new_search"); err != nil {
+		return err
+	}
+	return QueueRefund(ctx, tx, payment, nil)
 }
 
 func (b Billing) releaseOrRefer(ctx context.Context, op operation) error {

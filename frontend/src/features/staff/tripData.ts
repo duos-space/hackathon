@@ -26,7 +26,13 @@ const caseFields = {
   attempts: z.array(z.unknown()), replacements: z.array(z.unknown()),
 }
 const serviceCase = z.strictObject({ ...caseFields, serviceId: id, deadline: z.iso.datetime({ offset: true }) })
-const supportCase = z.union([serviceCase, z.strictObject({
+const paymentCase = z.strictObject({
+  ...caseFields,
+  payment: z.strictObject({
+    paymentId: id, reason: z.enum(['release_unknown', 'unknown_operation', 'payment_unconfirmed']),
+  }),
+})
+const supportCase = z.union([serviceCase, paymentCase, z.strictObject({
   ...caseFields,
   refund: z.strictObject({
     refundId: id, paymentId: id, amountKopecks: z.int().nonnegative(),
@@ -35,6 +41,7 @@ const supportCase = z.union([serviceCase, z.strictObject({
   }),
 })])
 export type SupportCase = z.infer<typeof serviceCase>
+export type QueueItem = z.infer<typeof supportCase>
 export type Original = { documentId: string; serviceId: string; version: number }
 type Order = {
   orderId: string; tripId: string; status: keyof typeof orders
@@ -114,9 +121,14 @@ export async function readCard(access: StaffContext, tripId: string, response?: 
   } }
 }
 
+const validCase = (item: QueueItem) => supportCase.safeParse(item).success
+
+export function readCases(access: StaffContext, cursor?: string) {
+  return page(access, '/staff/cases' + (cursor ? '?' + new URLSearchParams({ cursor }) : ''), validCase)
+}
+
 export async function findCase(access: StaffContext, orderId: string, service: Service) {
-  const match = await findInPages<z.infer<typeof supportCase>>(access, '/staff/cases',
-    item => supportCase.safeParse(item).success,
+  const match = await findInPages(access, '/staff/cases', validCase,
     item => 'serviceId' in item && item.caseId === service.caseId &&
       item.orderId === orderId && item.serviceId === service.serviceId)
   if (match && 'serviceId' in match) return match

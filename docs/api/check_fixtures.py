@@ -686,8 +686,14 @@ class MVPContract(unittest.TestCase):
         refund = dict(order["refunds"][0], status="failed")
         case = dict(caseId="refund-case", orderId=order["orderId"], status="open",
                     attempts=[], replacements=[], refund=refund)
-        check_mvp(schema, {"items": [issue, case]})
+        payment = dict(caseId="payment-case", orderId=order["orderId"], status="open",
+                       attempts=[], replacements=[], payment={"paymentId": refund["paymentId"], "reason": "release_unknown"})
+        for reason in ("release_unknown", "unknown_operation", "payment_unconfirmed"):
+            payment["payment"]["reason"] = reason
+            check_mvp(schema, {"items": [issue, case, payment]})
         for bad in (dict(issue, refund=refund), dict(case, deadline=issue["deadline"]),
+                    dict(issue, payment=payment["payment"]), dict(case, payment=payment["payment"]),
+                    dict(payment, payment={"paymentId": refund["paymentId"], "reason": "bad"}),
                     dict(case, serviceId=issue["serviceId"]), dict(case, refund=None)):
             with self.assertRaises(ValidationError):
                 check_mvp(schema, {"items": [bad]})

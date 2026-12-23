@@ -110,3 +110,52 @@ func checkRefundCase(t *testing.T, b repository.Billing, provider *testProvider,
 	}
 	exec("UPDATE accounts SET role='user',permissions=JSON_ARRAY() WHERE id=?", actor)
 }
+
+// Ни истечение окна повторов платежа, ни неподтвержденное снятие
+// резерва после отказа не требуют задания выписки или строки возврата.
+func checkPaymentCases(t *testing.T, b repository.Billing, id string, request func(string, string, string, string, int, any)) {
+	t.Helper()
+	ctx := t.Context()
+	var actor, payment string
+	if err := b.DB.QueryRowContext(ctx, `SELECT t.account_id,p.payment_id FROM payments p
+ JOIN account_trips t USING(order_id) WHERE p.order_id=?`, id).Scan(&actor, &payment); err != nil {
+		t.Fatal(err)
+	}
+	exec := func(query string, value string) {
+		t.Helper()
+		if _, err := b.DB.ExecContext(ctx, query, value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	request("GET", "/staff/cases", "", "", 403, nil)
+	exec("UPDATE accounts SET role='manager', permissions=JSON_ARRAY('view') WHERE id=?", actor)
+	defer exec("UPDATE accounts SET role='user',permissions=JSON_ARRAY() WHERE id=?", actor)
+	verify := func(reasons ...string) {
+		t.Helper()
+		var page repository.Cases
+		request("GET", "/staff/cases", "", "", 200, &page)
+		var found []string
+		for _, item := range page.Items {
+			if item.Order != id {
+				continue
+			}
+			if item.Payment == nil || item.Payment.PaymentID != payment || item.ID == "" || item.Status != "open" || item.Refund != nil || item.Service != "" || item.Deadline != nil {
+				t.Fatal("неверная карточка платежного обращения")
+			}
+			found = append(found, item.Payment.Reason)
+		}
+		slices.Sort(found)
+		if !slices.Equal(found, reasons) {
+			t.Fatalf("причины обращений %v, ожидалось %v", found, reasons)
+		}
+	}
+	verify("unknown_operation")
+	exec("UPDATE payments SET status='failed' WHERE payment_id=?", payment)
+	exec("UPDATE checkout_holds SET state='releasing' WHERE order_id=? AND state='held'", id)
+	for range 2 {
+		if err := b.ReconcilePayments(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	verify("release_unknown", "unknown_operation")
+}

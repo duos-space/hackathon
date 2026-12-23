@@ -36,16 +36,25 @@ type issueJob struct {
 	snapshot                  *checkout.Snapshot
 }
 
-// Только в транзакции успешного решения BeforeIssue. Сумма и резервы
-// проверены для всех строк. При откате платежа нет видимых заданий.
-func enqueueIssuance(ctx context.Context, tx *sql.Tx, s checkout.Snapshot) error {
-	t := s.Trip
+// Только время расписания может быть демонстрационным. Переносим остаток
+// до отправления на реальные часы очереди, не продлевая резерв поставщика.
+func issueDeadline(t model.Trip, now, schedule time.Time) time.Time {
+	if len(t.Segments) == 0 {
+		return now
+	}
 	deadline := t.ExpiresAt
 	for _, leg := range t.Segments {
-		if leg.Departure.Before(deadline) {
-			deadline = leg.Departure
+		if departure := now.Add(leg.Departure.Sub(schedule)); departure.Before(deadline) {
+			deadline = departure
 		}
 	}
+	return deadline
+}
+
+// Только в транзакции успешного решения BeforeIssue. Сумма и резервы
+// проверены для всех строк. При откате платежа нет видимых заданий.
+func enqueueIssuance(ctx context.Context, tx *sql.Tx, s checkout.Snapshot, deadline time.Time) error {
+	t := s.Trip
 	for _, line := range t.Quote.Lines {
 		_, err := tx.ExecContext(ctx, `INSERT INTO issuance_jobs
    (id,order_id,service_id,quote_version,run_at,deadline) VALUES (?,?,?,?,UTC_TIMESTAMP(6),?)`,
@@ -202,6 +211,9 @@ func (q Issuance) contact(ctx context.Context, j issueJob, mode, reminder string
 		partial.Number != "" && len(partial.Number) <= 64 {
 		return issuedService{number: partial.Number, used: partial.Used}, "confirmed"
 	}
+	if errors.Is(err, inventory.ErrUnissuedReleased) {
+		return issuedService{}, "released"
+	}
 	if errors.Is(err, inventory.ErrNotIssued) {
 		return issuedService{}, "failed"
 	}
@@ -241,6 +253,12 @@ func (q Issuance) finish(ctx context.Context, j issueJob, ticket issuedService, 
 		return err
 	}
 	if !ok {
+		return tx.Commit()
+	}
+	if result == "released" {
+		if err = j.cancelUnissued(ctx, tx); err != nil {
+			return err
+		}
 		return tx.Commit()
 	}
 	now := time.Now().UTC().Truncate(time.Microsecond)
