@@ -8,6 +8,7 @@ tmp=$(mktemp -d)
 project="nomadstest$(openssl rand -hex 6)"
 export APP_IMAGE=nomads-26-app:local MIGRATION_IMAGE=nomads-26-migrate:local
 export DB_NETWORK="${project}_db" SECRETS_DIR="$tmp" ORIGIN_HOST=localhost
+export TRIP_GATEWAY_KEY=$(openssl rand -hex 32)
 export GATEWAY_TOKEN=$(openssl rand -hex 32)
 export RELEASE_CATALOG=$(cat backend/internal/catalog/data/current.txt)
 password=$(openssl rand -hex 24)
@@ -89,6 +90,10 @@ expect_refusal() {
 }
 expect_refusal
 source deploy/start.sh
+# Одинаковые ключи HTTP и WSS должны остановить выпуск до миграции.
+if TRIP_GATEWAY_KEY="$GATEWAY_TOKEN" start_release >"$tmp/failure" 2>&1; then exit 1; fi
+grep -q 'Проверьте параметры подключения' "$tmp/failure"
+[[ -z $(query <<< 'SHOW TABLES FROM game') ]]
 # При расхождении адресов не должно быть даже таблицы истории Goose.
 sed 's@/game?@/another?@' "$tmp/migrate.env" > "$tmp/wrong.env"
 mv "$tmp/wrong.env" "$tmp/migrate.env"

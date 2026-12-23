@@ -24,6 +24,7 @@
         headers:
           Authorization: '${GATEWAY_TOKEN}'
           X-Trip-Gateway-Key: '${TRIP_GATEWAY_KEY}'
+          Content-Type: application/json
       responses:
         default:
           description: MESSAGE поездки

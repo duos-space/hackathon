@@ -18,6 +18,8 @@ class Gateway(unittest.TestCase):
             self.assertIn(f"x-yc-apigateway-websocket-{operation}:", events)
         self.assertEqual(events.count("https://vm.example.org/api/internal/trip-events"), 3)
         self.assertEqual(events.count("X-Trip-Gateway-Key: '" + "b" * 64 + "'"), 3)
+        message = events.split("x-yc-apigateway-websocket-message:")[1].split("x-yc-apigateway-websocket-disconnect:")[0]
+        self.assertIn("Content-Type: application/json", message)
         self.assertNotIn("b" * 64, root + http)
         self.assertNotIn("X-Yc-Apigateway-Websocket-", http)
         for name in ("Cookie", "Origin", "Content-Type", "Sec-Fetch-Site",

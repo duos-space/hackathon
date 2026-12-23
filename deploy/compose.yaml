@@ -18,6 +18,7 @@ services:
       DB_PORT: "3306"
       DB_TLS: "false"
       RELEASE_TARGET: yandex
+      TRIP_GATEWAY_KEY: ${TRIP_GATEWAY_KEY:?}
       RELEASE_CATALOG: ${RELEASE_CATALOG:?}
     networks: [database, proxy]
     read_only: true

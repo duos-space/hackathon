@@ -7,9 +7,11 @@ start_release() {
     .services.migrate.environment.GOOSE_DBSTRING as $dsn |
     ($app.DB_NAME | test("^[a-zA-Z0-9_]+$")) and
     ($app.DB_USER | ascii_downcase != "root") and
+    ($app.TRIP_GATEWAY_KEY | test("^[0-9a-f]{64}$")) and
+    ($app.TRIP_GATEWAY_KEY != .services.caddy.environment.GATEWAY_TOKEN) and
     ($app | has("MYSQL_ROOT_PASSWORD") or has("GOOSE_DBSTRING") | not) and
     ($dsn | split("@") | last | split("?") | first) == ("tcp(db:3306)/" + $app.DB_NAME)
-  ' >/dev/null || { echo 'Проверьте параметры подключения приложения и мигратора' >&2; return 1; }
+  ' >/dev/null || { echo 'Проверьте параметры подключения приложения и мигратора и ключи шлюза' >&2; return 1; }
   compose run --rm --no-deps caddy caddy validate --config /etc/caddy/Caddyfile
   # Внешний трафик должен быть остановлен до снятия копии.
   compose stop caddy app
