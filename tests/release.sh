@@ -192,7 +192,16 @@ expect_write_refusal UPDATE
 query <<< "GRANT UPDATE ON reserve.* TO 'reader26'@'%'"
 compose up -d --force-recreate reserve
 reserve_url=http://$(compose port reserve 8080)/api/v1/adventure
-curl -fsS --retry 5 --retry-connrefused --retry-delay 1 "${reserve_url%/api/v1/adventure}/health" | jq -e '.status == "ok"'
+# Docker Desktop может принять TCP и закрыть соединение до открытия порта Go.
+# Повторяем только чтение готовности. Проверяем JSON последнего успешного ответа.
+for attempt in {1..6}; do
+  if curl -fsS --max-time 4 -o "$tmp/health" "${reserve_url%/api/v1/adventure}/health"; then
+    break
+  fi
+  [[ $attempt != 6 ]] || { echo 'Резерв не ответил на /health' >&2; exit 1; }
+  sleep 1
+done
+jq -e '.status == "ok"' "$tmp/health"
 [[ $(query <<< 'SELECT COUNT(*) FROM reserve.adventures') == 0 ]] || exit 1
 curl -fsS -H 'X-Forwarded-Proto: https' \
   -D "$tmp/reserve-headers" "$reserve_url" | jq -e '.stage == "form" and .revision == 0'
