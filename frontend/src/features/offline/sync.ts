@@ -6,6 +6,7 @@ import { clearCopy, copyRevision, ownerKey, readCopy, valid, writeCopy, type Acc
 import { identity, protect } from './vault'
 
 type Session = Access & { tripId?: string }
+type TripResponse = (Trip & { gameOnly?: false }) | { tripId: string; gameOnly: true }
 type Page = { period: 'current' | 'past'; cursor?: string }
 type Choice = { tripId: string; destination: string; stage: string }
 export type Model = {
@@ -111,7 +112,8 @@ function retainedFiles(copy: Copy, available: Original[]) {
 
 // Ответ оформления может отозвать файлы, но не добавляет их и не продлевает срок копии.
 export async function revokeUnavailableFiles(
-  owner: Pick<Access, 'accountId' | 'offlineBinding'>, order: Order, beforeRequest: string | null,
+  owner: Pick<Access, 'accountId' | 'offlineBinding'>, order: Order,
+  source: { revision: string | null } | { denied: Original },
 ) {
   const key = ownerKey(owner)
   const ownsCopy = () => copyRevision()?.startsWith(key)
@@ -121,10 +123,13 @@ export async function revokeUnavailableFiles(
       const copy = await readCopy()
       if (!copy || ownerKey(copy.owner) !== key || copy.trip.tripId !== order.tripId ||
           copy.trip.order?.orderId !== order.orderId) return
-      const files = retainedFiles(copy, permitted(order))
+      // 403 подтверждает отказ только для версии из URL. Остальные файлы сверять по старому заказу нельзя.
+      const files = 'denied' in source
+        ? copy.files.filter(({ doc }) => doc.documentId !== source.denied.documentId || doc.version !== source.denied.version)
+        : retainedFiles(copy, permitted(order))
       if (files.length === copy.files.length) return
       // Пока шел запрос, другая вкладка могла сохранить только что выданный билет.
-      if (beforeRequest !== copyRevision()) return 'recheck'
+      if ('revision' in source && source.revision !== copyRevision()) return 'recheck'
       await writeCopy({ ...copy, files })
     })
   } catch {
@@ -157,8 +162,15 @@ export async function synchronize(signal: AbortSignal, action?: Action): Promise
       const tripId = action?.add ? copy?.trip.tripId : action?.selected ?? action?.session.tripId ?? copy?.trip.tripId
       check(tripId && (!action || action.add || action.selected || action.session.tripId === session.tripId))
       const scope = copy?.trip.tripId === tripId ? 'saved' : 'other'
-      const trip: Trip = await (await get('/api/v1/trips/' + path(tripId), signal, scope)).json()
+      const trip: TripResponse = await (await get('/api/v1/trips/' + path(tripId), signal, scope)).json()
       check(trip.tripId === tripId)
+      if (trip.gameOnly === true) {
+        if (session.until <= Date.now()) return { message: login }
+        return {
+          session, copy: copy && valid(copy) ? copy : undefined,
+          message: 'Поездку без расчета нельзя сохранить для просмотра без сети.',
+        }
+      }
       const order: Order | undefined = trip.orderId === undefined ? undefined :
         await (await get('/api/v1/orders/' + path(trip.orderId), signal, scope)).json()
       check(!order || (order.orderId === trip.orderId && order.tripId === tripId))

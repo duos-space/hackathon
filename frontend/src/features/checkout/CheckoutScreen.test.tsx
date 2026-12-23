@@ -329,6 +329,29 @@ it('после использования отеля скрывает ожида
   expect(button('Начать поездку')).toBeEnabled()
 })
 
+it.each([403, 422, 503])('при ответе %i на скачивание отзывает версию только при отказе в доступе', async status => {
+  const response = new Response(null, { status })
+  const { request } = setup(ready, { [base + '/documents/d1/versions/1']: response })
+  await screen.findByText('Заказ № order-01')
+  const revoke = vi.spyOn(offline, 'revokeUnavailableFiles')
+  try {
+    request.mockClear()
+    fireEvent.click(screen.getByText('Квитанция · Пассажир 1'))
+    fireEvent.click(screen.getAllByText('Скачать оригинал')[0]!)
+    await screen.findByRole('alert')
+    expect(request.mock.calls.map(([url]) => url)).toEqual(['/api/v1/orders/order-01/documents/d1/versions/1'])
+    if (status === 403) {
+      expect(revoke).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ accountId: session.accountId, offlineBinding: session.offlineBinding }),
+        expect.objectContaining({ tripId: session.tripId, orderId: 'order-01' }),
+        { denied: expect.objectContaining({ documentId: 'd1', version: 1 }) },
+      )
+    } else expect(revoke).not.toHaveBeenCalled()
+  } finally {
+    revoke.mockRestore()
+  }
+})
+
 it('отозванный оригинал закрывает заказ, перезапуск игры не отменяет его', async () => {
   const { writes, replies } = setup(ready, {
     [base + '/documents/d1/versions/1']: new Response(null, { status: 403 }),

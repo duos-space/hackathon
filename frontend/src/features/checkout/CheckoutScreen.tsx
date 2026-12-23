@@ -242,7 +242,7 @@ export function CheckoutScreen({ page, generation, envelopeNumber, blocked, onSt
             </section>
             {order && <Services key={snapshot} order={order}
               onCancel={serviceIds => void run(signal => changeOrder(state, 'cancellations', { serviceIds }, signal))}
-              onDownload={doc => void run(signal => download(order, doc, signal))} />}
+              onDownload={doc => void run(signal => download(state, doc, signal))} />}
           </div>
           <div ref={summary} tabIndex={-1}>
             {order ? <>

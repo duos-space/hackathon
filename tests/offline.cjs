@@ -9,6 +9,7 @@ const trip = require('../docs/api/fixtures/mvp/trip.json')
 const order = require('../docs/api/fixtures/mvp/ready.json')
 const session = require('../docs/api/fixtures/mvp/session.json')
 const textOriginal = 'ДЕМО\nКвитанция <b>билет</b>\n' + 'А'.repeat(120)
+const firstVersion = '/api/v1/orders/order-01/documents/d1/versions/1'
 const finished = require('../docs/api/fixtures/finished.json')
 const revealed = require('../docs/api/fixtures/revealed.json')
 const hotelCancelled = require('../docs/api/fixtures/mvp/cancelled.json')
@@ -75,8 +76,15 @@ async function check(width, scenario) {
           send(checkout.current)
         })
       }
+      if (path === firstVersion && checkout.denied) {
+        return checkout.denied.then(() => res.writeHead(403).end())
+      }
       if (checkout.current.documents.some(doc =>
         path === '/api/v1/orders/order-01/documents/' + doc.documentId + '/versions/' + doc.version)) {
+        if (scenario === 'denied-file' || scenario === 'newer-file') {
+          res.setHeader('Content-Type', 'text/plain; charset=utf-8')
+          return res.end('ДЕМО ' + path)
+        }
         res.setHeader('Content-Type', 'application/pdf')
         return res.end(pdf)
       }
@@ -93,15 +101,22 @@ async function check(width, scenario) {
     })
     if (path === '/api/v1/session') return send({ ...session, accountId: owner,
       expiresAt: new Date(expires + 10000), idleExpiresAt: new Date(expires) })
+    if (scenario === 'game-only' && path === '/api/v1/trips' && req.url.includes('period=current')) {
+      return send({ items: [] })
+    }
     if (path === '/api/v1/trips') return send({ items: [
       { tripId: trip.tripId, stage: 'finished', destination: 'Ярославль' },
       { tripId: 'trip-02', stage: 'finished', destination: 'Тверь' },
     ] })
     if (path === '/api/v1/trips/' + denyTrip || path === '/api/v1/orders/order-02') return res.writeHead(403).end()
+    if (path === '/api/v1/trips/trip-02' && scenario === 'game-only') {
+      return send({ ...trip, tripId: 'trip-02', gameOnly: true, itinerary: undefined, orderId: undefined,
+        adventure: { ...finished, route: { ...finished.route, destination: 'Тверь' } } })
+    }
     if (path === '/api/v1/trips/trip-02') return send({ ...trip, tripId: 'trip-02', orderId: 'order-02' })
     if (path === '/api/v1/trips/trip-01') return send({ ...trip, adventure: finished })
     if (path === '/api/v1/orders/order-01') return send({ ...order, documents: issued && !cancelled ? order.documents.slice(0, 1) : [] })
-    if (path === '/api/v1/orders/order-01/documents/d1/versions/1' && issued && !cancelled) {
+    if (path === firstVersion && issued && !cancelled) {
       if (scenario === 'text') {
         res.setHeader('Content-Type', 'text/plain; charset=utf-8')
         return res.end(textOriginal)
@@ -218,6 +233,84 @@ async function check(width, scenario) {
     assert.equal(await page.locator('pre').count(), 0)
     assert.equal(calls.length, before)
     console.log('OK', width, 'px, TXT без сети')
+  }
+
+  async function gameOnly() {
+    issued = true
+    await launch(false)
+    pdf = await page.pdf()
+    await button('Сохранить поездку').click()
+    await enter(password, 'Открыть и сохранить')
+    await pdfVisible()
+    const saved = await marker()
+    await button('Выбрать поездку').click()
+    await button('История поездок').click()
+    await button('Сохранить · Тверь · Завершена').click()
+    await page.getByText('Поездку без расчета нельзя сохранить для просмотра без сети.', { exact: true }).waitFor()
+    assert.equal(await marker(), saved)
+    assert.ok(!calls.includes('GET /api/v1/orders/order-02'))
+    await context.setOffline(true)
+    await page.getByText(/Нет сети/).waitFor()
+    assert.match(await page.locator('main').innerText(), /Ярославль/)
+    await enter(password, 'Разблокировать')
+    await pdfVisible()
+    console.log('OK', width, 'px, game-only')
+  }
+
+  async function deniedFile() {
+    const newer = scenario === 'newer-file'
+    const save = 'Открыть и сохранить'
+    const unlock = 'Разблокировать'
+    async function openText(tab, service, action, version) {
+      const form = file(service, tab).filter({ hasText: 'Версия ' + version })
+      await form.locator('input[type=password]').fill(password)
+      await form.getByRole('button', { name: action }).click()
+      const id = service === 's1' ? 'd1' : 'd4'
+      assert.equal(await tab.locator('pre').textContent(), 'ДЕМО /api/v1/orders/order-01/documents/' + id + '/versions/' + version)
+    }
+    checkout = { tripId: trip.tripId, current: order }
+    await launch(false)
+    await button('Сохранить поездку').click()
+    await openText(page, 's4', save, 1)
+    await button('Закрыть документ').click()
+    await openText(page, 's1', save, 1)
+    await openOrder(page, 'order-01')
+    const viewer = await context.newPage()
+    await viewer.goto(base + '/?offline')
+    await openText(viewer, 's1', unlock, 1)
+    await page.getByText('Квитанция · Пассажир 1', { exact: true }).click()
+    let release
+    checkout.denied = new Promise(resolve => { release = resolve })
+    const [request] = await Promise.all([
+      page.waitForRequest(base + firstVersion),
+      button('Скачать оригинал').click(),
+    ])
+    try {
+      if (newer) {
+        // Отказ для версии 1 придет уже после сохранения версии 2 того же оригинала.
+        checkout.current = { ...order, documents: order.documents.map(doc =>
+          doc.documentId === 'd1' ? { ...doc, version: 2 } : doc) }
+        await viewer.getByRole('button', { name: 'Обновить копию' }).click()
+        await openText(viewer, 's1', save, 2)
+      }
+    } finally {
+      release()
+    }
+    assert.equal((await request.response()).status(), 403)
+    await page.getByRole('alert').waitFor()
+    // Сеть отключаем после проверки закрытия, иначе сам offline скроет открытый TXT.
+    if (!newer) await viewer.locator('pre').waitFor({ state: 'detached' })
+    await context.setOffline(true)
+    await page.getByText(/Нет сети/).waitFor()
+    await page.getByText('Документы · сохранено ' + (newer ? 2 : 1)).waitFor()
+    assert.equal(await file('s1').filter({ hasText: 'Версия 1' }).count(), 0)
+    await openText(page, 's4', unlock, 1)
+    if (newer) {
+      await button('Закрыть документ').click()
+      await openText(page, 's1', unlock, 2)
+    }
+    assert.ok(calls.every(path => path.startsWith('GET ')))
+    console.log('OK', width, 'px,', scenario)
   }
 
   async function baseline() {
@@ -457,6 +550,8 @@ async function check(width, scenario) {
   try {
     if (scenario === 'baseline') return await baseline()
     if (scenario === 'text') return await savedText()
+    if (scenario === 'game-only') return await gameOnly()
+    if (scenario === 'denied-file' || scenario === 'newer-file') return await deniedFile()
     checkout = { tripId: trip.tripId, current: scenario === 'owner' ? order : { ...order, documents: [] } }
     await launch(false)
     await button('Сохранить поездку').waitFor()
@@ -484,7 +579,7 @@ async function check(width, scenario) {
 }
 
 async function main() {
-  const scenarios = ['baseline', 'owner', 'issued', 'revoked', 'text']
+  const scenarios = ['baseline', 'owner', 'issued', 'revoked', 'text', 'denied-file', 'newer-file', 'game-only']
   const selected = process.argv.slice(2)
   for (const scenario of selected.length ? selected : scenarios) {
     assert.ok(scenarios.includes(scenario), 'Неизвестный сценарий ' + scenario)

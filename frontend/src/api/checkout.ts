@@ -47,7 +47,8 @@ async function request(url: string, signal: AbortSignal, body?: object, generati
       if (expired) window.dispatchEvent(new Event('account-expired'))
       throw new CheckoutError(401, 'Обновите данные поездки.')
     }
-    const problem = await response.json().catch(() => null)
+    const problem = response.status === 409 || response.status === 422
+      ? await response.json().catch(() => null) : null
     if (response.status === 409 && problem?.code === 'demo_order_missing') {
       throw new CheckoutError(409, 'Для этого маршрута и состава нет оплаченного демозаказа.')
     }
@@ -93,7 +94,7 @@ async function withOrder(
   if (value.tripId !== state.bound?.tripId ||
       (state.bound.orderId && state.bound.orderId !== value.orderId) ||
       (state.order && value.quote.version < state.order.quote.version)) throw new Error()
-  if (state.owner && await revokeUnavailableFiles(state.owner, value, revision) === 'recheck') {
+  if (state.owner && await revokeUnavailableFiles(state.owner, value, { revision }) === 'recheck') {
     // Не повторяем команду. При еще одной гонке оставляем файлы до новой сверки.
     if (rechecking) throw new CheckoutError(409, 'Копия поездки снова изменилась.')
     return withOrder({ ...state, order: value, bound: { ...state.bound, orderId: value.orderId } },
@@ -166,9 +167,16 @@ export async function pay(value: Order, signal: AbortSignal) {
   return payment.parse(await response.json())
 }
 
-export async function download(value: Order, doc: DocumentInfo, signal: AbortSignal) {
-  const url = orderPath(value) + '/documents/' + path(doc.documentId) + '/versions/' + doc.version
-  const response = await request(url, signal)
+export async function download(state: CheckoutState, doc: DocumentInfo, signal: AbortSignal) {
+  const { order, owner } = state
+  if (!order || !owner) throw new Error()
+  const url = orderPath(order) + '/documents/' + path(doc.documentId) + '/versions/' + doc.version
+  const response = await request(url, signal).catch(async error => {
+    if (error instanceof CheckoutError && error.status === 403) {
+      await revokeUnavailableFiles(owner, order, { denied: doc })
+    }
+    throw error
+  })
   const { file, filename } = await readOriginal(response)
   signal.throwIfAborted()
   const link = document.createElement('a')
