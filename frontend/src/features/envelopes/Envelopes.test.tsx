@@ -1,5 +1,5 @@
 import { StrictMode } from 'react'
-import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { App } from '@/App'
@@ -103,6 +103,52 @@ it.each([
   expect(await refresh()).toBeEnabled()
   expect(screen.queryByRole('article')).toBeNull()
   expect(document.body.innerHTML).not.toMatch(/yaroslavl|владимир|тула/i)
+})
+
+it.each([
+  { hints: ['Снег', 'Место встречи (57.6261, 39.8845).'] },
+  { atmosphere: 'Зимний вечер (0,45; 0,65)' },
+  { hints: ['У реки -57.6261 +39.8845'] },
+  { atmosphere: 'Уютный двор 57.6261° N, 39.8845° E' },
+  { hints: ['На карте x=0,45, y=0,65'] },
+])('скрывает всю выдачу при координатах в тексте конверта, случай %#', async change => {
+  const user = userEvent.setup()
+  const request = open({ ...three, offers: [three.offers[0], { ...three.offers[1], ...change }] })
+    .mockResolvedValueOnce(Response.json(three))
+  expect(await screen.findByRole('alert')).toHaveFocus()
+  expect(screen.queryByRole('article')).toBeNull()
+  expect(document.body.innerHTML).not.toMatch(/57\.6261|0,45/)
+  await user.click(await refresh())
+  expect(await first()).toBeEnabled()
+  expect(methods(request)).toEqual(['GET', 'GET'])
+})
+
+it.each([
+  'До реки 1,5 км, прогулка займет 30 минут',
+  'Дни ярмарки 24.12.2026, 25.12.2026',
+])('разрешает числа без координат в подсказке «%s»', async hint => {
+  open({ ...three, offers: [{ ...three.offers[0], hints: [hint] }] })
+  expect(await screen.findByText(hint)).toBeVisible()
+})
+
+it('после раскрытия под справкой переводит фокус на город только при первом закрытии', async () => {
+  const user = userEvent.setup()
+  const pending = Promise.withResolvers<Response>()
+  open().mockReturnValueOnce(pending.promise)
+  await user.click(await first())
+  const help = screen.getByRole('button', { name: 'Об игре' })
+  await user.click(help)
+  const close = screen.getByRole('button', { name: 'Закрыть' })
+  expect(close).toHaveFocus()
+  pending.resolve(Response.json(revealed))
+  const title = await screen.findByText('Ярославль', { selector: 'h1' })
+  expect(close).toHaveFocus()
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(title).toHaveFocus())
+
+  await user.click(help)
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(help).toHaveFocus())
 })
 
 it('блокирует все действия при двойном нажатии и открывает выбранный конверт только после подтверждения', async () => {

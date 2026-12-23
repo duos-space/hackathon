@@ -85,11 +85,13 @@ function positive(value: number) {
 }
 
 const offerFields = new Set(['offerId', 'atmosphere', 'priceRub', 'travelMinutes', 'hints'])
+// Десятичные координаты на карте или широта и долгота, в том числе с десятичной запятой.
+const coordinatePair = /(?:^|[^\d.])\d{1,3}[.,]\d+(?:\s*°)?(?:\s*[NS])?(?:\s*[,;]\s*|\s+)(?:y\s*=\s*)?[+−-]?\d{1,3}[.,]\d+/i
 
 function validOffers(offers: Offer[], cities: Choice[]) {
   const forbidden = cities.flatMap(city => [city.id.toLowerCase(), city.label.toLowerCase()])
   function safeText(value: string) {
-    if (!isText(value)) return false
+    if (!isText(value) || coordinatePair.test(value)) return false
     const text = value.toLowerCase()
     return !forbidden.some(token => text.includes(token))
   }

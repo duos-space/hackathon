@@ -444,7 +444,7 @@ components:
       maxItems: 0
       items: { type: object }
     OfferList:
-      description: Текстовые поля конверта, включая offerId и все подсказки, не содержат кодов и названий городов из справочника.
+      description: Текстовые поля конверта, включая offerId, атмосферу и все подсказки, не содержат координат, кодов и названий городов из справочника.
       type: array
       maxItems: 3
       items:

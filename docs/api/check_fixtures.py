@@ -8,6 +8,7 @@ from copy import deepcopy
 from datetime import date
 import json
 from pathlib import Path
+import re
 import unittest
 
 from jsonschema import Draft4Validator, FormatChecker, ValidationError
@@ -21,6 +22,9 @@ GET = SPEC["paths"][API]["get"]
 PUT = SPEC["paths"][API + "/search"]["put"]
 REVEAL = SPEC["paths"][API + "/reveal"]["post"]
 START = SPEC["paths"][API + "/start"]["post"]["responses"]["200"]
+COORDINATE_PAIR = re.compile(
+    r"(?:^|[^\d.])\d{1,3}[.,]\d+(?:\s*°)?(?:\s*[NS])?(?:\s*[,;]\s*|\s+)(?:y\s*=\s*)?[+−-]?\d{1,3}[.,]\d+", re.IGNORECASE
+)
 
 
 def media(body):
@@ -53,6 +57,8 @@ def check_state(value):
             for text in (offer["offerId"], offer["atmosphere"], *offer["hints"]):
                 if any(token in text.casefold() for token in forbidden):
                     raise ValueError("Код или название города в конверте")
+                if COORDINATE_PAIR.search(text):
+                    raise ValueError("Координаты в конверте")
     if "route" not in value:
         return
     points = value["route"]["points"]
@@ -204,6 +210,13 @@ class Contract(unittest.TestCase):
                         offer[field] += token
                     with self.assertRaisesRegex(ValueError, "города"):
                         check_state(value)
+
+        for field, text in (("hints", "У реки (57.6261, 39.8845)"), ("atmosphere", "Парк 0,45; 0,65")):
+            with self.subTest(field=field, text=text):
+                value = state("offers-3")
+                value["offers"][0][field] = ["Снег", text] if field == "hints" else text
+                with self.assertRaisesRegex(ValueError, "Координаты"):
+                    check_state(value)
 
         trip = state("travelling")
         points = trip["route"]["points"]

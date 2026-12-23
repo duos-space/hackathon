@@ -9,7 +9,11 @@ type Props = { route: Journey['route']; envelopeNumber?: number }
 export function RoutePreview({ route, envelopeNumber }: Props) {
   const title = useRef<HTMLHeadingElement>(null)
   const animate = envelopeNumber !== undefined && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
-  useEffect(() => { title.current?.focus() }, [])
+  useEffect(() => {
+    // Если открыта справка, оболочка переведет фокус при ее закрытии.
+    const heading = title.current
+    if (heading && !heading.closest('[aria-hidden="true"]')) heading.focus()
+  }, [])
 
   return (
     <section className="route-preview" aria-label="Маршрут" data-envelope={animate ? envelopeNumber : undefined}>
