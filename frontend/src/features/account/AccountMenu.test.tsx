@@ -250,7 +250,9 @@ it.each([
     expect(requests.mock.calls.filter(([url]) => url.endsWith('/resume'))).toHaveLength(1)
   })
 
-it.each([null, 0, 999, 1000, 1100])('сохраняет продление при продолжении поездки, задержка GET в мс %s', async delay => {
+it.each([
+  [null, false], [0, false], [999, false], [1000, false], [1100, false], [1100, true],
+] as const)('сохраняет продление при продолжении поездки, задержка GET в мс %s, сначала resume %s', async (delay, resumeFirst) => {
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
   const session = owner()
   const resume = Promise.withResolvers<Response>()
@@ -271,16 +273,23 @@ it.each([null, 0, 999, 1000, 1100])('сохраняет продление пр�
   await act(async () => {
     activity.resolve(Response.json({ ...session, idleExpiresAt: new Date(Date.now() + 30000).toISOString() }))
   })
+  const finishResume = () => act(async () => { resume.resolve(Response.json(trip)) })
+  if (resumeFirst) await finishResume()
   if (delay !== null) {
     await act(async () => { await vi.advanceTimersByTimeAsync(delay) })
+    expect(screen.getByRole('dialog')).toBeVisible()
+    expect(submit).toBeDisabled()
     await act(async () => { check.resolve(Response.json(session)) })
   }
   const elapsed = Math.max(1000, delay ?? 0)
   await act(async () => { await vi.advanceTimersByTimeAsync(elapsed - (delay ?? 0)) })
   expect(command.signal?.aborted).toBe(false)
-  expect(submit).toBeDisabled()
   expect(screen.queryByLabelText('Логин')).toBeNull()
-  await act(async () => { resume.resolve(Response.json(trip)) })
+  if (!resumeFirst) {
+    expect(submit).toBeDisabled()
+    await finishResume()
+  }
+  expect(requests.mock.calls.filter(([url]) => url.endsWith('/resume'))).toHaveLength(1)
   expect(screen.queryByRole('dialog')).toBeNull()
   await act(async () => { await vi.advanceTimersByTimeAsync(30000 - elapsed) })
   expect(screen.getByText(/Срок входа истек/)).toBeVisible()
