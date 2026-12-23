@@ -2,7 +2,7 @@ openapi: 3.0.3
 info:
   title: Туту Приключение
   version: 0.2.0
-  description: Проект контракта MVP. Обработчики пока не реализованы.
+  description: Реализован GET /health. Операции приключения описаны как проект контракта MVP.
 servers:
   - url: /
 paths:
