@@ -27,6 +27,11 @@ jobs:
           docker compose --profile tools config --quiet
           python3 scripts/check-docs.py
 
+      - name: Check demo routes and postcard files
+        run: |
+          python3 tests/test_demo_catalog.py
+          python3 tests/test_postcard_files.py
+
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
@@ -53,13 +58,16 @@ jobs:
             export PORT DB_HOST DB_PORT DB_NAME DB_USER DB_PASSWORD DB_TLS
             cd backend
             TEST_MYSQL_SCHEMA="$1" go test -count=1 -v -run '^TestMySQLHealth$' ./cmd/server
+            if [ "${2:-}" = sessions ]; then
+              TEST_MYSQL_SCHEMA=ready go test -race -count=1 -v -run '^TestMySQLSessions$' ./cmd/server
+            fi
           )
           trap 'docker compose down -v' EXIT
           docker compose up -d --wait --wait-timeout 180 db
           health absent
           docker compose run --rm migrate
           docker compose run --rm migrate
-          health ready
+          health ready sessions
           query() {
             docker compose exec -T db sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" mysql --protocol=TCP -h 127.0.0.1 -u "$MYSQL_USER" "$MYSQL_DATABASE" -BN'
           }
@@ -139,3 +147,4 @@ jobs:
           npm run lint
           npm test
           npm run build
+          diff -r public/postcards dist/postcards

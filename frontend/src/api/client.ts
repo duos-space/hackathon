@@ -1,4 +1,5 @@
 import { canSend, isText, parseAdventure, resultStage, type Adventure, type Command } from './adventure'
+import { readAdventure, WebLocksUnavailable } from './session'
 import type { Errors } from './search'
 
 const endpoint = '/api/v1/adventure'
@@ -66,10 +67,14 @@ export function createAdventureClient() {
         const data = 'data' in command ? command.data : {}
         options.body = JSON.stringify({ ...data, revision: previous?.revision })
       }
-      const response = await fetch(action ? endpoint + '/' + action : endpoint, options)
+      const response = action
+        ? await fetch(endpoint + '/' + action, options)
+        : await readAdventure(controller.signal)
       if (active !== controller) return
       if (response.status === 401) {
-        publish({ adventure: undefined, warning: 'Сессия завершилась. Обновите данные, чтобы начать заново.' })
+        publish({ adventure: undefined, warning: command
+          ? 'Не удалось подтвердить сессию. Обновите данные.'
+          : 'Не удалось восстановить сессию. Проверьте cookie сайта.' })
         return
       }
       if (response.status === 409 || response.status === 503) {
@@ -100,9 +105,9 @@ export function createAdventureClient() {
         return
       }
       publish({ adventure: next, warning: '' })
-    } catch {
+    } catch (error) {
       if (active !== controller) return
-      publish({ warning: failureMessage(action) })
+      publish({ warning: error instanceof WebLocksUnavailable ? error.message : failureMessage(action) })
     } finally {
       window.clearTimeout(timeout)
       if (active === controller) {
