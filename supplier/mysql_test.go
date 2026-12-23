@@ -22,6 +22,11 @@ type client struct {
 
 func (c client) request(method, path, fault string, body, out any, status int) {
 	c.t.Helper()
+	c.authorized("test", method, path, fault, body, out, status)
+}
+
+func (c client) authorized(token, method, path, fault string, body, out any, status int) {
+	c.t.Helper()
 	data, err := json.Marshal(body)
 	if err != nil {
 		c.t.Fatal(err)
@@ -30,7 +35,7 @@ func (c client) request(method, path, fault string, body, out any, status int) {
 	if err != nil {
 		c.t.Fatal(err)
 	}
-	r.Header.Set("Authorization", "Bearer test")
+	r.Header.Set("Authorization", "Bearer "+token)
 	r.Header.Set("X-Demo-Fault", fault)
 	resp, err := http.DefaultClient.Do(r)
 	if fault == "lost" && errors.Is(err, io.EOF) {
@@ -56,7 +61,7 @@ func (c client) inventory(scenario string) Inventory {
 	if scenario == "" {
 		c.request("GET", "", "", nil, &inv, 200)
 	} else {
-		c.request("PUT", "/scenario", "", map[string]string{"scenario": scenario}, &inv, 200)
+		c.authorized("operator", "PUT", "/scenario", "", map[string]string{"scenario": scenario}, &inv, 200)
 	}
 	return inv
 }
@@ -68,7 +73,11 @@ func (c client) send(key, fault string, cmd *Command, status int) Booking {
 	if cmd == nil {
 		method = "GET"
 	}
-	c.request(method, "/operations/"+key, fault, cmd, &b, status)
+	token := "test"
+	if fault != "" {
+		token = "operator"
+	}
+	c.authorized(token, method, "/operations/"+key, fault, cmd, &b, status)
 	return b
 }
 
@@ -82,15 +91,15 @@ func TestMySQL(t *testing.T) {
 	}
 	defer db.Close()
 	s := store{db, time.Now}
-	server := httptest.NewServer(s.handler("test"))
+	server := httptest.NewServer(s.handler("test", "operator"))
 	defer server.Close()
 	for _, tc := range []struct {
-		id, city, access string
-		total            int
+		id, city, access          string
+		total, adultRub, childRub int
 	}{
-		{"rail-north", "Ярославль", "early", 900000},
-		{"rail-south", "Тула", "boarding", 600000},
-		{"rail-east", "Владимир", "immediate", 1200000},
+		{"rail-north", "Ярославль", "early", 900000, 3600, 1800},
+		{"rail-south", "Тула", "boarding", 600000, 2400, 1200},
+		{"rail-east", "Владимир", "immediate", 1200000, 4800, 2400},
 	} {
 		t.Run(tc.id, func(t *testing.T) {
 			c := client{t, server.URL + "/v1/routes/" + tc.id}
@@ -100,6 +109,7 @@ func TestMySQL(t *testing.T) {
 			if base.City != tc.city || base.Access != tc.access || !base.Demo {
 				t.Fatal("маршрут")
 			}
+			checkCatalogPrices(t, c.url, base, tc.adultRub, tc.childRub)
 			price := c.inventory("price")
 			if price.Adult <= base.Adult {
 				t.Fatal("тариф")
@@ -118,7 +128,7 @@ func TestMySQL(t *testing.T) {
 			cmd.Version = base.Version
 			c.send(key, "lost", &cmd, 0)
 			// Новый обработчик не имеет локальной копии состояния.
-			restarted := httptest.NewServer(Handler(db, "test"))
+			restarted := httptest.NewServer(Handler(db, "test", "operator"))
 			defer restarted.Close()
 			c.url = restarted.URL + "/v1/routes/" + tc.id
 			b := c.send(key, "", nil, 200)
@@ -186,6 +196,29 @@ func TestMySQL(t *testing.T) {
 			}
 		})
 	}
+	t.Run("scenario-permission", func(t *testing.T) {
+		c := client{t, server.URL + "/v1/routes/rail-north"}
+		before := c.inventory("normal")
+		c.request("GET", "/operations/unknown", "delay", nil, nil, 403)
+		c.request("PUT", "/scenario", "", map[string]string{"scenario": "seat"}, nil, 403)
+		if after := c.inventory(""); !reflect.DeepEqual(before, after) {
+			t.Fatal("запрет смены сценария не сохранил условия")
+		}
+	})
+	t.Run("incomplete-before-first-issue", func(t *testing.T) {
+		c := client{t, server.URL + "/v1/routes/rail-south"}
+		prefix := fmt.Sprintf("partial-%d-", time.Now().UnixNano())
+		cmd := Command{Action: "reserve", Version: c.inventory("").Version, Passengers: []string{"a1"}, Hotel: true}
+		b := c.send(prefix+"reserve", "", &cmd, 200)
+		defer c.send(prefix+"release", "", &Command{Action: "cancel", BookingID: b.ID, ServiceID: "ticket-a1"}, 200)
+		c.send(prefix+"cancel", "", &Command{Action: "cancel", BookingID: b.ID, ServiceID: "hotel"}, 200)
+		c.send(prefix+"late", "", &Command{Action: "issue", BookingID: b.ID, ServiceID: "ticket-a1"}, 409)
+		c.send(prefix+"late", "", nil, 404)
+		ticket := c.send(b.ID, "", nil, 200).Services[0]
+		if ticket.Status != "reserved" || ticket.Number != "" || len(ticket.Documents) != 0 {
+			t.Fatal("выписан неполный комплект")
+		}
+	})
 	t.Run("delay", func(t *testing.T) {
 		c := client{t, server.URL + "/v1/routes/rail-south"}
 		start := time.Now()
@@ -264,4 +297,48 @@ func TestMySQL(t *testing.T) {
 			}
 		}
 	})
+}
+
+// Сравниваем итог по тарифам demo-v1 с предложением и фактическим резервом.
+func checkCatalogPrices(t *testing.T, url string, inv Inventory, adultRub, childRub int) {
+	t.Helper()
+	for _, group := range []struct {
+		adults, children int
+		passengers       []string
+	}{
+		{1, 0, []string{"a1"}},
+		{1, 1, []string{"a3", "a2"}},
+		{2, 0, []string{"a1", "a2"}},
+		{2, 1, []string{"a1", "a2", "a3"}},
+	} {
+		t.Run(fmt.Sprintf("%d+%d", group.adults, group.children), func(t *testing.T) {
+			c := client{t, url}
+			prefix := fmt.Sprintf("rate-%d-", time.Now().UnixNano())
+			cmd := Command{Action: "reserve", Version: inv.Version, Passengers: group.passengers, Hotel: true}
+			b := c.send(prefix+"reserve", "", &cmd, 200)
+			for _, s := range b.Services {
+				defer c.send(prefix+s.ID, "", &Command{Action: "cancel", BookingID: b.ID, ServiceID: s.ID}, 200)
+			}
+			rate := 0
+			for _, r := range inv.NightRates {
+				if r.Adults == group.adults && r.Children == group.children {
+					rate = r.Price
+				}
+			}
+			want := 100 * (group.adults*adultRub + group.children*childRub)
+			quote := group.adults*inv.Adult + group.children*inv.Child + rate*len(inv.Nights) + 1000
+			actual := 1000
+			for _, s := range b.Services {
+				actual += s.Price
+				for _, night := range s.Nights {
+					if night.Price != rate {
+						t.Errorf("ночь %s: %d вместо %d", night.Date, night.Price, rate)
+					}
+				}
+			}
+			if rate <= 0 || quote != want || actual != want {
+				t.Fatalf("тариф %d, подбор %d, резерв %d, каталог %d", rate, quote, actual, want)
+			}
+		})
+	}
 }

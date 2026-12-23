@@ -116,6 +116,6 @@ jobs:
           . ./.env
           export SUPPLIER_DB_PASSWORD SUPPLIER_INTEGRATION=1
           go test -race -count=1 ./...
-          docker compose run --rm migrate down
+          docker compose run --rm migrate down-to 0
           docker compose run --rm migrate
           sh check-access.sh

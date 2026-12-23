@@ -8,15 +8,16 @@ import (
 const hold = 15 * time.Minute
 
 type Route struct {
-	ID        string `json:"routeId"`
-	City      string `json:"city"`
-	Minutes   int    `json:"minutes"`
-	Adult     int    `json:"adultKopecks"`
-	Child     int    `json:"childKopecks"`
-	NightRate int    `json:"nightKopecks"`
-	Access    string `json:"access"`
-	Version   uint64 `json:"version"`
-	Scenario  string `json:"scenario"`
+	ID              string `json:"routeId"`
+	City            string `json:"city"`
+	Minutes         int    `json:"minutes"`
+	Adult           int    `json:"adultKopecks"`
+	Child           int    `json:"childKopecks"`
+	NightRate       int    `json:"nightKopecks"`
+	ExtraAdultNight int    `json:"-"`
+	Access          string `json:"access"`
+	Version         uint64 `json:"version"`
+	Scenario        string `json:"scenario"`
 }
 
 type Inventory struct {
@@ -27,6 +28,7 @@ type Inventory struct {
 	Tariff       string         `json:"tariff"`
 	Segments     []Availability `json:"segments"`
 	Nights       []Room         `json:"nights"`
+	NightRates   []NightRate    `json:"nightRates"`
 }
 
 type Leg struct {
@@ -51,6 +53,12 @@ type Room struct {
 	MaxChildren int    `json:"maxChildren"`
 }
 
+type NightRate struct {
+	Adults   int `json:"adults"`
+	Children int `json:"children"`
+	Price    int `json:"rateKopecks"`
+}
+
 func inventory(r Route) Inventory {
 	if r.Scenario == "price" {
 		r.Adult += 10000
@@ -72,6 +80,14 @@ func inventory(r Route) Inventory {
 			leg("leg-2", r.City, "Москва", "Демо-2", 26, 12),
 		},
 		Nights: []Room{{"2026-12-24", true, 2, 1}, {"2026-12-25", r.Scenario != "room", 2, 1}},
+	}
+	// За ребенка доплата вдвое меньше, чем за второго взрослого.
+	adult, child := r.ExtraAdultNight, r.ExtraAdultNight/2
+	inv.NightRates = []NightRate{
+		{1, 0, r.NightRate - adult - child},
+		{1, 1, r.NightRate - adult},
+		{2, 0, r.NightRate - child},
+		{2, 1, r.NightRate},
 	}
 	if r.Scenario == "seat" {
 		inv.Segments[1].Adult = inv.Segments[1].Adult[:1]
@@ -140,13 +156,20 @@ func (i Inventory) reserve(key string, c Command, now time.Time) (Booking, error
 		b.Services = append(b.Services, s)
 	}
 	if c.Hotel {
+		idx := slices.IndexFunc(i.NightRates, func(rate NightRate) bool {
+			return rate.Adults == adults && rate.Children == children
+		})
+		if idx < 0 {
+			return Booking{}, errUnavailable
+		}
+		price := i.NightRates[idx].Price
 		s := Service{ID: "hotel", Property: "Демо-отель", Guests: c.Passengers, Access: "voucher", Status: "reserved"}
 		for _, r := range i.Nights {
 			if !r.Available || adults > r.MaxAdults || children > r.MaxChildren {
 				return Booking{}, errUnavailable
 			}
-			s.Nights = append(s.Nights, Night{"101", r.Date, i.NightRate})
-			s.Price += i.NightRate
+			s.Nights = append(s.Nights, Night{"101", r.Date, price})
+			s.Price += price
 		}
 		b.Services = append(b.Services, s)
 	}

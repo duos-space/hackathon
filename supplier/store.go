@@ -6,7 +6,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"slices"
 	"time"
 
 	"github.com/go-sql-driver/mysql"
@@ -51,8 +50,8 @@ func (s store) locked(ctx context.Context, id string, fn func(*sql.Tx, Route, ti
 	}
 	defer tx.Rollback()
 	var r Route
-	err = tx.QueryRowContext(ctx, `SELECT id,city,minutes,adult_kopecks,night_kopecks,access_mode,scenario,revision
-        FROM routes WHERE id=? FOR UPDATE`, id).Scan(&r.ID, &r.City, &r.Minutes, &r.Adult, &r.NightRate, &r.Access, &r.Scenario, &r.Version)
+	err = tx.QueryRowContext(ctx, `SELECT id,city,minutes,adult_kopecks,night_kopecks,extra_adult_night_kopecks,access_mode,scenario,revision
+        FROM routes WHERE id=? FOR UPDATE`, id).Scan(&r.ID, &r.City, &r.Minutes, &r.Adult, &r.NightRate, &r.ExtraAdultNight, &r.Access, &r.Scenario, &r.Version)
 	if errors.Is(err, sql.ErrNoRows) {
 		return errMissing
 	}
@@ -165,12 +164,7 @@ func (s store) operation(ctx context.Context, id, key string, c *Command, refuse
 			if err != nil {
 				return err
 			}
-			// До первой выписки защищаем весь набор от изменения условий.
-			// После нее оставшиеся услуги оформляются по тому же тарифу.
-			if c.Action == "issue" && b.Version != r.Version && !slices.ContainsFunc(b.Services, func(s Service) bool { return s.Number != "" }) {
-				return errChanged
-			}
-			if err = b.apply(*c, now); err != nil {
+			if err = b.apply(*c, now, r.Version); err != nil {
 				return err
 			}
 		}

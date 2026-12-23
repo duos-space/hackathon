@@ -10,11 +10,11 @@ import (
 	"time"
 )
 
-func Handler(db *sql.DB, token string) http.Handler {
-	return store{db, time.Now}.handler(token)
+func Handler(db *sql.DB, token, adminToken string) http.Handler {
+	return store{db, time.Now}.handler(token, adminToken)
 }
 
-func (s store) handler(token string) http.Handler {
+func (s store) handler(token, adminToken string) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/routes/{route}", s.route)
 	mux.HandleFunc("PUT /v1/routes/{route}/scenario", s.route)
@@ -23,9 +23,18 @@ func (s store) handler(token string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Content-Type", "application/json")
-		if token == "" || subtle.ConstantTimeCompare([]byte("Bearer "+token), []byte(r.Header.Get("Authorization"))) != 1 {
+		auth := []byte(r.Header.Get("Authorization"))
+		app := token != "" && subtle.ConstantTimeCompare([]byte("Bearer "+token), auth) == 1
+		admin := adminToken != "" && adminToken != token && subtle.ConstantTimeCompare([]byte("Bearer "+adminToken), auth) == 1
+		if !app && !admin {
 			w.WriteHeader(http.StatusUnauthorized)
 			io.WriteString(w, `{"code":"unauthorized"}`)
+			return
+		}
+		// Изменение условий и имитация сбоев доступны только оператору демо.
+		if !admin && (r.Method == http.MethodPut || r.Header.Get("X-Demo-Fault") != "") {
+			w.WriteHeader(http.StatusForbidden)
+			io.WriteString(w, `{"code":"forbidden"}`)
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 9*time.Second)

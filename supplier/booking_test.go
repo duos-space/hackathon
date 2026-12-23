@@ -21,7 +21,7 @@ func TestSeparateServices(t *testing.T) {
 	}
 	apply := func(action, id, leg string, want error) {
 		t.Helper()
-		if got := b.apply(Command{Action: action, ServiceID: id, SegmentID: leg}, now); got != want {
+		if got := b.apply(Command{Action: action, ServiceID: id, SegmentID: leg}, now, b.Version); got != want {
 			t.Fatalf("%s %s %s: got %v, want %v", action, id, leg, got, want)
 		}
 	}
@@ -71,7 +71,7 @@ func TestSeparateServices(t *testing.T) {
 }
 
 func TestRejectedBeforeStorage(t *testing.T) {
-	h := Handler(nil, "demo")
+	h := Handler(nil, "demo", "operator")
 	for _, body := range []string{
 		`{}`, `{} {}`, strings.Repeat(" ", 4096) + `{}`,
 		`{"action":"reserve","version":1,"passengers":["a1","a1"]}`,
@@ -98,7 +98,27 @@ func TestRejectedBeforeStorage(t *testing.T) {
 	ctx, cancel := context.WithCancel(r.Context())
 	cancel()
 	r = httptest.NewRequestWithContext(ctx, "POST", "/v1/routes/rail-north/operations/k", strings.NewReader(`{"action":"issue","bookingId":"b","serviceId":"hotel"}`))
-	r.Header.Set("Authorization", "Bearer demo")
+	r.Header.Set("Authorization", "Bearer operator")
 	r.Header.Set("X-Demo-Fault", "delay")
 	h.ServeHTTP(httptest.NewRecorder(), r)
+}
+
+func TestIssueAfterFirstCancellation(t *testing.T) {
+	now := time.Now()
+	b, err := inventory(Route{Version: 1}).reserve("test", group(1), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []Command{
+		{Action: "issue", ServiceID: "hotel"},
+		{Action: "cancel", ServiceID: "hotel"},
+		{Action: "issue", ServiceID: "ticket-a1"},
+	} {
+		if err := b.apply(c, now, b.Version); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if b.Services[0].Status != "issued" || b.Services[3].Status != "cancelled" {
+		t.Fatal("заблокирована раздельная выписка")
+	}
 }

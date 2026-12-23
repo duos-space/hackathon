@@ -128,7 +128,24 @@ func (b *Booking) expire(now time.Time) {
 	}
 }
 
-func (b *Booking) apply(c Command, now time.Time) error {
+// Проверяем комплект под блокировкой маршрута. После первой выписки
+// номер остается в истории даже при отмене уже оформленной услуги.
+func (b Booking) checkFirstIssue(version uint64) error {
+	if slices.ContainsFunc(b.Services, func(s Service) bool { return s.Number != "" }) {
+		return nil
+	}
+	if b.Version != version {
+		return errChanged
+	}
+	for _, s := range b.Services {
+		if s.Status != "reserved" {
+			return errState
+		}
+	}
+	return nil
+}
+
+func (b *Booking) apply(c Command, now time.Time, version uint64) error {
 	for j := range b.Services {
 		s := &b.Services[j]
 		if s.ID != c.ServiceID {
@@ -152,6 +169,9 @@ func (b *Booking) apply(c Command, now time.Time) error {
 			}
 			s.Reminders = append(s.Reminders, now)
 		case "issue":
+			if err := b.checkFirstIssue(version); err != nil {
+				return err
+			}
 			if s.Status != "reserved" {
 				return errState
 			}
