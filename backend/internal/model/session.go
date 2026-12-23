@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"time"
 )
 
 var (
@@ -31,12 +32,20 @@ type TaskResult struct {
 	Result   string `json:"result"`
 }
 
+// Номер шага определяется его местом в конце пройденного пути.
+// У старых поездок до обновления могло не быть журнала.
+type Step struct {
+	Revision   uint64    `json:"revision"`
+	OccurredAt time.Time `json:"occurredAt"`
+}
+
 // State хранит только изменяемую часть игры. Ревизия и версии лежат в столбцах MySQL.
 type State struct {
 	Selection *Selection            `json:"selection,omitempty"`
 	Chosen    *Selection            `json:"chosen,omitempty"`
 	Stage     string                `json:"stage"`
 	Position  int                   `json:"position"`
+	Steps     []Step                `json:"steps,omitempty"`
 	RouteID   string                `json:"routeId,omitempty"`
 	Results   map[string]TaskResult `json:"results,omitempty"`
 }
@@ -53,7 +62,7 @@ func DecodeState(data []byte) (State, error) {
 		return State{}, ErrInvalidState
 	}
 	for key, value := range fields {
-		if string(value) == "null" || (key != "stage" && key != "position" && key != "routeId" && key != "selection" && key != "chosen" && key != "results") {
+		if string(value) == "null" || (key != "stage" && key != "position" && key != "routeId" && key != "selection" && key != "chosen" && key != "results" && key != "steps") {
 			return State{}, ErrInvalidState
 		}
 	}
@@ -62,6 +71,14 @@ func DecodeState(data []byte) (State, error) {
 	dec.DisallowUnknownFields()
 	if dec.Decode(&state) != nil || (fields["routeId"] != nil && state.RouteID == "") {
 		return State{}, ErrInvalidState
+	}
+	if len(state.Steps) > state.Position || len(state.Steps) > RoutePointCount {
+		return State{}, ErrInvalidState
+	}
+	for _, step := range state.Steps {
+		if step.Revision == 0 || step.OccurredAt.IsZero() {
+			return State{}, ErrInvalidState
+		}
 	}
 	// При декодировании структуры encoding/json не различает регистр ключей.
 	// Не принимаем чужое поле за результат задания даже при наличии обоих вариантов.

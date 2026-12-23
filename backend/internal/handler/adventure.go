@@ -64,7 +64,11 @@ func secure(r *http.Request) bool {
 }
 
 func sessionKey(r *http.Request) ([32]byte, bool) {
-	cookies := r.CookiesNamed(sessionCookie)
+	return cookieKey(r, sessionCookie)
+}
+
+func cookieKey(r *http.Request, name string) ([32]byte, bool) {
+	cookies := r.CookiesNamed(name)
 	if len(cookies) != 1 {
 		return [32]byte{}, false
 	}

@@ -66,7 +66,7 @@ func (a Adventure) reveal(_ context.Context, fields parameters) action {
 	return action{apply: func(session model.Session) (model.State, error) { return a.Game.Reveal(session, id) }}
 }
 
-func readCommand(w http.ResponseWriter, r *http.Request, fields parameters) service.ValidationError {
+func readCommand(w http.ResponseWriter, r *http.Request, fields parameters, optional ...string) service.ValidationError {
 	invalid := service.ValidationError{"body": "Передайте один JSON-объект с полями команды."}
 	mediaType, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || mediaType != "application/json" || len(r.Header.Values("Content-Type")) != 1 ||
@@ -74,7 +74,12 @@ func readCommand(w http.ResponseWriter, r *http.Request, fields parameters) serv
 		return invalid
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxCommandBytes)
-	d := json.NewDecoder(r.Body)
+	return readFields(r.Body, fields, optional...)
+}
+
+func readFields(body io.Reader, fields parameters, optional ...string) service.ValidationError {
+	invalid := service.ValidationError{"body": "Передайте один JSON-объект с полями команды."}
+	d := json.NewDecoder(body)
 	open, err := d.Token()
 	if err != nil || open != json.Delim('{') {
 		return invalid
@@ -100,6 +105,9 @@ func readCommand(w http.ResponseWriter, r *http.Request, fields parameters) serv
 	}
 	if _, err := d.Token(); err != io.EOF {
 		return invalid
+	}
+	for _, key := range optional {
+		delete(fields, key)
 	}
 	for key := range fields {
 		problems[key] = "Заполните поле."

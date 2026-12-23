@@ -449,6 +449,31 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '422': { $ref: './openapi.yaml#/components/responses/Invalid' }
         '503': { $ref: './openapi.yaml#/components/responses/Unavailable' }
+  /api/v1/trips/{tripId}/position:
+    get:
+      operationId: getTripPosition
+      summary: Сверить маршрут и последнюю позицию перед подпиской
+      parameters:
+        - { name: tripId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
+      responses:
+        '200':
+          description: Снимок движения без заданий и документов
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [tripId, routeVersion, revision, sequence, updatedAt, map]
+                properties:
+                  tripId: { $ref: '#/components/schemas/Id' }
+                  routeVersion: { $ref: '#/components/schemas/Id' }
+                  revision: { $ref: '#/components/schemas/Revision' }
+                  sequence: { type: integer, minimum: 0, maximum: 5 }
+                  updatedAt: { $ref: '#/components/schemas/Time' }
+                  map: { $ref: '#/components/schemas/RouteMap' }
+        '401': { $ref: '#/components/responses/Authentication' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '503': { $ref: './openapi.yaml#/components/responses/Unavailable' }
   /api/v1/trips/{tripId}/resume:
     post:
       operationId: resumeTrip
