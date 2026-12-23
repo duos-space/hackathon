@@ -5,7 +5,9 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"maps"
 	"os"
+	"slices"
 	"testing"
 	"time"
 
@@ -164,11 +166,41 @@ func TestMySQLOrder(t *testing.T) {
 	if err != nil || !next.ValidQuote() {
 		t.Fatal("не принята новая версия", err)
 	}
-	changed := next
-	changed.Room = "102"
-	if err := AppendQuote(ctx, tx, changed); err != model.ErrInvalidState {
-		t.Fatalf("подмена номера при пересчете: %v", err)
+	for _, tc := range []struct {
+		name   string
+		change func(*model.Trip)
+	}{
+		{"номер отеля", func(v *model.Trip) { v.Room = "102" }},
+		{"номер рейса", func(v *model.Trip) { v.Segments[0].Number = "Демо-2" }},
+		{"номер поезда", func(v *model.Trip) { v.Segments[2].Number = "Демо-3" }},
+		{"тип транспорта", func(v *model.Trip) { v.Segments[1].Kind = "rail" }},
+		{"код сегмента", func(v *model.Trip) { v.Segments[1].ID = "другой" }},
+		{"пересадка", func(v *model.Trip) { v.Segments[0].To, v.Segments[1].From = "Г", "Г" }},
+		{"отправление", func(v *model.Trip) { v.Segments[0].Departure = start.Add(time.Minute) }},
+		{"прибытие", func(v *model.Trip) { v.Segments[2].Arrival = v.Segments[2].Arrival.Add(time.Microsecond) }},
+		{"часовой пояс", func(v *model.Trip) { v.Segments[0].Departure = start.UTC() }},
+		{"порядок", func(v *model.Trip) { v.Segments[0], v.Segments[1] = v.Segments[1], v.Segments[0] }},
+		{"нет сегмента", func(v *model.Trip) { v.Segments = v.Segments[:2] }},
+		{"лишний сегмент", func(v *model.Trip) { v.Segments = append(v.Segments, segment("4", "rail", "А", "Б", 50)) }},
+		{"место другого пассажира", func(v *model.Trip) { v.Segments[1].Seats["slot-3"] = "3" }},
+		{"нет места", func(v *model.Trip) { delete(v.Segments[1].Seats, "slot-1") }},
+		{"лишнее место", func(v *model.Trip) { v.Segments[1].Seats["slot-2"] = "3" }},
+		{"категория", func(v *model.Trip) { v.Slots[1].Child = false }},
+	} {
+		changed := next
+		changed.Slots = slices.Clone(next.Slots)
+		changed.Segments = slices.Clone(next.Segments)
+		for i := range changed.Segments {
+			changed.Segments[i].Seats = maps.Clone(next.Segments[i].Seats)
+		}
+		tc.change(&changed)
+		if err := AppendQuote(ctx, tx, changed); err != model.ErrInvalidState {
+			t.Fatalf("подмена при пересчете (%s): %v", tc.name, err)
+		}
 	}
+	check("SELECT COUNT(*) FROM quotes WHERE order_id=?", 1)
+	check("SELECT SUM(rate_kopecks) FROM room_nights WHERE order_id=?", 100)
+	shares()
 	if err := AppendQuote(ctx, tx, next); err != nil {
 		t.Fatal(err)
 	}

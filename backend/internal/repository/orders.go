@@ -66,8 +66,10 @@ func AppendQuote(ctx context.Context, tx *sql.Tx, trip model.Trip) error {
 		trip.OrderID, trip.RouteID, trip.OfferID).Scan(&orderID); err != nil {
 		return err
 	}
+	// Строка заказа сериализует обновления. Для неизменяемых данных FOR SHARE
+	// читает актуальные строки, даже если транзакция уже читала старый снимок.
 	var latest uint64
-	if err := tx.QueryRowContext(ctx, `SELECT quote_version FROM quotes WHERE order_id=? ORDER BY quote_version DESC LIMIT 1 FOR UPDATE`, orderID).Scan(&latest); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT quote_version FROM quotes WHERE order_id=? ORDER BY quote_version DESC LIMIT 1 FOR SHARE`, orderID).Scan(&latest); err != nil {
 		return err
 	}
 	if latest+1 != trip.Quote.Version {
@@ -97,12 +99,15 @@ func AppendQuote(ctx context.Context, tx *sql.Tx, trip model.Trip) error {
 	if count != len(trip.Quote.Lines) {
 		return model.ErrInvalidState
 	}
+	if err := checkTransport(ctx, tx, trip); err != nil {
+		return err
+	}
 	var first, last time.Time
 	var room, hotel string
 	if err := tx.QueryRowContext(ctx, `SELECT h.check_in, h.check_out, h.property_name, n.room
 		FROM hotel_stays h JOIN room_nights n USING (order_id, service_id)
 		WHERE h.order_id=? AND h.service_id='hotel' AND n.quote_version=? AND n.night_date=h.check_in
-		FOR UPDATE`, orderID, latest).Scan(&first, &last, &hotel, &room); err != nil {
+		FOR SHARE`, orderID, latest).Scan(&first, &last, &hotel, &room); err != nil {
 		return err
 	}
 	if hotel != trip.Hotel || room != trip.Room || !first.AddDate(0, 0, len(trip.Nights)).Equal(last) {
@@ -114,6 +119,68 @@ func AppendQuote(ctx context.Context, tx *sql.Tx, trip model.Trip) error {
 		}
 	}
 	return saveQuote(orderWriter(ctx, tx, orderID), trip)
+}
+
+// На каждом участке поездки должно быть ровно одно место для каждого билета.
+// Уникальность позиции внутри билета обеспечивает ключ ticket_segments.
+func checkTransport(ctx context.Context, tx *sql.Tx, trip model.Trip) error {
+	if len(trip.Segments) < 2 {
+		return model.ErrInvalidState
+	}
+	children := make(map[string]bool, len(trip.Slots))
+	for _, slot := range trip.Slots {
+		children[slot.ID] = slot.Child
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT t.service_id, t.slot_id, o.category, ts.position, ts.seat,
+		s.segment_id, s.transport, s.origin, s.destination, s.departure_utc, s.arrival_utc, s.from_zone, s.to_zone,
+		COALESCE(f.flight_number, r.train_number, '')
+		FROM tickets t
+		JOIN order_slots o USING (order_id, slot_id)
+		JOIN ticket_segments ts USING (order_id, service_id)
+		JOIN segments s USING (order_id, segment_id)
+		LEFT JOIN flight_segments f USING (order_id, segment_id)
+		LEFT JOIN rail_segments r USING (order_id, segment_id)
+		WHERE t.order_id=? FOR SHARE`, trip.OrderID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	count := 0
+	for rows.Next() {
+		var service, slot, category, seat, fromZone, toZone string
+		var position int
+		var stored model.Segment
+		if err := rows.Scan(&service, &slot, &category, &position, &seat,
+			&stored.ID, &stored.Kind, &stored.From, &stored.To, &stored.Departure, &stored.Arrival,
+			&fromZone, &toZone, &stored.Number); err != nil {
+			return err
+		}
+		child, ok := children[slot]
+		if !ok || child != (category == "child") || service != "ticket-"+slot || position < 1 || position > len(trip.Segments) {
+			return model.ErrInvalidState
+		}
+		s := trip.Segments[position-1]
+		if s.ID != stored.ID || s.Kind != stored.Kind || s.From != stored.From || s.To != stored.To ||
+			stored.Number == "" || s.Number != stored.Number ||
+			!segmentTime(s.Departure).Equal(stored.Departure) || !segmentTime(s.Arrival).Equal(stored.Arrival) ||
+			s.Departure.Format("-07:00") != fromZone || s.Arrival.Format("-07:00") != toZone ||
+			len(s.Seats) != len(trip.Slots) || s.Seats[slot] != seat {
+			return model.ErrInvalidState
+		}
+		count++
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if count != len(trip.Slots)*len(trip.Segments) {
+		return model.ErrInvalidState
+	}
+	return nil
+}
+
+// В segments время хранится в UTC с точностью DATETIME(6).
+func segmentTime(t time.Time) time.Time {
+	return t.UTC().Truncate(time.Microsecond)
 }
 
 const addSlot = `INSERT INTO service_slots (order_id, service_id, slot_id) VALUES (?, ?, ?)`
@@ -132,7 +199,7 @@ func saveTickets(insert orderInsert, trip model.Trip) error {
 	for i, s := range trip.Segments {
 		if err := insert(`INSERT INTO segments (order_id, segment_id, transport, origin, destination,
 			departure_utc, arrival_utc, from_zone, to_zone) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			s.ID, s.Kind, s.From, s.To, s.Departure.UTC(), s.Arrival.UTC(),
+			s.ID, s.Kind, s.From, s.To, segmentTime(s.Departure), segmentTime(s.Arrival),
 			s.Departure.Format("-07:00"), s.Arrival.Format("-07:00")); err != nil {
 			return err
 		}

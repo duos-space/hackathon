@@ -101,6 +101,7 @@ jobs:
           docker compose run --rm migrate
           docker compose run --rm migrate
           health ready sessions
+          sh scripts/check-order-access.sh
           query() {
             docker compose exec -T db sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" mysql --protocol=TCP -h 127.0.0.1 -u "$MYSQL_USER" "$MYSQL_DATABASE" -BN'
           }
