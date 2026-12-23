@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react'
 import { AppShell } from '@/components/AppShell'
 import { ConnectionStatus, type ConnectionState } from '@/components/ConnectionStatus'
-import { SearchScreen } from '@/features/search/SearchScreen'
+import { AdventurePage } from '@/pages/AdventurePage'
 
 export function App() {
-  const search = new URLSearchParams(window.location.search).has('search')
-  return <AppShell>{search ? <SearchScreen /> : <HealthCheck />}</AppShell>
+  const diagnostics = new URLSearchParams(window.location.search).has('health')
+  return diagnostics ? <AppShell><HealthCheck /></AppShell> : <AdventurePage />
 }
 
 function HealthCheck() {

@@ -1,7 +1,12 @@
 import { act, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { expect, it, vi } from 'vitest'
+import { beforeEach, expect, it, vi } from 'vitest'
 import { App } from './App'
+
+beforeEach(() => {
+  window.history.replaceState(null, '', '/?health')
+  return () => window.history.replaceState(null, '', '/')
+})
 
 const ready = () => Response.json({ status: 'ok' })
 
@@ -16,7 +21,7 @@ it('проверяет готовность без создания игрово
     expect.objectContaining({ cache: 'no-store', signal: expect.any(AbortSignal) }),
   )
   expect(await screen.findByText('Все готово к поездке')).toBeVisible()
-  expect(screen.getByRole('link', { name: 'Заполнить анкету' })).toHaveAttribute('href', '?search')
+  expect(screen.getByRole('link', { name: 'Открыть поездку' })).toHaveAttribute('href', '/')
   expect(screen.queryByRole('alert')).not.toBeInTheDocument()
 })
 
@@ -31,7 +36,7 @@ it.each([
   render(<App />)
 
   expect(await screen.findByRole('alert')).toHaveTextContent('Сервис временно недоступен')
-  expect(screen.queryByRole('link', { name: 'Заполнить анкету' })).toBeNull()
+  expect(screen.queryByRole('link', { name: 'Открыть поездку' })).toBeNull()
   expect(screen.getByRole('button', { name: 'Попробовать снова' })).toBeEnabled()
 })
 

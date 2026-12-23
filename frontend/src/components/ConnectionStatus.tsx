@@ -54,7 +54,7 @@ export function ConnectionStatus({ state, onRetry }: ConnectionStatusProps) {
       </div>
       {state.status === 'ready' && (
         <Button asChild className="mt-5">
-          <a href="?search">Заполнить анкету</a>
+          <a href="/">Открыть поездку</a>
         </Button>
       )}
       <Button
