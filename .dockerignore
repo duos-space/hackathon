@@ -18,6 +18,9 @@
 !docs/api/fixtures/started.json
 !docs/api/fixtures/travelling.json
 !docs/api/fixtures/finished.json
+!docs/api/fixtures/mvp/trip.json
+!docs/api/fixtures/mvp/partial.json
+!docs/api/fixtures/mvp/cases.json
 
 **/.git
 **/.gitkeep
