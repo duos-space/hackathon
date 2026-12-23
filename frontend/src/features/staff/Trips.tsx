@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { ChevronLeft, FileText, Hotel, Ticket } from 'lucide-react'
+import { readOriginal } from '@/api/original'
 import type { Actions } from './StaffScreen'
 import { pathId, request, type Page } from './staffApi'
 import {
@@ -63,11 +64,10 @@ function CardView({ card, actions, replace }: { card: Card; actions: Actions; re
     if (!order || !showPrivate) return
     run(async () => {
       const path = '/orders/' + pathId(order.orderId) + '/documents/' + pathId(doc.documentId) + '/versions/' + doc.version
-      const file = await (await request(access, path)).blob()
-      if (!file.size) throw new Error()
-      if (file.type === 'application/pdf') setOriginal(file)
-      else if (/^text\/plain(?:;\s*charset=utf-8)?$/.test(file.type)) setOriginal(await file.text())
-      else throw new Error()
+      const { file, pdf } = await readOriginal(await request(access, path))
+      const original = pdf ? file : await file.text()
+      access.signal.throwIfAborted()
+      setOriginal(original)
     })
   }
 
