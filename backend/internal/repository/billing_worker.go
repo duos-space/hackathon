@@ -67,9 +67,7 @@ func (b Billing) Run(ctx context.Context, wake <-chan struct{}) {
 // При остановке сразу после решения об отмене у платежа уже нет next_check.
 // Доставляем в поддержку незавершенные снятия независимо от очереди провайдера.
 func (b Billing) recoverReleases(ctx context.Context) error {
-	rows, err := b.DB.QueryContext(ctx, `SELECT DISTINCT p.payment_id,p.order_id FROM checkout_holds h
- JOIN payments p USING(order_id)
- WHERE h.state='releasing' AND p.status IN ('failed','refund_pending','refunded')
+	rows, err := b.DB.QueryContext(ctx, `SELECT p.payment_id,p.order_id `+releasingPayment+`
  AND NOT EXISTS(SELECT 1 FROM payment_events e WHERE e.payment_id=p.payment_id AND e.status='release_unknown')
  LIMIT 16`)
 	if err != nil {

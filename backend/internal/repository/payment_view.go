@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
-	"time"
+	"strings"
 
 	"github.com/duos-space/hackathon/backend/internal/checkout"
 	"github.com/duos-space/hackathon/backend/internal/notification"
@@ -32,18 +32,18 @@ func (p Profile) paymentView(o order, history []checkout.Event) (any, error) {
 	var paid, refunded int64
 	if payment.Status != "failed" && payment.Status != "pending" && payment.Status != "checking" {
 		paid = payment.Amount
-		// При смене версии до выписки показываем исходные оплаченные позиции.
-		if payment.Version != o.Trip.Quote.Version {
-			var raw []byte
-			if err = p.tx.QueryRowContext(p.ctx, "SELECT snapshot FROM checkout_versions WHERE order_id=? AND quote_version=?", o.OrderID, payment.Version).Scan(&raw); err != nil {
-				return nil, err
-			}
-			var original checkout.Snapshot
-			if err = json.Unmarshal(raw, &original); err != nil {
-				return nil, err
-			}
-			o.Snapshot = original
+	}
+	// До решения по операции показываем именно согласованные позиции.
+	if payment.Status != "failed" && payment.Version != o.Trip.Quote.Version {
+		var raw []byte
+		if err = p.tx.QueryRowContext(p.ctx, "SELECT snapshot FROM checkout_versions WHERE order_id=? AND quote_version=?", o.OrderID, payment.Version).Scan(&raw); err != nil {
+			return nil, err
 		}
+		var original checkout.Snapshot
+		if err = json.Unmarshal(raw, &original); err != nil {
+			return nil, err
+		}
+		o.Snapshot = original
 	}
 	view, err := p.issuanceView(o, history)
 	if err != nil {
@@ -92,55 +92,21 @@ func (p Profile) paymentView(o order, history []checkout.Event) (any, error) {
 		return nil, err
 	}
 	view["refunds"], view["paidKopecks"], view["refundedKopecks"], view["balanceKopecks"] = refunds, paid, refunded, paid-refunded
-	events, err := p.tx.QueryContext(p.ctx, `SELECT event_id,kind,e.status,action,occurred_at FROM payment_events e
- JOIN payments p USING(payment_id) WHERE p.order_id=? ORDER BY occurred_at,event_id`, o.OrderID)
+	notes, loaded := view["notifications"].([]notification.Notification)
+	if !loaded {
+		notes, err = notification.History(p.ctx, p.tx, o.OrderID, p.owner)
+	}
 	if err != nil {
 		return nil, err
 	}
-	defer events.Close()
-	notes, _ := view["notifications"].([]notification.Notification)
-	if notes == nil {
-		notes = []notification.Notification{}
-	}
-	for events.Next() {
-		var id, kind, status, action string
-		var at time.Time
-		if err = events.Scan(&id, &kind, &status, &action, &at); err != nil {
-			return nil, err
+	for _, note := range notes {
+		// Уведомления выписки не заменяют последнюю запись статуса заказа.
+		if strings.HasPrefix(note.EventID, o.OrderID+"-") {
+			continue
 		}
-		label := paymentLabel(kind, status)
-		if action == "new_search" {
-			action = "Подобрать поездку заново"
-		} else {
-			action = "Проверить заказ"
-		}
-		notes = append(notes, notification.Notification{EventID: id, Kind: kind, Status: label, Action: action, OccurredAt: at, Deliveries: []notification.Delivery{}})
-		history = append(history, checkout.Event{Status: kind + "_" + status, Time: at})
+		history = append(history, checkout.Event{Status: note.Status, Time: note.OccurredAt})
 	}
 	slices.SortStableFunc(history, func(a, b checkout.Event) int { return a.Time.Compare(b.Time) })
-	slices.SortStableFunc(notes, func(a, b notification.Notification) int { return a.OccurredAt.Compare(b.OccurredAt) })
 	view["notifications"], view["history"] = notes, history
-	return view, events.Err()
-}
-
-func paymentLabel(kind, status string) string {
-	switch status {
-	case "confirmed":
-		if kind == "refund" {
-			return "Возврат подтвержден"
-		}
-		return "Оплачено"
-	case "failed":
-		return "Оплата отклонена"
-	case "reservation_changed":
-		return "Оформление отменено. Срок брони истек или условия изменились"
-	case "refund_pending":
-		return "Возврат в обработке"
-	case "release_unknown":
-		return "Поддержка проверяет снятие брони"
-	case "refund_unconfirmed":
-		return "Поддержка проверяет возврат"
-	default:
-		return "Поддержка проверяет операцию"
-	}
+	return view, nil
 }

@@ -10,6 +10,7 @@ import (
 
 	"github.com/duos-space/hackathon/backend/internal/checkout"
 	"github.com/duos-space/hackathon/backend/internal/model"
+	"github.com/duos-space/hackathon/backend/internal/notification"
 	"github.com/duos-space/hackathon/backend/internal/payments"
 )
 
@@ -68,8 +69,12 @@ func (b Billing) Start(ctx context.Context, token [32]byte, key, id string, a ch
 	return result, err
 }
 
-const paymentFields = `SELECT payment_id,quote_version,amount_kopecks,status,IF(status='pending' AND EXISTS(SELECT 1 FROM checkout_holds h WHERE h.order_id=payments.order_id AND h.state='held'
- AND h.deadline>UTC_TIMESTAMP(6)),COALESCE(checkout_url,''),'') FROM payments`
+const paymentFields = `SELECT payment_id,quote_version,amount_kopecks,status,IF(status='pending'
+ AND NOT EXISTS(SELECT 1 FROM quotes q WHERE q.order_id=payments.order_id AND q.quote_version>payments.quote_version)
+ AND EXISTS(SELECT 1 FROM checkout_holds h JOIN checkout_versions v USING(order_id)
+ WHERE v.order_id=payments.order_id AND v.quote_version=payments.quote_version
+ AND h.booking_id=v.snapshot->>'$.BookingID' AND h.state='held' AND h.deadline>UTC_TIMESTAMP(6)),
+ COALESCE(checkout_url,''),'') FROM payments`
 
 func scanPayment(row *sql.Row, p *Payment) error {
 	p.Currency = "RUB"
@@ -224,9 +229,16 @@ func (b Billing) releaseOrRefer(ctx context.Context, op operation) error {
 	return b.checkRelease(ctx, op)
 }
 
+// После отказа владелец может повторно забронировать тот же заказ.
+// Поддержка получает обращение только по брони конкретного платежа.
+const releasingPayment = ` FROM payments p
+ JOIN checkout_versions v USING(order_id,quote_version)
+ JOIN checkout_holds h ON h.order_id=p.order_id AND h.booking_id=v.snapshot->>'$.BookingID'
+ WHERE h.state='releasing' AND p.status IN ('failed','refund_pending','refunded')`
+
 func (b Billing) checkRelease(ctx context.Context, op operation) error {
 	var pending bool
-	if err := b.DB.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM checkout_holds WHERE order_id=? AND state='releasing')", op.OrderID).Scan(&pending); err != nil {
+	if err := b.DB.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 "+releasingPayment+" AND p.payment_id=?)", op.payment).Scan(&pending); err != nil {
 		return err
 	}
 	if pending {
@@ -238,7 +250,26 @@ func (b Billing) checkRelease(ctx context.Context, op operation) error {
 func event(ctx context.Context, tx *sql.Tx, op operation, kind, status, action string) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO payment_events(event_id,payment_id,operation_id,kind,status,action)
  VALUES(?,?,?,?,?,?) ON DUPLICATE KEY UPDATE event_id=event_id`, newID(), op.payment, op.Key, kind, status, action)
-	if err != nil || kind != "support" {
+	if err != nil {
+		return err
+	}
+	var message notification.Event
+	err = tx.QueryRowContext(ctx, `SELECT t.order_id,t.account_id,e.event_id,e.occurred_at
+ FROM payment_events e JOIN payments p USING(payment_id) JOIN account_trips t USING(order_id)
+ WHERE e.operation_id=? AND e.kind=? AND e.status=?`, op.Key, kind, status).Scan(&message.OrderID, &message.RecipientID, &message.EventID, &message.OccurredAt)
+	if err != nil {
+		return err
+	}
+	message.Type = status
+	switch {
+	case kind == "payment" && status == "confirmed":
+		message.Type = "paid"
+	case kind == "payment" && status == "failed":
+		message.Type = "payment_failed"
+	case kind == "refund" && status == "confirmed":
+		message.Type = "refunded"
+	}
+	if err = notification.Record(ctx, tx, message); err != nil || kind != "support" {
 		return err
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO manager_case_assignments(case_id)

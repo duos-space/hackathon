@@ -215,7 +215,13 @@ func checkCheckout(t *testing.T, outcome string) {
 		t.Fatal("неполный маршрут")
 	}
 	name, password := rand.Text(), rand.Text()
-	request("POST", "/accounts", fmt.Sprintf(`{"login":%q,"password":%q,"guestRevision":2}`, name, password), "", 200, &account)
+	if strings.HasPrefix(outcome, "payment-") {
+		var sessionCookie *http.Cookie
+		account, sessionCookie = paymentOwner(t, db, hash, repository.Sessions{DB: db, ValidState: (service.Adventure{Catalog: versions, Inventory: holds.source}).ValidState})
+		cookies = append(cookies, sessionCookie)
+	} else {
+		request("POST", "/accounts", fmt.Sprintf(`{"login":%q,"password":%q,"guestRevision":2}`, name, password), "", 200, &account)
+	}
 	var trip service.TripView
 	path := "/trips/" + account.TripID
 	request("GET", path, "", "", 200, &trip)
@@ -336,7 +342,16 @@ func checkCheckout(t *testing.T, outcome string) {
 		provider := &testProvider{}
 		var b repository.Billing
 		api, b = billingRoutes(db, versions, holds.source, config.DefaultLimits(), holds, provider, make(chan struct{}, 1))
-		checkPayment(t, b, provider, holds, token, id, order.Quote.TotalKopecks, outcome, request)
+		checkPayment(t, b, provider, holds, token, id, order.Quote.TotalKopecks, outcome, request, func() {
+			if outcome != "payment-issue" {
+				return
+			}
+			var current paidOrder
+			request("POST", tripPath+"/orders", agree, "draft", 200, &current)
+			if current.Payment.Status != "refunded" || current.Payment.URL != "" {
+				t.Fatal("повтор согласования вернул устаревший снимок")
+			}
+		})
 		return
 	}
 	request("POST", path+"/payments", body, "pay", 503, nil)

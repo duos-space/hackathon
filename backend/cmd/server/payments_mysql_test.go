@@ -2,18 +2,56 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"sync"
 	"testing"
 
 	"github.com/duos-space/hackathon/backend/internal/checkout"
 	"github.com/duos-space/hackathon/backend/internal/inventory"
+	"github.com/duos-space/hackathon/backend/internal/model"
 	"github.com/duos-space/hackathon/backend/internal/payments"
 	"github.com/duos-space/hackathon/backend/internal/repository"
 )
+
+// Для матрицы платежей нужен уже авторизованный владелец. Регистрация
+// через HTTP отдельно проверяется в TestMySQLAccounts и TestMySQLCheckout.
+func paymentOwner(t *testing.T, db *sql.DB, guest [32]byte, games repository.Sessions) (model.AccountSession, *http.Cookie) {
+	t.Helper()
+	ctx := t.Context()
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	var account model.AccountSession
+	account.AccountID, err = (repository.Accounts{}).CreateAccount(ctx, tx, rand.Text(), []byte("disabled"), "user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	account.TripID, err = games.Bind(ctx, tx, guest, 2, account.AccountID, [32]byte{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var random [32]byte
+	rand.Read(random[:])
+	value := base64.RawURLEncoding.EncodeToString(random[:])
+	hash := sha256.Sum256([]byte(value))
+	if _, err = tx.ExecContext(ctx, `INSERT INTO account_sessions(token_hash,account_id,trip_id,offline_binding,expires_at,idle_expires_at)
+ VALUES(?,?,?,LOWER(HEX(RANDOM_BYTES(16))),UTC_TIMESTAMP(6)+INTERVAL 1 HOUR,UTC_TIMESTAMP(6)+INTERVAL 1 HOUR)`, hash[:], account.AccountID, account.TripID); err != nil {
+		t.Fatal(err)
+	}
+	if err = tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	return account, &http.Cookie{Name: "account_session", Value: value}
+}
 
 type testProvider struct {
 	mu     sync.Mutex
@@ -61,13 +99,14 @@ type paidOrder struct {
 	Notifications []struct{ Kind, Status string }
 }
 
-func checkPayment(t *testing.T, b repository.Billing, provider *testProvider, holds *testHolds, token [32]byte, id string, total int64, outcome string, request func(string, string, string, string, int, any)) {
+func checkPayment(t *testing.T, b repository.Billing, provider *testProvider, holds *testHolds, token [32]byte, id string, total int64, outcome string, request func(string, string, string, string, int, any), replayAgreement func()) {
 	t.Helper()
 	ctx := t.Context()
 	db := b.DB
 	path := "/orders/" + id
 	defer func() {
 		for _, q := range []string{
+			"DELETE FROM order_notifications WHERE order_id=?",
 			"DELETE a FROM manager_case_assignments a JOIN payment_events e ON e.event_id=a.case_id JOIN payments p USING(payment_id) WHERE p.order_id=?",
 			"DELETE e FROM payment_events e JOIN payments p USING(payment_id) WHERE p.order_id=?",
 			"DELETE l FROM refund_lines l JOIN payments p USING(payment_id) WHERE p.order_id=?",
@@ -121,6 +160,7 @@ func checkPayment(t *testing.T, b repository.Billing, provider *testProvider, ho
 		t.Fatal("потеря ответа или дубли", first, len(provider.calls))
 	}
 	request("POST", path+"/payments", body, "second", 409, nil)
+	request("POST", path+"/payments", fmt.Sprintf(`{"quoteVersion":2,"totalKopecks":%d,"currency":"RUB"}`, total+1), "pay", 409, nil)
 	if outcome == "payment-window" {
 		exec("UPDATE payments SET created_at=UTC_TIMESTAMP(6)-INTERVAL 24 HOUR WHERE order_id=?", id)
 		advance()
@@ -167,12 +207,22 @@ func checkPayment(t *testing.T, b repository.Billing, provider *testProvider, ho
  SELECT order_id,3,supplier_version,currency,total_kopecks,valid_until FROM quotes WHERE order_id=? AND quote_version=2`, id)
 		exec(`INSERT INTO checkout_versions(order_id,quote_version,snapshot)
  SELECT order_id,3,JSON_SET(snapshot,'$.Trip.Quote.version',3) FROM checkout_versions WHERE order_id=? AND quote_version=2`, id)
+		if read().Payment.URL != "" {
+			t.Fatal("ссылка на оплату старой версии")
+		}
 	}
 	advance()
 	o := read()
 	if outcome == "payment-failed" {
 		if o.Payment.Status != "failed" || o.PaidKopecks != 0 || o.Status != "draft" || holds.held {
 			t.Fatal("неверный отказ", o)
+		}
+		// Снятие другой брони этого заказа не относится к старому отказу.
+		exec(`INSERT INTO checkout_holds(booking_id,order_id,state,deadline)
+ VALUES(REPLACE(UUID(),'-',''),?,'releasing',UTC_TIMESTAMP(6))`, id)
+		advance()
+		if len(o.Notifications) != 2 || len(read().Notifications) != len(o.Notifications) {
+			t.Fatal("лишнее обращение по другой брони")
 		}
 		return
 	}
@@ -194,6 +244,24 @@ func checkPayment(t *testing.T, b repository.Billing, provider *testProvider, ho
 		}
 		if outcome == "payment-unknown" {
 			checkJobCount(t, db, id, 4)
+			exec("UPDATE issuance_jobs SET deadline=UTC_TIMESTAMP(6)+INTERVAL 5 MINUTE WHERE order_id=?", id)
+			queue := repository.Issuance{Accounts: b.Accounts, Supplier: holds}
+			for range 4 {
+				if done, err := queue.ProcessOne(ctx); !done || err != nil {
+					t.Fatal("выписка после подтверждения", err)
+				}
+			}
+			current := read()
+			if current.Status != "partial" || current.Payment.Status != "confirmed" || current.PaidKopecks != total || current.BalanceKopecks != total {
+				t.Fatal("при выписке потерян платеж")
+			}
+			counts := map[string]int{}
+			for _, n := range current.Notifications {
+				counts[n.Kind]++
+			}
+			if len(current.Notifications) != 3 || counts["payment"] != 1 || counts["issue"] != 1 || counts["waiting"] != 1 {
+				t.Fatal("история заказа", counts)
+			}
 			return
 		}
 		refund := func(ids []string) {
@@ -227,6 +295,7 @@ func checkPayment(t *testing.T, b repository.Billing, provider *testProvider, ho
 		if full.Payment.Status != "refunded" || full.BalanceKopecks != 0 || len(full.Refunds) != 2 || full.RefundedKopecks != total {
 			t.Fatal("остаток", full)
 		}
+		replayAgreement()
 		return
 	}
 	checkJobCount(t, db, id, 0)

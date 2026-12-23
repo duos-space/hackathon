@@ -22,7 +22,7 @@ func QueueRefund(ctx context.Context, tx *sql.Tx, id string, ids []string) error
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT f.service_id,f.total_kopecks,l.refund_id IS NOT NULL
  FROM fare_lines f LEFT JOIN refund_lines l ON l.payment_id=? AND l.service_id=f.service_id
- WHERE f.order_id=? AND f.quote_version=? ORDER BY f.service_id FOR UPDATE`, id, order, version)
+ WHERE f.order_id=? AND f.quote_version=? ORDER BY f.service_id FOR SHARE`, id, order, version)
 	if err != nil {
 		return err
 	}
@@ -129,7 +129,7 @@ func (b Billing) saveRefund(ctx context.Context, op operation, r payments.Result
 		if err = event(ctx, tx, op, "refund", "confirmed", "open_order"); err != nil {
 			return err
 		}
-	} else if status != "pending" || op.expired {
+	} else if r.Status != "checking" && (status != "pending" || op.expired) {
 		if err = event(ctx, tx, op, "support", "refund_unconfirmed", "open_order"); err != nil {
 			return err
 		}
