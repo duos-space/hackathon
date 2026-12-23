@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -92,10 +93,15 @@ func checkBoarding(t *testing.T, db *sql.DB, c repository.Checkout, h *testHolds
 		return fmt.Sprintf("%s/documents/%s/versions/%d", path, key, v)
 	}
 	type state struct {
-		Readiness     checkout.Readiness
-		Documents     []checkout.Document
-		Notifications []struct{ Kind string }
-		Services      []struct{ ServiceID, Status, CaseID, Verification string }
+		TripID, OrderID, Status string
+		PaidKopecks             int64
+		Readiness               checkout.Readiness
+		Documents               []checkout.Document
+		Notifications           []struct{ Kind string }
+		Services                []struct {
+			ServiceID, Status, CaseID, Verification string
+			Details                                 struct{ Segments []struct{ Status string } }
+		}
 	}
 	read := func() state {
 		var o state
@@ -148,10 +154,33 @@ func checkBoarding(t *testing.T, db *sql.DB, c repository.Checkout, h *testHolds
 	start(409)
 	event := *now
 	game.Segments[0].BoardingAt = &event
-	if r := read().Readiness; !r.CanStart || r.Boarding != "event" {
+	current := read()
+	if r := current.Readiness; !r.CanStart || r.Boarding != "event" {
 		t.Fatal("нет допуска", r)
 	}
+	// Новый ключ проверяет текущую бронь. Повтор возвращает тот же снимок
+	// даже после сбоя поставщика, не создавая еще одну операцию.
+	var trip service.TripView
+	tripPath := "/trips/" + current.TripID
+	request("GET", tripPath, "", "", 200, &trip)
+	body := fmt.Sprintf(`{"revision":5,"routeVersion":%q,"mode":"checkout"}`, trip.Version)
+	var agreed, replayed, unavailable state
+	h.beforeLookup = func() { read() }
+	request("POST", tripPath+"/orders", body, "issued", 200, &agreed)
+	if current.PaidKopecks == 0 || len(current.Documents) != 4 || !reflect.DeepEqual(current, agreed) {
+		t.Errorf("повторное согласование: оплата %d, документов %d, готовность %v", agreed.PaidKopecks, len(agreed.Documents), agreed.Readiness)
+	}
 	h.scenario = "unknown"
+	h.beforeLookup = func() { t.Fatal("повтор с тем же ключом обратился к поставщику") }
+	request("POST", tripPath+"/orders", body, "issued", 200, &replayed)
+	h.beforeLookup = nil
+	if !reflect.DeepEqual(agreed, replayed) {
+		t.Error("изменен сохраненный ответ")
+	}
+	request("POST", tripPath+"/orders", body, "issued-failed", 200, &unavailable)
+	if unavailable.PaidKopecks != current.PaidKopecks || unavailable.Readiness.CanStart || len(unavailable.Documents) != 0 || len(unavailable.Notifications) == 0 {
+		t.Error("нет сверки с новым ключом после отказа поставщика")
+	}
 	start(409)
 	request("GET", old, "", "", 403, nil)
 	failed := read()
@@ -163,6 +192,14 @@ func checkBoarding(t *testing.T, db *sql.DB, c repository.Checkout, h *testHolds
 	}
 	if failed.Readiness.CanStart || len(failed.Documents) != 0 || support != 1 || failed.Services[0].CaseID == "" {
 		t.Fatal("нет предупреждения или повторное обращение")
+	}
+	var deadline, urgent time.Time
+	var escalated sql.NullTime
+	err := db.QueryRowContext(t.Context(), `SELECT c.deadline,n.deadline,n.manager_at
+        FROM boarding_cases c JOIN order_notifications n ON n.order_id=c.order_id AND n.event_id=CONCAT(c.case_id,'-ticket')
+        WHERE c.active_order=? AND n.event_type='ticket_problem'`, id).Scan(&deadline, &urgent, &escalated)
+	if err != nil || !deadline.Equal(urgent) || !deadline.Equal(now.Add(time.Microsecond)) || !escalated.Valid || !escalated.Time.Equal(*now) {
+		t.Errorf("срок ранней выдачи %v, обращение %v, уведомление %v, эскалация %v: %v", *now, deadline, urgent, escalated, err)
 	}
 	request("GET", "/staff/cases", "", "", 403, nil)
 	request("GET", "/staff/trips?period=current", "", "", 403, nil)
@@ -182,7 +219,29 @@ func checkBoarding(t *testing.T, db *sql.DB, c repository.Checkout, h *testHolds
 	if r := read().Readiness; !r.CanStart || r.Boarding != "schedule" {
 		t.Fatal("расписание", r)
 	}
+	usedLeg := &h.Services[1].Segments[0]
+	usedLeg.BoardingAt = &event
+	usedLeg.Status = "used"
+	checkUsage := func(want string) {
+		t.Helper()
+		for _, item := range read().Services {
+			if item.ServiceID != "ticket-slot-2" {
+				continue
+			}
+			legs := item.Details.Segments
+			if item.Verification != want || len(legs) != 2 || legs[0].Status != "used" || legs[1].Status == "used" {
+				t.Errorf("использованный участок при %s: %v, %v", want, item.Verification, legs)
+			}
+			return
+		}
+		t.Fatal("нет второго билета")
+	}
+	checkUsage("valid")
+	h.scenario = "unknown"
+	checkUsage("unknown")
+	h.scenario = ""
 	h.Services[1].Segments[1].Status = "cancelled"
+	checkUsage("invalid")
 	start(409)
 	h.Services[1].Segments[1].Status = "issued"
 	for _, status := range []string{"waiting", "cancelling"} {

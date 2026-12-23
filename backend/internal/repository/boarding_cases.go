@@ -12,6 +12,49 @@ import (
 	"github.com/duos-space/hackathon/backend/internal/notification"
 )
 
+// При общем сбое первой в заказе может идти бронь отеля. Срок выбираем
+// по всем неподтвержденным билетам, исключая уже использованные участки.
+func boardingDeadline(trip model.Trip, check checkout.Inspection) (time.Time, bool) {
+	now := check.CheckedAt.UTC()
+	var deadline time.Time
+	for id, c := range check.Services {
+		if id == "hotel" || (c.Verification != "invalid" && c.Verification != "unknown") {
+			continue
+		}
+		for i, leg := range trip.Segments {
+			if i < len(c.UsedSegments) && c.UsedSegments[i] {
+				continue
+			}
+			at := leg.Departure.UTC()
+			switch {
+			case trip.Access == "early" || trip.Access == "" && trip.EarlyDisclosure:
+				at = checkout.EarlyRelease(at.Add(-30 * time.Minute))
+			case trip.Access == "immediate":
+				at = now
+			}
+			if deadline.IsZero() || at.Before(deadline) {
+				deadline = at
+			}
+			break
+		}
+	}
+	if deadline.IsZero() {
+		// При проблеме только с проживанием сохраняем срок ближайшего рейса.
+		for _, leg := range trip.Segments {
+			if leg.Departure.After(now) {
+				deadline = leg.Departure.UTC()
+				break
+			}
+		}
+	}
+	if !deadline.After(now) {
+		// DATETIME(6) требует deadline > occurred_at. Задача менеджеру
+		// создается в той же транзакции, без ожидания следующего тика.
+		return now.Add(time.Microsecond), true
+	}
+	return deadline, false
+}
+
 func (p Profile) recordInspection(o order, check checkout.Inspection) error {
 	_, err := p.tx.ExecContext(p.ctx, `UPDATE boarding_checks SET checked_at=?,ready=?,generation=generation+1,
         next_check=DATE_ADD(UTC_TIMESTAMP(6),INTERVAL 15 SECOND) WHERE order_id=?`, check.CheckedAt, check.Readiness.CanStart, o.OrderID)
@@ -36,7 +79,8 @@ func (p Profile) recordInspection(o order, check checkout.Inspection) error {
 		}
 	}
 	var key string
-	err = p.tx.QueryRowContext(p.ctx, "SELECT case_id FROM boarding_cases WHERE active_order=? FOR UPDATE", o.OrderID).Scan(&key)
+	var previous time.Time
+	err = p.tx.QueryRowContext(p.ctx, "SELECT case_id,deadline FROM boarding_cases WHERE active_order=? FOR UPDATE", o.OrderID).Scan(&key, &previous)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
@@ -49,21 +93,20 @@ func (p Profile) recordInspection(o order, check checkout.Inspection) error {
 		}
 		return notification.Resolve(p.ctx, p.tx, o.OrderID, p.owner, key+"-ticket")
 	}
+	deadline, immediate := boardingDeadline(o.Trip, check)
 	if key != "" {
-		_, err = p.tx.ExecContext(p.ctx, "UPDATE boarding_cases SET service_id=? WHERE case_id=?", check.FailedService, key)
-		return err
+		if previous.Before(deadline) {
+			deadline = previous
+			immediate = !previous.After(check.CheckedAt)
+		}
+		_, err = p.tx.ExecContext(p.ctx, "UPDATE boarding_cases SET service_id=?,deadline=? WHERE case_id=?", check.FailedService, deadline, key)
+		if err != nil || !immediate && deadline.Equal(previous) {
+			return err
+		}
+		event.EventID, event.Deadline = key+"-ticket", deadline
+		return notification.AdvanceTicketDeadline(p.ctx, p.tx, event, immediate)
 	}
 	key = newID()
-	deadline := o.Trip.Segments[0].Departure.UTC()
-	for _, leg := range o.Trip.Segments {
-		if leg.Departure.After(check.CheckedAt) {
-			deadline = leg.Departure.UTC()
-			break
-		}
-	}
-	if !deadline.After(check.CheckedAt) {
-		deadline = check.CheckedAt.Add(time.Minute)
-	}
 	_, err = p.tx.ExecContext(p.ctx, `INSERT INTO boarding_cases(case_id,order_id,service_id,deadline,opened_at)
         VALUES(?,?,?,?,?)`, key, o.OrderID, check.FailedService, deadline, check.CheckedAt)
 	if err != nil {
@@ -75,7 +118,10 @@ func (p Profile) recordInspection(o order, check checkout.Inspection) error {
 	event.Deadline = deadline
 	event.Phone = o.DemoContact(p.owner)
 	event.Verified = event.Phone != ""
-	return record("ticket_problem", key+"-ticket")
+	if err = record("ticket_problem", key+"-ticket"); err != nil || !immediate {
+		return err
+	}
+	return notification.AdvanceTicketDeadline(p.ctx, p.tx, event, true)
 }
 
 func (p Profile) warnings(id string, view map[string]any) error {

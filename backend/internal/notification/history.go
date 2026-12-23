@@ -128,6 +128,20 @@ func Record(ctx context.Context, tx *sql.Tx, e Event) error {
 	return err
 }
 
+// AdvanceTicketDeadline приближает срок уже созданного обращения. Попытки
+// SMS не повторяем. Если времени на доставку нет, сразу создаем задачу на звонок.
+func AdvanceTicketDeadline(ctx context.Context, tx *sql.Tx, e Event, immediate bool) error {
+	_, err := tx.ExecContext(ctx, `UPDATE order_notifications n JOIN notification_deliveries d ON n.id=d.notification_id
+ SET n.deadline=LEAST(n.deadline,?),
+ n.manager_at=IF(? AND d.status<>'delivered',?,n.manager_at),
+ d.status=IF(? AND d.status='created','failed',d.status),
+ d.due_at=IF(?,NULL,LEAST(d.due_at,?))
+ WHERE n.order_id=? AND n.recipient_id=? AND n.event_id=? AND n.event_type='ticket_problem'
+ AND n.active AND n.manager_at IS NULL AND d.channel='sms'`,
+		e.Deadline.UTC(), immediate, e.OccurredAt.UTC(), immediate, immediate, e.Deadline.UTC(), e.OrderID, e.RecipientID, e.EventID)
+	return err
+}
+
 // History reads the projection for an already authorized order and recipient.
 func History(ctx context.Context, db interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)

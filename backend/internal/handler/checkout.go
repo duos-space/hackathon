@@ -59,12 +59,11 @@ func (a Accounts) orderCommand(w http.ResponseWriter, r *http.Request) (any, err
 		return nil, model.ErrInvalidInput
 	}
 	token, id, ctx := accountToken(r), r.PathValue("orderId"), r.Context()
-	var result any
+	c := repository.Checkout{Accounts: a.Store, Game: a.Game, Supplier: a.Supplier}
 	if r.Method != "POST" {
 		if !noBody(r) {
 			return nil, model.ErrInvalidInput
 		}
-		c := repository.Checkout{Accounts: a.Store, Supplier: a.Supplier}
 		return c.CheckedOrder(ctx, token, id, "", 0)
 	}
 	key, err := operationKey(r)
@@ -76,14 +75,8 @@ func (a Accounts) orderCommand(w http.ResponseWriter, r *http.Request) (any, err
 		if err = decodeAccount(w, r, parameters{"routeVersion": &in.RouteVersion, "revision": &in.Revision, "mode": &in.Mode}); err != nil {
 			return nil, err
 		}
-		err = a.Store.WithProfile(ctx, token, func(p repository.Profile) error {
-			var e error
-			result, e = p.Agree(key, in)
-			return e
-		})
-		return result, err
+		return c.Agree(ctx, token, key, in)
 	}
-	c := repository.Checkout{Accounts: a.Store, Game: a.Game, Supplier: a.Supplier}
 	if strings.HasSuffix(r.URL.Path, "/payments") {
 		var in checkout.Approval
 		if err = decodeAccount(w, r, parameters{"quoteVersion": &in.Version, "totalKopecks": &in.Total, "currency": &in.Currency}); err != nil {

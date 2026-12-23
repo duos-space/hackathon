@@ -6,6 +6,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/duos-space/hackathon/backend/internal/checkout"
 	"github.com/duos-space/hackathon/backend/internal/inventory"
 	"github.com/duos-space/hackathon/backend/internal/model"
 )
@@ -89,13 +90,8 @@ func (c Checkout) readChecked(ctx context.Context, token [32]byte, id, document 
 				// Даже при отказе записываем отзыв версии и обращение.
 				return nil
 			}
-			view, err := p.orderView(o)
-			if err != nil {
-				return err
-			}
-			check.Apply(view)
-			result = view
-			return p.warnings(id, view)
+			result, err = p.checkedView(o, check)
+			return err
 		})
 	}
 	if err != nil {
@@ -105,6 +101,15 @@ func (c Checkout) readChecked(ctx context.Context, token [32]byte, id, document 
 		return nil, model.ErrForbidden
 	}
 	return result, nil
+}
+
+func (p Profile) checkedView(o order, check checkout.Inspection) (map[string]any, error) {
+	view, err := p.orderView(o)
+	if err != nil {
+		return nil, err
+	}
+	check.Apply(view)
+	return view, p.warnings(o.OrderID, view)
 }
 
 // Сверка без активного клиента после выписки и перед отправлением.

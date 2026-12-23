@@ -88,22 +88,24 @@ func (p Profile) inspect(o order, q *probe) (checkout.Inspection, error) {
 			if q.unavailable {
 				c.Verification = "unknown"
 			}
-			if found && record.matches(o, id, s) {
-				if id != "hotel" {
-					ok, err := p.matchUsage(o.OrderID, id, s)
-					if err != nil {
-						return empty, err
-					}
-					if !ok {
-						break
-					}
+			if id != "hotel" {
+				c.UsedSegments = make([]bool, len(o.Trip.Segments))
+				ok, err := p.matchUsage(o.OrderID, id, s, c.UsedSegments)
+				if err != nil {
+					return empty, err
 				}
+				if !ok {
+					break
+				}
+			}
+			if found && record.matches(o, id, s) {
 				var docs []checkout.Document
 				var valid bool
 				docs, valid, err = p.saveOriginals(o, id, record, s, now)
 				if valid && record.status != "cancelling" {
-					for _, leg := range s.Segments {
+					for i, leg := range s.Segments {
 						if leg.Status == "used" {
+							c.UsedSegments[i] = true
 							if _, err = p.tx.ExecContext(p.ctx, `UPDATE ticket_segments SET status='used'
                                 WHERE order_id=? AND service_id=? AND segment_id=? AND status<>'used'`, o.OrderID, id, leg.ID); err != nil {
 								return empty, err
@@ -114,7 +116,7 @@ func (p Profile) inspect(o order, q *probe) (checkout.Inspection, error) {
 						if _, err = p.tx.ExecContext(p.ctx, "UPDATE services SET status='used' WHERE order_id=? AND service_id=?", o.OrderID, id); err != nil {
 							return empty, err
 						}
-						c = checkout.Check{Status: "used", Verification: "pending"}
+						c.Status, c.Verification = "used", "pending"
 						err = p.revoke(o.OrderID, id, now)
 						break
 					}
@@ -218,35 +220,38 @@ func (r serviceRecord) matches(o order, id string, s inventory.ReservedService) 
 
 // Уже использованный участок нельзя заново открыть запоздалым ответом
 // или обменом билета. Выписка может оставить исходный статус draft.
-func (p Profile) matchUsage(orderID, serviceID string, s inventory.ReservedService) (bool, error) {
+func (p Profile) matchUsage(orderID, serviceID string, s inventory.ReservedService, used []bool) (bool, error) {
 	rows, err := p.tx.QueryContext(p.ctx, `SELECT position,status FROM ticket_segments
         WHERE order_id=? AND service_id=? ORDER BY position FOR UPDATE`, orderID, serviceID)
 	if err != nil {
 		return false, err
 	}
 	defer rows.Close()
+	// Вычитываем все локальные статусы даже без ответа поставщика.
+	// Запрет отката не должен скрывать историю использованных участков.
 	count := 0
+	valid := len(s.Segments) == len(used)
 	for rows.Next() {
 		var pos int
 		var status string
 		if err = rows.Scan(&pos, &status); err != nil {
 			return false, err
 		}
-		if pos != count+1 || pos > len(s.Segments) {
-			return false, nil
+		count++
+		if pos != count || pos > len(used) {
+			valid = false
+			continue
 		}
 		switch status {
 		case "used":
-			if s.Segments[count].Status != "used" {
-				return false, nil
-			}
+			used[pos-1] = true
+			valid = valid && s.Segments[pos-1].Status == "used"
 		case "draft", "reserved", "issued":
 		default:
-			return false, nil
+			valid = false
 		}
-		count++
 	}
-	return count == len(s.Segments), rows.Err()
+	return valid && count == len(used), rows.Err()
 }
 
 func (p Profile) revoke(orderID, serviceID string, now time.Time) error {

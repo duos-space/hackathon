@@ -33,6 +33,7 @@ type Inspection struct {
 type Check struct {
 	Status, Verification string
 	Remote               inventory.ReservedService
+	UsedSegments         []bool
 }
 
 // У демоперевозчика посадка начинается за 20 минут до отправления.
@@ -47,11 +48,15 @@ func boarding(leg inventory.ReservedSegment, now time.Time) string {
 	return "closed"
 }
 
+func EarlyRelease(requiredAt time.Time) time.Time {
+	return requiredAt.Add(-10 * time.Minute)
+}
+
 func Available(s inventory.ReservedService, kind string, now time.Time) bool {
 	if kind == "admission" || kind == "voucher" || s.Access == "immediate" {
 		return true
 	}
-	if s.Access == "early" && (s.RequiredAt == nil || !now.Before(s.RequiredAt.Add(-10*time.Minute))) {
+	if s.Access == "early" && (s.RequiredAt == nil || !now.Before(EarlyRelease(*s.RequiredAt))) {
 		return true
 	}
 	return len(s.Segments) > 0 && boarding(s.Segments[0], now) != "closed"
@@ -124,14 +129,15 @@ func (r Inspection) Apply(view map[string]any) {
 		details := item["details"].(object)
 		if legs, ok := details["segments"].([]object); ok {
 			for i, l := range legs {
-				switch c.Status {
-				case "cancelled", "used":
+				switch {
+				case i < len(c.UsedSegments) && c.UsedSegments[i]:
+					l["status"] = "used"
+				case c.Status == "cancelled" || c.Status == "used":
 					l["status"] = c.Status
+				case c.Verification == "valid":
+					l["status"] = c.Remote.Segments[i].Status
 				default:
 					l["status"] = "reserved"
-				}
-				if c.Verification == "valid" {
-					l["status"] = c.Remote.Segments[i].Status
 				}
 			}
 		}
