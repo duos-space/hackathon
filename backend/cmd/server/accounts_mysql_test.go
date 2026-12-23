@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -266,6 +267,82 @@ func TestMySQLAccounts(t *testing.T) {
 	for _, reason := range []string{"logout", "expiry", "switch"} {
 		checkDetached(reason)
 	}
+	// Удерживаем поездку, чтобы первый запрос остановился после блокировки игры.
+	// SKIP LOCKED проверяет занятость существующих строк без ожидания InnoDB.
+	waitLocked := func(query string, key any) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			var n int
+			err := db.QueryRowContext(ctx, query+" FOR UPDATE SKIP LOCKED", key).Scan(&n)
+			if err == sql.ErrNoRows {
+				return
+			}
+			if err != nil || time.Now().After(deadline) {
+				t.Fatalf("не дождались блокировки %s: %v", query, err)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	raceRestart := func(loginFirst bool) {
+		guest, generation := revealed()
+		defer removeGame(guest)
+		body := credentials(win.name, true)
+		initial := request("POST", "/session", body, generation, guest)
+		auth, owner := cookie(initial), read(initial)
+		barrier, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer barrier.Rollback()
+		var n int
+		if err := barrier.QueryRowContext(ctx, "SELECT 1 FROM account_trips WHERE id=? FOR UPDATE", owner.TripID).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		login, reset := make(chan *httptest.ResponseRecorder, 1), make(chan *httptest.ResponseRecorder, 1)
+		rebind := func() { login <- request("POST", "/session", body, generation, guest, auth) }
+		restart := func() { reset <- request("POST", "/adventure/restart", `{"revision":2}`, generation, guest, auth) }
+		first, second := rebind, restart
+		if !loginFirst {
+			first, second = restart, rebind
+		}
+		go first()
+		key := sha256.Sum256([]byte(guest.Value))
+		waitLocked("SELECT 1 FROM adventures WHERE session_hash=?", key[:])
+		token := sha256.Sum256([]byte(auth.Value))
+		err = db.QueryRowContext(ctx, "SELECT 1 FROM account_sessions WHERE token_hash=? FOR UPDATE SKIP LOCKED", token[:]).Scan(&n)
+		if err != sql.ErrNoRows {
+			t.Errorf("игра заблокирована раньше сессии: %v", err)
+		}
+		go second()
+		if !loginFirst {
+			waitLocked("SELECT 1 FROM accounts WHERE id=?", owner.AccountID)
+		}
+		if err := barrier.Rollback(); err != nil {
+			t.Fatal(err)
+		}
+		entry, command := <-login, <-reset
+		if loginFirst {
+			check(command, 401)
+			if !strings.Contains(command.Body.String(), "session_required") {
+				t.Fatal("сброс со старой парой cookie должен потребовать вход")
+			}
+			if read(entry).TripID != owner.TripID {
+				t.Fatal("повторный вход изменил поездку")
+			}
+			check(request("GET", "/session", "", "", auth), 401)
+			check(request("POST", "/adventure/start", `{"revision":2}`, generation, guest, cookie(entry)), 200)
+		} else {
+			check(command, 200)
+			check(entry, 409)
+			if len(entry.Result().Cookies()) != 0 || !strings.Contains(entry.Body.String(), "revision_conflict") {
+				t.Fatal("после сброса вход со старой ревизией должен вернуть конфликт без ротации")
+			}
+			check(request("GET", "/session", "", "", auth), 200)
+		}
+	}
+	raceRestart(true)
+	raceRestart(false)
 	otherKey := sha256.Sum256([]byte(other.Value))
 	exec("UPDATE account_sessions SET idle_expires_at=UTC_TIMESTAMP(6) WHERE token_hash=?", otherKey[:])
 	check(request("POST", "/session/activity", "", "", other), 401)

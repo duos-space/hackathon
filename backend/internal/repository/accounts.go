@@ -208,6 +208,9 @@ func (a Accounts) Login(ctx context.Context, in Login) (s model.AccountSession, 
 		if s.Role != "user" {
 			return s, model.ErrForbidden
 		}
+		if err := lockSessionToken(ctx, tx, in.Previous); err != nil {
+			return s, err
+		}
 		s.TripID, err = a.Games.Bind(ctx, tx, in.Guest, *in.Revision, id, in.Previous)
 		if err != nil {
 			return s, err
