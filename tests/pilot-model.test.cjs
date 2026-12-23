@@ -107,3 +107,25 @@ test('Положительный вклад в копейку на заказ с
   assert.equal(r.additional, 7650000)
   assert.equal(calculate({...p, support: 718.06}).required, null)
 })
+
+test('План запуска #41 учитывает охват и обязательства при отказе автора', () => {
+  const plan = readFileSync(join(__dirname, '../docs/requirements/pilot-launch.md'), 'utf8')
+  const rows = plan.split('\n').filter(line => line.startsWith('|'))
+    .map(line => line.split('|').slice(1, -1).map(cell => cell.trim()))
+
+  for (const [scenario, params] of [
+    ['С автором', base],
+    ['Без автора до договора', {...base, coverage: 35, barter: 0}],
+    ['Без автора после оплаты', {...base, coverage: 35}],
+  ]) {
+    const r = calculate(params)
+    const row = rows.find(([name]) => name === scenario)
+    assert.ok(row, scenario)
+    const values = row.slice(1).map(cell => Number(cell.replaceAll(' ', '').replace(',', '.')))
+    assert.deepEqual(values, [
+      params.coverage, r.pool, r.reach, r.orders, r.starts,
+      r.acquisition, r.fixed, r.variable, r.fixed + r.variable,
+    ].map(round), scenario)
+    assert.ok(r.reach < 5844, scenario)
+  }
+})
