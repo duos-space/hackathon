@@ -235,7 +235,7 @@ func TestAdvanceDuplicateCookies(t *testing.T) {
 func checkCommandDuplicateCookies(t *testing.T, method, action, body string, initial model.State, stage string, position int) {
 	t.Helper()
 	const origin = "https://demo.test"
-	for _, extra := range []string{path + "/", path + action} {
+	for _, extra := range []string{"/", path + "/", path + action} {
 		t.Run(extra, func(t *testing.T) {
 			store := &testStore{state: initial, revision: 7}
 			h := testAdventure(t, store)
@@ -316,7 +316,7 @@ func TestRestartValidation(t *testing.T) {
 		return r
 	}
 	for _, body := range []string{"", "null", "{}", "[]", `{"revision":null}`, `{"revision":-1}`,
-		`{"revision":0.5}`, `{"revision":"0"}`, `{"revision":18446744073709551616}`, `{"REVISION":0}`,
+		`{"revision":9007199254740992}`, `{"revision":0.5}`, `{"revision":"0"}`, `{"revision":18446744073709551616}`, `{"REVISION":0}`,
 		`{"revision":0,"revision":1}`, `{"revision":0,"private":1}`, `{"revision":0,`, valid + "{}", valid + "x",
 		valid + strings.Repeat(" ", maxCommandBytes-len(valid)+1)} {
 		send(t, h, request(body), 422, "validation_error")

@@ -50,7 +50,7 @@ func TestSearchValidation(t *testing.T) {
 		w := request(method, command, body, 422)
 		var problem apiError
 		if json.Unmarshal(w.Body.Bytes(), &problem) != nil || problem.Code != "validation_error" || problem.Fields[field] == "" || !reflect.DeepEqual(store.state, saved) {
-			t.Fatalf("ожидалась ошибка %s без записи, получено %s", field, w.Body.String())
+			t.Fatalf("ожидалась ошибка %s без записи", field)
 		}
 	}
 	for _, tc := range []struct {
@@ -63,7 +63,7 @@ func TestSearchValidation(t *testing.T) {
 		{"durationDays", 4}, {"durationDays", 0}, {"budgetRub", 0}, {"adults", 0}, {"children", -1},
 		{"maxTravelMinutes", 0}, {"transport", "unknown"}, {"mood", "unknown"}, {"excludedCityIds", []string{"bad"}},
 		{"visitedCityIds", []string{"tula", "tula"}}, {"excludedCityIds", []any{nil}},
-		{"children", nil}, {"adults", 1.5}, {"budgetRub", "12000"}, {"revision", -1},
+		{"children", nil}, {"adults", 1.5}, {"budgetRub", "12000"}, {"revision", -1}, {"revision", 1 << 53},
 	} {
 		var m map[string]any
 		if err := json.Unmarshal([]byte(valid), &m); err != nil {

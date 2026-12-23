@@ -147,6 +147,11 @@ func (a Adventure) command(prepare func(context.Context, parameters) action) htt
 			a.respond(w, model.Session{}, problems)
 			return
 		}
+		if revision > model.MaxRevision {
+			const message = "Ревизия не должна превышать 9007199254740991."
+			a.respond(w, model.Session{}, service.ValidationError{"revision": message, "body": message})
+			return
+		}
 		// После смены общей cookie ревизии двух разных поездок могут совпасть.
 		// Проверяем метку под блокировкой после проверки существования сессии.
 		values := r.Header.Values(generationHeader)

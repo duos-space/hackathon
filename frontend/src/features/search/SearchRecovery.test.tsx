@@ -136,6 +136,7 @@ it('после 503 и поврежденной метки сохраняет и�
   await user.click(screen.getByRole('button', { name: 'Обновить данные' }))
   expect(screen.getByLabelText('Бюджет на всех, ₽')).toHaveValue('7100')
   expect(screen.getByRole('button', { name: 'Найти направления' })).toBeEnabled()
+  expect(request.mock.calls.map(([, options]) => options?.method ?? 'GET')).toEqual(['GET', 'PUT', 'GET', 'GET'])
 })
 
 it('при явном создании сессии даже с поврежденной меткой удаляет старый черновик', async () => {
