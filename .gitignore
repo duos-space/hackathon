@@ -32,3 +32,36 @@ go.work.sum
 # Editor/IDE
 # .idea/
 # .vscode/
+
+# Local credentials, certificates and database exports
+.env.*
+!.env.example
+*.key
+*.pem
+*.p12
+*.pfx
+*.dump
+*.sql.gz
+.pgpass
+.npmrc
+.netrc
+.ssh/
+pgdata/
+
+# Local tooling and build output
+.DS_Store
+.idea/
+.vscode/
+*.log
+node_modules/
+dist/
+coverage/
+playwright-report/
+test-results/
+/backend/bin/
+/backend/server
+
+# Локальные данные MySQL
+.my.cnf
+.mylogin.cnf
+mysql_data/

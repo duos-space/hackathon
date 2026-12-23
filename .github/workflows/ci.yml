@@ -1,0 +1,89 @@
+name: Repository checks
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+    branches: [master, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Check repository and Compose
+        run: |
+          git show --check --format= HEAD
+          test -z "$(git ls-files -- '.env' '**/.env' '.env.*' '**/.env.*' ':!.env.example' ':!**/.env.example' '*.pem' '*.key' '*.p12' '*.dump' '.my.cnf' '.mylogin.cnf')"
+          sh scripts/init-env.sh
+          docker compose --profile tools config --quiet
+          python3 scripts/check-docs.py
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Validate OpenAPI
+        run: npx --yes --ignore-scripts @redocly/cli@2.12.0 lint docs/api/openapi.yaml --extends=minimal
+
+      - name: Check MySQL startup, Goose migrations and stale updates
+        run: |
+          trap 'docker compose down -v' EXIT
+          docker compose up -d --wait --wait-timeout 180 db
+          docker compose run --rm migrate
+          docker compose run --rm migrate
+          query() {
+            docker compose exec -T db sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" mysql --protocol=TCP -h 127.0.0.1 -u "$MYSQL_USER" "$MYSQL_DATABASE" -BN'
+          }
+          result=$(query <<'SQL'
+          START TRANSACTION;
+          SET @id = RANDOM_BYTES(32);
+          INSERT INTO adventures (session_hash, schema_version, catalog_version, state)
+            VALUES (@id, 1, 'ci', JSON_OBJECT('point', 0));
+          UPDATE adventures SET state = JSON_OBJECT('point', 1), revision = revision + 1
+            WHERE session_hash = @id AND revision = 0;
+          UPDATE adventures SET state = JSON_OBJECT('point', 2), revision = revision + 1
+            WHERE session_hash = @id AND revision = 0;
+          SELECT ROW_COUNT(), revision, state->>'$.point' FROM adventures WHERE session_hash = @id;
+          ROLLBACK;
+          SQL
+          )
+          test "$result" = $'0\t1\t1'
+          docker compose run --rm migrate down
+          docker compose run --rm migrate
+
+      - uses: actions/setup-go@v5
+        if: hashFiles('backend/go.mod') != ''
+        with:
+          go-version-file: backend/go.mod
+          cache: false
+
+      - name: Check Go
+        if: hashFiles('backend/go.mod') != ''
+        working-directory: backend
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            printf '%s\n' "$unformatted"
+            exit 1
+          fi
+          go vet ./...
+          go test ./...
+          go build ./...
+
+      - name: Check frontend
+        if: hashFiles('frontend/package.json') != ''
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run lint
+          npm test
+          npm run build

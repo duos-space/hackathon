@@ -1,0 +1,38 @@
+@startuml
+skinparam shadowing false
+skinparam defaultFontName SansSerif
+skinparam defaultFontSize 14
+skinparam sequenceMessageAlign center
+skinparam sequenceArrowColor #315675
+skinparam participantBackgroundColor #E0F2FE
+skinparam participantBorderColor #315675
+skinparam backgroundColor #FFFFFF
+hide footbox
+title Туту Приключение · Выпуск и показ
+actor "Автор" as Author
+participant "GitHub" as GH
+participant "Yandex Cloud" as Main #DBEAFE
+participant "Northflank" as Reserve #FEF3C7
+actor "Второй участник" as Reviewer
+Author -> GH : PR в master
+GH -> GH : CI с MySQL 8.4
+Reviewer -> GH : Ревью
+Author -> GH : Слияние с разрешения
+GH --> Author : Проверенный SHA
+group Подготовка до сдачи
+  Author -> Main : Миграции MySQL и сборка с каталогом
+  Author -> Reserve : Те же миграции и сборка, отдельная БД
+  Reviewer -> Main : От анкеты до финала
+  Reviewer -> Reserve : Прогон без основного домена
+  Reviewer --> Author : Результаты проверки обоих стендов
+end
+group Демонстрация
+  Author -> Main : Открыть основную ссылку
+  alt Основной сценарий доступен
+    Main --> Author : Продолжить поездку
+  else Подтвержден сбой
+    Author -> Reserve : Вручную открыть резервную ссылку
+    Reserve --> Author : Новая сессия и анкета
+  end
+end
+@enduml
