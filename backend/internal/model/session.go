@@ -1,0 +1,81 @@
+package model
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+)
+
+var (
+	ErrSessionRequired   = errors.New("сессия не найдена")
+	ErrRevisionConflict  = errors.New("ревизия изменилась")
+	ErrActionUnavailable = errors.New("действие недоступно")
+	ErrInvalidState      = errors.New("неподдерживаемое состояние приключения")
+)
+
+type Envelope struct {
+	ID             string `json:"id"`
+	CatalogOfferID string `json:"catalogOfferId"`
+}
+
+type Selection struct {
+	Search    Search     `json:"search"`
+	Envelopes []Envelope `json:"envelopes"`
+}
+
+// State хранит только изменяемую часть игры. Ревизия и версии лежат в столбцах MySQL.
+type State struct {
+	Selection *Selection `json:"selection,omitempty"`
+	Stage     string     `json:"stage"`
+	Position  int        `json:"position"`
+	RouteID   string     `json:"routeId,omitempty"`
+}
+
+func InitialState() State {
+	return State{Stage: "form"}
+}
+
+// DecodeState проверяет обязательные поля и не дает потерять неизвестные данные
+// при чтении более новой записи старой сборкой. MySQL хранит JSON с уникальными ключами.
+func DecodeState(data []byte) (State, error) {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(data, &fields) != nil || fields["stage"] == nil || fields["position"] == nil {
+		return State{}, ErrInvalidState
+	}
+	for key, value := range fields {
+		if string(value) == "null" || (key != "stage" && key != "position" && key != "routeId" && key != "selection") {
+			return State{}, ErrInvalidState
+		}
+	}
+	var state State
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&state) != nil || (fields["routeId"] != nil && state.RouteID == "") {
+		return State{}, ErrInvalidState
+	}
+	// Ноль детей допустим, но пропуск поля или null не равны нулю.
+	if state.Selection != nil {
+		var saved struct {
+			Search struct {
+				Children *int `json:"children"`
+			} `json:"search"`
+		}
+		if json.Unmarshal(fields["selection"], &saved) != nil || saved.Search.Children == nil {
+			return State{}, ErrInvalidState
+		}
+	}
+	return state, nil
+}
+
+type Session struct {
+	CatalogVersion string
+	Revision       uint64
+	State          State
+}
+
+// Command выполняется под блокировкой строки. Ошибка отменяет всю команду.
+type Command func(Session) (State, error)
+
+func Restart(Session) (State, error) {
+	return InitialState(), nil
+}

@@ -1,13 +1,16 @@
 import { canSend, isText, parseAdventure, resultStage, type Adventure, type Command } from './adventure'
+import { readAdventure, WebLocksUnavailable } from './session'
 import type { Errors } from './search'
 
 const endpoint = '/api/v1/adventure'
+const generationHeader = 'X-Adventure-Generation'
 type Pending = 'read' | Command['action'] | null
 type Snapshot = {
   adventure?: Adventure
   pending: Pending
   warning: string
-  adventureVersion: number
+  sessionVersion: number
+  tripVersion: number
   paused: boolean
 }
 
@@ -54,8 +57,9 @@ function failureMessage(action?: Command['action']) {
 }
 
 export function createAdventureClient() {
-  let state: Snapshot = { pending: null, warning: '', adventureVersion: 0, paused: true }
+  let state: Snapshot = { pending: null, warning: '', sessionVersion: 0, tripVersion: 0, paused: true }
   let active: AbortController | undefined
+  let generation: string | undefined
   const listeners = new Set<() => void>()
 
   function publish(change: Partial<Snapshot>) {
@@ -64,7 +68,7 @@ export function createAdventureClient() {
     // После restart в той же сессии можно повторно выбрать тот же маршрут.
     if (previous?.stage === 'travelling' && state.adventure?.stage === 'travelling' &&
         state.adventure.position < previous.position) {
-      state.adventureVersion++
+      state.tripVersion++
     }
     state.paused = !!state.pending || !!state.warning || !state.adventure ||
       !canSend(state.adventure, { action: 'advance' })
@@ -89,15 +93,20 @@ export function createAdventureClient() {
         credentials: 'same-origin', cache: 'no-store', signal: controller.signal,
       }
       if (command) {
+        if (!generation) throw new Error()
         options.method = action === 'search' ? 'PUT' : 'POST'
-        options.headers = { 'Content-Type': 'application/json' }
+        options.headers = { 'Content-Type': 'application/json', [generationHeader]: generation }
         const data = 'data' in command ? command.data : {}
         options.body = JSON.stringify({ ...data, revision: previous?.revision })
       }
-      const response = await fetch(action ? endpoint + '/' + action : endpoint, options)
+      const response = action
+        ? await fetch(endpoint + '/' + action, options)
+        : await readAdventure(controller.signal)
       if (active !== controller) return
       if (response.status === 401) {
-        publish({ adventure: undefined, warning: 'Сессия завершилась. Обновите данные, чтобы начать заново.' })
+        publish({ adventure: undefined, warning: command
+          ? 'Не удалось подтвердить сессию. Обновите данные.'
+          : 'Не удалось восстановить сессию. Проверьте cookie сайта.' })
         return
       }
       if (response.status === 409 || response.status === 503) {
@@ -113,24 +122,29 @@ export function createAdventureClient() {
       }
       if (response.status !== 200) throw new Error()
       const created = !command && response.headers.get('X-Adventure-Session-Created') === 'true'
-      if (created && previous) {
-        // Cookie уже сменилась, даже если чтение тела ответа завершится ошибкой.
-        publish({ adventure: undefined, warning: '', adventureVersion: state.adventureVersion + 1 })
+      const nextGeneration = command ? generation : response.headers.get(generationHeader)
+      const validGeneration = !!nextGeneration && /^[A-Za-z0-9_-]{43}$/.test(nextGeneration)
+      const replaced = created || (validGeneration && nextGeneration !== generation)
+      if (replaced && previous) {
+        // Другая вкладка могла заменить cookie, пока текущая показывала прежнюю поездку.
+        publish({ adventure: undefined, warning: '', sessionVersion: state.sessionVersion + 1 })
       }
+      if (!validGeneration) throw new Error()
       const next = parseAdventure(await response.json())
       if (active !== controller) return
       if (created && (next.stage !== 'form' || next.revision !== 0)) throw new Error()
       if (action && (!previous || !confirms(action, previous, next))) {
         throw new Error()
       }
-      if (!created && previous && next.revision < previous.revision) {
+      if (!replaced && previous && next.revision < previous.revision) {
         publish({ warning: 'Получен устаревший ответ. Обновите данные. Если сессия завершилась, перезагрузите страницу.' })
         return
       }
+      generation = nextGeneration
       publish({ adventure: next, warning: '' })
-    } catch {
+    } catch (error) {
       if (active !== controller) return
-      publish({ warning: failureMessage(action) })
+      publish({ warning: error instanceof WebLocksUnavailable ? error.message : failureMessage(action) })
     } finally {
       window.clearTimeout(timeout)
       if (active === controller) {

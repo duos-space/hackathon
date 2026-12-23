@@ -75,7 +75,7 @@ function JourneyStatus({ page }: { page: Exclude<Journey, { stage: 'travelling' 
 
 export function SearchScreen({ aboutOpen = false }: { aboutOpen?: boolean }) {
   const [client] = useState(createAdventureClient)
-  const { adventure: page, pending, paused, warning, adventureVersion } = useSyncExternalStore(
+  const { adventure: page, pending, paused, warning, sessionVersion, tripVersion } = useSyncExternalStore(
     client.subscribe, client.getSnapshot,
   )
   const alert = useRef<HTMLDivElement>(null)
@@ -109,12 +109,12 @@ export function SearchScreen({ aboutOpen = false }: { aboutOpen?: boolean }) {
       {!page && !warning && <p role="status">Загружаем условия поездки…</p>}
       {page && (
         page.stage === 'form' || page.stage === 'offers' ? (
-          <SearchStep key={[adventureVersion, page.dictionaries.catalogVersion, page.revision].join(':')}
+          <SearchStep key={[sessionVersion, page.dictionaries.catalogVersion, page.revision].join(':')}
             page={page} busy={pending === 'search'} blocked={!!pending || !!warning}
             onSearch={data => client.send(page, { action: 'search', data })} />
         ) : page.stage === 'travelling' ? (
           <TripScreen
-            key={JSON.stringify([adventureVersion, page.route.destination, ...page.route.points.map(p => p.pointId)])}
+            key={JSON.stringify([sessionVersion, tripVersion, page.route.destination, ...page.route.points.map(p => p.pointId)])}
             page={page} paused={paused || aboutOpen} recoveryRef={alert}
             advancing={pending === 'advance'} onAdvance={() => client.send(page, { action: 'advance' })} />
         ) : (
