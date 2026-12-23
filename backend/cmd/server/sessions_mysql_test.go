@@ -233,9 +233,9 @@ func TestMySQLSessions(t *testing.T) {
 		{1, pinned, `{"stage":"form","position":null}`},
 		{1, pinned, `{"stage":"form","position":0,"unknown":true}`},
 		{1, pinned, `{"stage":"form","position":4}`},
-		{1, pinned, `{"stage":"travelling","routeId":"route-tula","position":1,"results":{"tula-0":{"attempts":1,"Result":"correct"}}}`},
-		{1, pinned, `{"stage":"travelling","routeId":"route-tula","position":1,"results":{"tula-0":{"Attempts":1,"result":"correct"}}}`},
-		{1, pinned, `{"stage":"travelling","routeId":"route-tula","position":1,"results":{"tula-0":{"attempts":1,"result":"incorrect","Result":"correct"}}}`},
+		{1, pinned, `{"stage":"travelling","routeId":"rail-south","position":1,"results":{"tula-0":{"attempts":1,"Result":"correct"}}}`},
+		{1, pinned, `{"stage":"travelling","routeId":"rail-south","position":1,"results":{"tula-0":{"Attempts":1,"result":"correct"}}}`},
+		{1, pinned, `{"stage":"travelling","routeId":"rail-south","position":1,"results":{"tula-0":{"attempts":1,"result":"incorrect","Result":"correct"}}}`},
 	} {
 		_, err = db.ExecContext(ctx, `UPDATE adventures SET schema_version=?, catalog_version=?, state=? WHERE session_hash=?`, tc.schema, tc.catalog, tc.state, key[:])
 		if err != nil {

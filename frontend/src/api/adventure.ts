@@ -3,7 +3,7 @@ import { searchErrors, validCities, type Choice, type Dictionaries, type Search 
 export type Offer = {
   offerId: string
   atmosphere: string
-  priceRub: number
+  priceRub: number | string
   travelMinutes: number
   hints: string[]
 }
@@ -84,14 +84,58 @@ function positive(value: number) {
   return Number.isSafeInteger(value) && value > 0
 }
 
-function validOffer(offer: Offer) {
-  return isText(offer?.offerId) && typeof offer.atmosphere === 'string' &&
-    positive(offer.priceRub) && positive(offer.travelMinutes) &&
-    Array.isArray(offer.hints) && offer.hints.length > 0 && offer.hints.every(hint => typeof hint === 'string')
+// С 2^46 рублей расстояние между соседними числами превышает копейку.
+function validPrice(price: unknown) {
+  if (typeof price === 'number') {
+    return price >= 0.01 && price < 2 ** 46 && Number(price.toFixed(2)) === price
+  }
+  return typeof price === 'string' && /^[1-9]\d{13}\.\d{2}$/.test(price) &&
+    price >= '70368744177664.00' && price <= '90071992547409.91'
+}
+
+const offerFields = new Set(['offerId', 'atmosphere', 'priceRub', 'travelMinutes', 'hints'])
+// Десятичные координаты на карте или широта и долгота, в том числе с десятичной запятой.
+const coordinatePair = /(?:^|[^\d.])(\d{1,3}[.,]\d+(?:\s*°)?(?:\s*[NS])?(?:\s*[,;]\s*|\s+)(?:y\s*=\s*)?[+−-]?\d{1,3}[.,]\d+)/i
+const labeledCoordinate = /(?:широта|долгота|координаты)\s*[:=]?\s*[+−-]?\d{1,3}[.,]\d+|\d{1,3}[.,]\d+\s*°?\s*(?:[сю]\.?\s*ш|[вз]\.?\s*д)(?:[^\p{L}]|$)/iu
+const dateLabel = /(?:^|[^\p{L}])(?:(?:даты|дни)(?:\s+\p{L}+)?|ярмарка)\s*:?\s*$/iu
+const dateList = /^\d{1,2}\.\d{2}\b(?:,\s*\d{1,2}\.\d{2}\b)+(?:\s+и\s+\d{1,2}\.\d{2}\b)?/i
+
+function hasCoordinates(text: string) {
+  if (labeledCoordinate.test(text)) return true
+  // Проверяем список с первого числа пары, чтобы дата рядом не скрыла долготу.
+  for (;;) {
+    const pair = coordinatePair.exec(text)
+    if (!pair) return false
+    const start = pair.index + pair[0].length - pair[1]!.length
+    const list = dateList.exec(text.slice(start))?.[0]
+    if (!list || (!/и/i.test(list) && !dateLabel.test(text.slice(0, start)))) return true
+    for (const item of list.matchAll(/(\d{1,2})\.(\d{2})/g)) {
+      const day = Number(item[1])
+      const month = Number(item[2])
+      // У короткой даты нет года, поэтому допускаем 29 февраля.
+      if (month < 1 || month > 12 || day < 1 || day > new Date(Date.UTC(2000, month, 0)).getUTCDate()) return true
+    }
+    text = text.slice(start + list.length)
+  }
+}
+
+function validOffers(offers: Offer[], cities: Choice[]) {
+  const forbidden = cities.flatMap(city => [city.id.toLowerCase(), city.label.toLowerCase()])
+  function safeText(value: string) {
+    if (!isText(value) || hasCoordinates(value)) return false
+    const text = value.toLowerCase()
+    return !forbidden.some(token => text.includes(token))
+  }
+  return offers.length <= 3 && offers.every(offer =>
+    safeText(offer?.offerId) && Object.keys(offer).every(key => offerFields.has(key)) &&
+    safeText(offer.atmosphere) &&
+    validPrice(offer.priceRub) && positive(offer.travelMinutes) &&
+    Array.isArray(offer.hints) && offer.hints.length > 0 && offer.hints.every(safeText)) &&
+    new Set(offers.map(offer => offer.offerId)).size === offers.length
 }
 
 function validPoint(point: Point, open: boolean) {
-  if (!isText(point?.pointId) || typeof point.name !== 'string' ||
+  if (!isText(point?.pointId) || !isText(point.name) ||
       ![point.x, point.y].every(value => Number.isFinite(value) && value >= 0 && value <= 1)) return false
   const { story, task } = point
   if (!open) return story === undefined && task === undefined
@@ -130,8 +174,7 @@ export function parseAdventure(value: unknown): Adventure {
     if (page.stage === 'form' || page.stage === 'offers') {
       if (page.position === 0 && !page.passport.length && !('route' in page) && validCatalog(page.dictionaries)) {
         if (page.stage === 'form' && !page.offers.length && !('search' in page)) return page
-        if (page.stage === 'offers' && page.offers.length <= 3 && page.offers.every(validOffer) &&
-            new Set(page.offers.map(offer => offer.offerId)).size === page.offers.length &&
+        if (page.stage === 'offers' && validOffers(page.offers, page.dictionaries.cities) &&
             page.search && typeof page.search === 'object' && !('revision' in page.search) &&
             !Object.keys(searchErrors(page.search, page.dictionaries)).length) return page
       }
