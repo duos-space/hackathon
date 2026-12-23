@@ -227,6 +227,7 @@ it('сохраняет билеты при ожидании отеля, подт
   })
   const { writes, replies } = setup(partial)
   await screen.findByText('Обращение № case-01')
+  expect(screen.queryByRole('button', { name: 'Начать путешествие' })).toBeNull()
   expect(button('Начать поездку')).toBeDisabled()
   expect(screen.getAllByText('Скачать оригинал')).toHaveLength(3)
   fireEvent.click(screen.getByLabelText(/Отменить услугу «Демо-отель/))

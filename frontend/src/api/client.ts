@@ -55,7 +55,14 @@ function confirmsTripChange(before: Adventure, after: Adventure, change: 'advanc
 function confirms(command: Command, before: Adventure, after: Adventure) {
   const { action } = command
   if (after.stage !== resultStage[action] || after.revision !== before.revision + 1) return false
-  if (action === 'start') return after.position === 0
+  if (action === 'start') {
+    return before.stage === 'revealed' && after.stage === 'travelling' && after.position === 0 &&
+      before.route.destination === after.route.destination &&
+      before.route.points.every((point, i) => {
+        const stop = after.route.points[i]
+        return stop?.pointId === point.pointId && stop.name === point.name && stop.x === point.x && stop.y === point.y
+      })
+  }
   if (action === 'advance' || action === 'finish') return confirmsTripChange(before, after, action)
   if (action === 'answer') return confirmsTripChange(before, after, command.data)
   return true
@@ -230,6 +237,10 @@ export function createAdventureClient() {
         publish({ warning: 'Сервис временно недоступен. Повторите загрузку позже.' })
         return
       }
+      if (response.status === 422 && action === 'start') {
+        publish({ warning: 'Не удалось начать поездку. Обновите данные маршрута.' })
+        return
+      }
       if (response.status === 422 && command) {
         const error = await response.json()
         if (active === controller) return fieldErrors(error?.fields)
@@ -268,7 +279,8 @@ export function createAdventureClient() {
         setOwner()
       } else if (!command || action === 'start') {
         if (!navigator.onLine) throw new Error()
-        const access = await readOwner(controller.signal, owner, command ? undefined : async () => {
+        const checkout = command?.action === 'start' && !('demo' in command)
+        const access = await readOwner(controller.signal, owner, checkout ? undefined : async () => {
           // Между чтением игры и 401 у владельца могла истечь сессия.
           // В этом случае Go при повторном GET создает новую гостевую игру.
           const { response: check } = await readAdventure(controller.signal)
@@ -278,7 +290,7 @@ export function createAdventureClient() {
           if (guest.stage !== next.stage || guest.revision !== next.revision) throw new AccessLost()
         })
         if (active !== controller) return
-        if (command?.action === 'start') {
+        if (checkout) {
           if (!access || access.accountId !== command.accountId ||
               (access.tripId !== undefined && access.tripId !== command.tripId)) throw new AccessLost()
           // В GET /session может не быть tripId. Берем его из подтвержденного заказа.

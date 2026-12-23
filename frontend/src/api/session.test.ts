@@ -125,6 +125,17 @@ it('после поврежденной метки блокирует коман
   expect(client.getSnapshot()).toMatchObject({ adventure: empty, sessionVersion: 0, warning: '' })
 })
 
+it('в обычной сборке отклоняет демостарт без заказа до отправки команды', async () => {
+  const request = vi.fn().mockResolvedValueOnce(readResponse(journey('revealed')))
+  vi.stubGlobal('fetch', request)
+  const client = createAdventureClient()
+  await client.load()
+  await client.send(client.getSnapshot().adventure!, { action: 'start', demo: true })
+  expect(request).toHaveBeenCalledTimes(1)
+  expect(client.getSnapshot().adventure?.stage).toBe('revealed')
+  client.dispose()
+})
+
 it('без метки сессии не разрешает запись', async () => {
   const request = vi.fn().mockResolvedValueOnce(Response.json(form))
   vi.stubGlobal('fetch', request)
