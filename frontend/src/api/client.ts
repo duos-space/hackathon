@@ -17,10 +17,25 @@ function fieldErrors(value: unknown): Errors {
   return { body: 'Проверьте параметры запроса.' }
 }
 
+function confirmsAdvance(before: Adventure, after: Adventure) {
+  if (before.stage !== 'travelling' || after.stage !== 'travelling' ||
+      after.position !== before.position + 1 || after.route.destination !== before.route.destination ||
+      after.passport.length !== before.passport.length) return false
+  // Шаг открывает только одну историю. Уже полученные результаты и маршрут неизменны.
+  return before.route.points.every((point, index) => {
+    const next = after.route.points[index]
+    if (next?.pointId !== point.pointId || next.name !== point.name ||
+        next.x !== point.x || next.y !== point.y) return false
+    if (index === before.position) return next.task?.attempts === 0
+    return point.story === next.story && point.task?.attempts === next.task?.attempts &&
+      point.task?.result === next.task?.result
+  })
+}
+
 function confirms(action: Command['action'], before: Adventure, after: Adventure) {
   if (after.stage !== resultStage[action] || after.revision !== before.revision + 1) return false
   if (action === 'start') return after.position === 0
-  if (action === 'advance') return after.position === before.position + 1
+  if (action === 'advance') return confirmsAdvance(before, after)
   if (action === 'answer') return after.position === before.position
   return true
 }
@@ -118,6 +133,13 @@ export function createAdventureClient() {
     return request()
   }
 
+  function disconnect() {
+    if (state.adventure?.stage !== 'travelling') return
+    active?.abort()
+    active = undefined
+    publish({ pending: null, warning: 'Связь прервалась. После подключения обновите данные поездки.' })
+  }
+
   // Запись привязана к снимку, который видел пользователь при выборе действия.
   async function send(page: Adventure, command: Command) {
     if (active || state.warning || !state.adventure || page !== state.adventure) return
@@ -126,7 +148,7 @@ export function createAdventureClient() {
   }
 
   return {
-    load, send,
+    load, send, disconnect,
     getSnapshot: () => state,
     subscribe(listener: () => void) {
       listeners.add(listener)
