@@ -252,7 +252,11 @@ export function CheckoutScreen({ selection, blocked, onStart, onRestart, onReloa
                 <Button onClick={() => void run(signal => agree(state, selection, 'checkout', signal))}>
                   Согласовать маршрут
                 </Button>
-                <Button size="sm" variant="outline" onClick={() => void run(signal => agree(state, selection, 'prepaid', signal))}>
+                <Button size="sm" variant="outline" onClick={() => void run(async signal => {
+                  const next = await agree(state, selection, 'prepaid', signal)
+                  if (!next && !signal.aborted) onReload()
+                  return next
+                })}>
                   Открыть оплаченный демозаказ
                 </Button>
               </> : <p>Войдите в аккаунт для оформления и обновите заказ. Маршрут уже выбран.</p>}

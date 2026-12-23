@@ -57,7 +57,7 @@ function setup(initial?: unknown, overrides: Record<string, unknown> = {}) {
   const writes: { url: string; body: unknown; headers: Headers }[] = []
   const request = vi.fn<typeof fetch>(async (input, options) => {
     const url = String(input).replace('/api/v1', '')
-    if (url === '/adventure') return readResponse(revealed)
+    if (url === '/adventure') return readResponse(replies[url] ?? revealed)
     if (options?.method === 'POST') {
       writes.push({ url, body: JSON.parse(String(options.body)), headers: new Headers(options.headers) })
     }
@@ -378,6 +378,31 @@ it('привязка с существующим заказом не вызыв�
   fireEvent.click(agree)
   expect(await screen.findByText('Оплата подтверждена')).toBeVisible()
   expect(writes.map(w => w.url)).toEqual(['/trips'])
+})
+
+it('восстанавливает исходную поездку демозаказа и запускает ее с новой ревизией', async () => {
+  const resumed = { ...revealed, revision: 3 }
+  const original = { ...trip, tripId: 'saved', orderId: ready.orderId, adventure: resumed }
+  const paid = { ...ready, tripId: 'saved', documents: [] }
+  const { writes, replies } = setup(undefined, {
+    '/trips/trip-01/orders': paid,
+    '/trips/saved/resume': original,
+    '/trips/saved': original,
+    '/adventure/itinerary?revision=3': itinerary,
+    '/adventure/start': { ...journey('travelling'), revision: 4 },
+    [base]: paid,
+  })
+  const open = await screen.findByText('Открыть оплаченный демозаказ')
+  replies['/session'] = { ...session, tripId: 'saved' }
+  replies['/adventure'] = resumed
+  fireEvent.click(open)
+  fireEvent.click(await screen.findByText('Начать поездку'))
+  await waitFor(() => expect(writes.map(w => w.url)).toEqual([
+    '/trips', '/trips/trip-01/orders', '/trips/saved/resume', '/adventure/start',
+  ]))
+  expect(writes[2]?.body).toEqual({ revision: 2, expectedAccountId: session.accountId })
+  expect(writes[2]?.headers.get('X-Adventure-Generation')).toBe(generation)
+  expect(writes[3]?.body).toEqual({ revision: 3 })
 })
 
 it('не заменяет отсутствующий оплаченный заказ новой оплатой', async () => {

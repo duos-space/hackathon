@@ -169,7 +169,7 @@ func TestMySQLAccounts(t *testing.T) {
 	// Новый сервер и сохраненная браузером cookie, без локального состояния.
 	h = routes(db, versions)
 	restored := read(request("GET", "/session", "", "", active))
-	if !restored.IdleExpiresAt.Equal(session.IdleExpiresAt) || restored.OfflineBinding != session.OfflineBinding {
+	if restored.TripID != session.TripID || !restored.IdleExpiresAt.Equal(session.IdleExpiresAt) || restored.OfflineBinding != session.OfflineBinding {
 		t.Fatal("фоновое чтение изменило вход")
 	}
 	check(request("POST", "/session/activity", "{}", "", active), 422)

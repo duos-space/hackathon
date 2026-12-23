@@ -128,7 +128,26 @@ export async function agree(state: CheckoutState, selection: Selection, mode: 'c
   const response = await request('/trips/' + path(bound.tripId) + '/orders', signal, {
     revision, routeVersion: bound.routeVersion, mode,
   })
-  return withOrder(current, await response.json(), signal)
+  const data = await response.json()
+  if (mode === 'prepaid') {
+    const paid = order.parse(data)
+    if (paid.tripId !== bound.tripId) {
+      if (paid.status !== 'complete' || paid.payment?.status !== 'confirmed') {
+        throw new CheckoutError(409, 'Демозаказ еще не готов.')
+      }
+      const resumed = trip.parse(await (await request('/trips/' + path(paid.tripId) + '/resume', signal, {
+        revision, expectedAccountId: state.owner.accountId,
+      }, generation)).json())
+      if (resumed.tripId !== paid.tripId || resumed.orderId !== paid.orderId ||
+          resumed.routeVersion !== bound.routeVersion || resumed.adventure.revision <= revision ||
+          resumed.adventure.route.destination !== selection.destination) {
+        throw new CheckoutError(409, 'Изменилась активная поездка.')
+      }
+      // После переноса у игры новая ревизия. Экран перечитает ее перед стартом.
+      return
+    }
+  }
+  return withOrder(current, data, signal)
 }
 
 export async function changeOrder(state: CheckoutState, action: 'refresh' | 'cancellations', data: object, signal: AbortSignal) {

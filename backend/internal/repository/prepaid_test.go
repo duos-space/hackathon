@@ -127,6 +127,7 @@ func TestMySQLPrepaid(t *testing.T) {
 		}
 		key := newID()
 		var view struct {
+			Quote                   struct{ Changes []string }
 			OrderID, TripID, Status string
 			Readiness               struct {
 				CanStart bool
@@ -146,7 +147,7 @@ func TestMySQLPrepaid(t *testing.T) {
 			if err = json.Unmarshal(data, &view); err != nil {
 				t.Fatal(err)
 			}
-			if view.OrderID != want[trip.Session.State.RouteID] || view.TripID == trip.ID || view.Status != "complete" || !view.Readiness.CanStart || view.Readiness.Boarding != "event" || len(view.Readiness.Reasons) != 0 {
+			if view.Quote.Changes == nil || view.OrderID != want[trip.Session.State.RouteID] || view.TripID == trip.ID || view.Status != "complete" || !view.Readiness.CanStart || view.Readiness.Boarding != "event" || len(view.Readiness.Reasons) != 0 {
 				t.Fatal("изменена привязка или выбран другой заказ")
 			}
 		}

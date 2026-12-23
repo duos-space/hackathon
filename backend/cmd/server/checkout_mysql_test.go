@@ -331,6 +331,11 @@ func checkCheckout(t *testing.T, outcome string) {
 	tripPath := "/trips/" + account.TripID
 	request("GET", tripPath, "", "", 200, &trip)
 	var latest service.DemoItinerary
+	var resumed model.AccountSession
+	request("GET", "/session", "", "", 200, &resumed)
+	if resumed.TripID != account.TripID {
+		t.Fatal("сессия потеряла поездку после восстановления")
+	}
 	request("GET", "/adventure/itinerary?revision=4", "", "", 200, &latest)
 	if trip.Itinerary.Total != order.Quote.TotalKopecks || latest.Total != order.Quote.TotalKopecks {
 		t.Errorf("расходятся суммы поездки %d, маршрута %d и заказа %d", trip.Itinerary.Total, latest.Total, order.Quote.TotalKopecks)
