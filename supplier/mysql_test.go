@@ -81,10 +81,43 @@ func (c client) send(key, fault string, cmd *Command, status int) Booking {
 	return b
 }
 
+type demoOffer struct {
+	RouteID  string `json:"routeId"`
+	AdultRub int    `json:"adultPriceRub"`
+	ChildRub int    `json:"childPriceRub"`
+}
+
+func (o demoOffer) groupKopecks(adults, children int) int {
+	return 100 * (adults*o.AdultRub + children*o.ChildRub)
+}
+
+func demoOffers(t *testing.T) map[string]demoOffer {
+	t.Helper()
+	data, err := os.ReadFile("../backend/internal/catalog/data/demo-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var catalog struct {
+		Offers []demoOffer `json:"offers"`
+	}
+	if err := json.Unmarshal(data, &catalog); err != nil {
+		t.Fatal(err)
+	}
+	byRoute := make(map[string]demoOffer, len(catalog.Offers))
+	for _, offer := range catalog.Offers {
+		if _, exists := byRoute[offer.RouteID]; exists || offer.RouteID == "" || offer.AdultRub <= 0 || offer.ChildRub <= 0 {
+			t.Fatalf("некорректный или повторный тариф demo-v1 для %q", offer.RouteID)
+		}
+		byRoute[offer.RouteID] = offer
+	}
+	return byRoute
+}
+
 func TestMySQL(t *testing.T) {
 	if os.Getenv("SUPPLIER_INTEGRATION") != "1" {
 		t.Skip("нужна отдельная БД поставщика")
 	}
+	offers := demoOffers(t)
 	db, err := Open("127.0.0.1:33353", os.Getenv("SUPPLIER_DB_PASSWORD"))
 	if err != nil {
 		t.Fatal(err)
@@ -94,12 +127,11 @@ func TestMySQL(t *testing.T) {
 	server := httptest.NewServer(s.handler("test", "operator"))
 	defer server.Close()
 	for _, tc := range []struct {
-		id, city, access          string
-		total, adultRub, childRub int
+		id, city, access string
 	}{
-		{"rail-north", "Ярославль", "early", 900000, 3600, 1800},
-		{"rail-south", "Тула", "boarding", 600000, 2400, 1200},
-		{"rail-east", "Владимир", "immediate", 1200000, 4800, 2400},
+		{"rail-north", "Ярославль", "early"},
+		{"rail-south", "Тула", "boarding"},
+		{"rail-east", "Владимир", "immediate"},
 	} {
 		t.Run(tc.id, func(t *testing.T) {
 			c := client{t, server.URL + "/v1/routes/" + tc.id}
@@ -109,7 +141,11 @@ func TestMySQL(t *testing.T) {
 			if base.City != tc.city || base.Access != tc.access || !base.Demo {
 				t.Fatal("маршрут")
 			}
-			checkCatalogPrices(t, c.url, base, tc.adultRub, tc.childRub)
+			offer, ok := offers[tc.id]
+			if !ok {
+				t.Fatalf("нет предложения demo-v1 для %s", tc.id)
+			}
+			checkCatalogPrices(t, c.url, base, offer)
 			price := c.inventory("price")
 			if price.Adult <= base.Adult {
 				t.Fatal("тариф")
@@ -141,8 +177,8 @@ func TestMySQL(t *testing.T) {
 			for _, svc := range b.Services {
 				total += svc.Price
 			}
-			if total != tc.total {
-				t.Fatal(total)
+			if want := offer.groupKopecks(2, 1); total != want {
+				t.Fatalf("резерв %d, каталог %d", total, want)
 			}
 			full := c.inventory("")
 			for _, leg := range full.Segments {
@@ -300,7 +336,7 @@ func TestMySQL(t *testing.T) {
 }
 
 // Сравниваем итог по тарифам demo-v1 с предложением и фактическим резервом.
-func checkCatalogPrices(t *testing.T, url string, inv Inventory, adultRub, childRub int) {
+func checkCatalogPrices(t *testing.T, url string, inv Inventory, offer demoOffer) {
 	t.Helper()
 	for _, group := range []struct {
 		adults, children int
@@ -325,7 +361,7 @@ func checkCatalogPrices(t *testing.T, url string, inv Inventory, adultRub, child
 					rate = r.Price
 				}
 			}
-			want := 100 * (group.adults*adultRub + group.children*childRub)
+			want := offer.groupKopecks(group.adults, group.children)
 			quote := group.adults*inv.Adult + group.children*inv.Child + rate*len(inv.Nights) + 1000
 			actual := 1000
 			for _, s := range b.Services {
