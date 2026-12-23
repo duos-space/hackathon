@@ -1,5 +1,7 @@
 import { locks } from 'node:worker_threads'
 import { afterEach, expect, it, vi } from 'vitest'
+import { createAdventureClient } from './client'
+import { form } from '@/test/adventure'
 import { readAdventure } from './session'
 
 afterEach(() => vi.unstubAllGlobals())
@@ -43,4 +45,26 @@ it('не создает сессию без межвкладочной блок�
   vi.stubGlobal('fetch', get)
   await expect(readAdventure()).rejects.toThrow('Web Locks')
   expect(get).not.toHaveBeenCalled()
+})
+
+it('клиент анкеты сообщает об отсутствии Web Locks до отправки запроса', async () => {
+  vi.stubGlobal('navigator', {})
+  const get = vi.fn()
+  vi.stubGlobal('fetch', get)
+  const client = createAdventureClient()
+  await client.load()
+  expect(client.getSnapshot().warning).toContain('Web Locks')
+  expect(get).not.toHaveBeenCalled()
+})
+
+it.each([200, 401])('после очистки cookie повторяет чтение один раз, второй ответ %i', async status => {
+  const get = vi.fn().mockResolvedValueOnce(new Response(null, { status: 401 }))
+    .mockResolvedValueOnce(Response.json(form, { status }))
+  vi.stubGlobal('fetch', get)
+  const client = createAdventureClient()
+  await client.load()
+  expect(get).toHaveBeenCalledTimes(2)
+  const state = client.getSnapshot()
+  if (status === 200) expect(state.adventure).toEqual(form)
+  else expect(state.warning).toContain('cookie')
 })
