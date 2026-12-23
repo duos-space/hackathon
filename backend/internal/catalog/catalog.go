@@ -37,6 +37,48 @@ type dataset struct {
 	Routes       []model.CatalogRoute `json:"routes"`
 }
 
+// Для обязательных полей с допустимым нулем отличаем число от пропуска и null
+// при чтении JSON. После загрузки расчеты работают с обычными целыми числами.
+func (d *dataset) decode(raw []byte) error {
+	var input struct {
+		Dictionaries model.Dictionaries   `json:"dictionaries"`
+		Routes       []model.CatalogRoute `json:"routes"`
+		Demo         struct {
+			model.DemoSearch
+			Children *int `json:"children"`
+		} `json:"demo"`
+		Offers []struct {
+			model.CatalogOffer
+			MaxChildren   *int `json:"maxChildren"`
+			ChildPriceRub *int `json:"childPriceRub"`
+		} `json:"offers"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&input); err != nil {
+		return err
+	}
+	if dec.Decode(new(any)) != io.EOF {
+		return errors.New("лишние данные после JSON")
+	}
+	if input.Demo.Children == nil {
+		return errors.New("демоанкета: укажите children")
+	}
+	d.Dictionaries, d.Routes = input.Dictionaries, input.Routes
+	d.Demo = input.Demo.DemoSearch
+	d.Demo.Children = *input.Demo.Children
+	d.Offers = make([]model.CatalogOffer, len(input.Offers))
+	for i, offer := range input.Offers {
+		if offer.MaxChildren == nil || offer.ChildPriceRub == nil {
+			return fmt.Errorf("предложение %d: укажите maxChildren и childPriceRub", i+1)
+		}
+		d.Offers[i] = offer.CatalogOffer
+		d.Offers[i].MaxChildren = *offer.MaxChildren
+		d.Offers[i].ChildPriceRub = *offer.ChildPriceRub
+	}
+	return nil
+}
+
 func LoadBundled(public fs.FS) (*Catalog, error) {
 	data, err := fs.Sub(bundled, "data")
 	if err != nil {
@@ -65,15 +107,7 @@ func Load(data, public fs.FS) (*Catalog, error) {
 			return nil, err
 		}
 		v := &Version{}
-		dec := json.NewDecoder(bytes.NewReader(raw))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&v.data); err != nil {
-			return nil, fmt.Errorf("%s: %w", name, err)
-		}
-		if dec.Decode(new(any)) != io.EOF {
-			return nil, fmt.Errorf("%s: лишние данные после JSON", name)
-		}
-		if err := checkChildFields(raw); err != nil {
+		if err := v.data.decode(raw); err != nil {
 			return nil, fmt.Errorf("%s: %w", name, err)
 		}
 		id := v.data.Dictionaries.CatalogVersion
@@ -89,32 +123,6 @@ func Load(data, public fs.FS) (*Catalog, error) {
 		return nil, ErrUnavailable
 	}
 	return c, nil
-}
-
-// Только эти целые числа допускают ноль. Указатели отличают явный 0 от пропуска и null.
-// Координаты уже представлены указателями в модели точки.
-func checkChildFields(raw []byte) error {
-	var fields struct {
-		Demo struct {
-			Children *int `json:"children"`
-		} `json:"demo"`
-		Offers []struct {
-			MaxChildren   *int `json:"maxChildren"`
-			ChildPriceRub *int `json:"childPriceRub"`
-		} `json:"offers"`
-	}
-	if err := json.Unmarshal(raw, &fields); err != nil {
-		return err
-	}
-	if fields.Demo.Children == nil {
-		return errors.New("в демоанкете обязательно число children")
-	}
-	for i, offer := range fields.Offers {
-		if offer.MaxChildren == nil || offer.ChildPriceRub == nil {
-			return fmt.Errorf("предложение %d: обязательны числа maxChildren и childPriceRub", i+1)
-		}
-	}
-	return nil
 }
 
 func (c *Catalog) Ready() bool {

@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"reflect"
 	"strings"
@@ -63,20 +62,6 @@ func files(t *testing.T, d dataset) fstest.MapFS {
 	return fstest.MapFS{"current.txt": {Data: []byte(id + "\n")}, id + ".json": {Data: raw}}
 }
 
-func TestBundledVersionsMatchDisk(t *testing.T) {
-	disk, err := fs.Glob(os.DirFS("."), "data/*.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	embedded, err := fs.Glob(bundled, "data/*.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(disk) == 0 || !reflect.DeepEqual(disk, embedded) {
-		t.Fatalf("версии на диске %v, в сборке %v", disk, embedded)
-	}
-}
-
 func TestRequiredNumbers(t *testing.T) {
 	d, public := fixture(t)
 	d.Demo.Children = 0
@@ -122,6 +107,68 @@ func TestRequiredNumbers(t *testing.T) {
 			}
 			group.object[field] = original
 		}
+	}
+}
+
+func TestRequiredChildFields(t *testing.T) {
+	for _, field := range []string{"children", "maxChildren", "childPriceRub"} {
+		t.Run(field, func(t *testing.T) {
+			d, public := fixture(t)
+			d.Demo.BudgetRub = 11999
+			if field == "maxChildren" {
+				// Нулевой лимит подходит группе без детей.
+				d.Demo.Children = 0
+			} else if c, err := Load(files(t, d), public); err == nil || c.Ready() {
+				t.Fatal("принято направление дороже бюджета")
+			}
+			data := files(t, d)
+			file := data["demo-v1.json"]
+			var raw map[string]any
+			if err := json.Unmarshal(file.Data, &raw); err != nil {
+				t.Fatal(err)
+			}
+			target := raw["demo"].(map[string]any)
+			if field != "children" {
+				target = raw["offers"].([]any)[2].(map[string]any)
+			}
+			for _, tc := range []struct {
+				name  string
+				value any
+				ready bool
+			}{{"missing", nil, false}, {"null", nil, false}, {"zero", 0, true}, {"negative", -1, false}} {
+				t.Run(tc.name, func(t *testing.T) {
+					if tc.name == "missing" {
+						delete(target, field)
+					} else {
+						target[field] = tc.value
+					}
+					var err error
+					file.Data, err = json.Marshal(raw)
+					if err != nil {
+						t.Fatal(err)
+					}
+					c, err := Load(data, public)
+					if (err == nil) != tc.ready || c.Ready() != tc.ready {
+						t.Fatalf("готовность %t, ожидалась %t, ошибка %v", c.Ready(), tc.ready, err)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestBundledVersionsMatchDisk(t *testing.T) {
+	public := os.DirFS("../../../frontend/public")
+	disk, err := Load(os.DirFS("data"), public)
+	if err != nil {
+		t.Fatal(err)
+	}
+	build, err := LoadBundled(public)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if build.CurrentVersion() != disk.CurrentVersion() || !reflect.DeepEqual(build.versions, disk.versions) {
+		t.Fatal("версии каталога на диске и в сборке различаются")
 	}
 }
 

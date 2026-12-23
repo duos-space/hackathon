@@ -29,11 +29,12 @@ type Adventure struct {
 
 func (a Adventure) Handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("HEAD /api/v1/adventure", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Allow", http.MethodGet)
-		w.WriteHeader(http.StatusMethodNotAllowed)
-	})
 	mux.HandleFunc("GET /api/v1/adventure", a.get)
+	// Без отдельного маршрута ServeMux направит HEAD в GET и создаст сессию.
+	mux.HandleFunc("HEAD /api/v1/adventure", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+	})
 	mux.HandleFunc("POST /api/v1/adventure/restart", a.command(model.Restart))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")

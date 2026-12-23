@@ -17,11 +17,13 @@ import (
 
 type testStore struct {
 	key     [32]byte
+	creates int
 	changes int
 	err     error
 }
 
 func (s *testStore) Create(_ context.Context, key [32]byte) (model.Session, error) {
+	s.creates++
 	s.key = key
 	return model.Session{State: model.InitialState()}, s.err
 }
@@ -79,6 +81,21 @@ func send(t *testing.T, h http.Handler, r *http.Request, status int, code string
 	return w
 }
 
+func TestHeadDoesNotCreateSession(t *testing.T) {
+	store := &testStore{}
+	h := testAdventure(store)
+	for _, cookie := range []string{"", "invalid", strings.Repeat("A", 43)} {
+		r := httptest.NewRequest(http.MethodHead, path, nil)
+		if cookie != "" {
+			r.AddCookie(&http.Cookie{Name: sessionCookie, Value: cookie})
+		}
+		w := send(t, h, r, http.StatusOK, "")
+		if store.creates != 0 || store.changes != 0 || w.Header().Get("Set-Cookie") != "" || w.Body.Len() != 0 {
+			t.Fatal("HEAD должен вернуть только заголовки без записи сессии")
+		}
+	}
+}
+
 func TestSessionCookie(t *testing.T) {
 	for _, tc := range []struct {
 		url, forwarded string
@@ -114,17 +131,10 @@ func TestSessionCookie(t *testing.T) {
 	}
 }
 
-func TestSessionHeadAndDuplicateCookies(t *testing.T) {
+func TestSessionDuplicateCookies(t *testing.T) {
 	store := &testStore{}
 	h := testAdventure(store)
 	const endpoint = "https://demo.test" + path
-	head := httptest.NewRecorder()
-	h.ServeHTTP(head, httptest.NewRequest("HEAD", endpoint, nil))
-	if head.Code != 405 || head.Header().Get("Allow") != "GET" || len(head.Result().Cookies()) != 0 ||
-		head.Header().Get("X-Adventure-Session-Created") != "" || store.key != ([32]byte{}) {
-		t.Fatal("HEAD не должен создавать сессию")
-	}
-
 	u, _ := url.Parse(endpoint)
 	jar, _ := cookiejar.New(nil)
 	first := send(t, h, httptest.NewRequest("GET", endpoint, nil), 200, "")
