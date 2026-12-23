@@ -175,6 +175,36 @@ func TestSessionDuplicateCookies(t *testing.T) {
 	}
 }
 
+func TestOfferDuplicateCookies(t *testing.T) {
+	for _, tc := range []struct{ method, command string }{{"PUT", "/search"}, {"POST", "/reveal"}} {
+		t.Run(tc.command, func(t *testing.T) {
+			store := &testStore{}
+			h := testAdventure(t, store)
+			for _, source := range []string{"https://other.test", "https://demo.test"} {
+				r := httptest.NewRequest(tc.method, "https://demo.test"+path+tc.command, nil)
+				r.Header.Set("Origin", source)
+				r.AddCookie(&http.Cookie{Name: sessionCookie, Value: strings.Repeat("A", 43)})
+				r.AddCookie(&http.Cookie{Name: sessionCookie, Value: strings.Repeat("B", 43)})
+				w := send(t, h, r, 401, "")
+				cleared := map[string]bool{}
+				for _, cookie := range w.Result().Cookies() {
+					cleared[cookie.Path] = cookie.MaxAge < 0
+				}
+				if source == "https://other.test" {
+					if len(cleared) != 0 {
+						t.Fatal("чужой источник изменил cookie")
+					}
+				} else if !cleared[path+"/"] || !cleared[path+tc.command] || cleared["/api/v1"] {
+					t.Fatal("не очищены дубликаты на путях команды или удалена основная cookie")
+				}
+				if store.changes != 0 {
+					t.Fatal("команда с дубликатом cookie дошла до записи")
+				}
+			}
+		})
+	}
+}
+
 func TestRestartDuplicateCookies(t *testing.T) {
 	const origin = "https://demo.test"
 	for _, extra := range []string{path + "/", path + "/restart"} {

@@ -95,12 +95,34 @@ function validPrice(price: unknown) {
 
 const offerFields = new Set(['offerId', 'atmosphere', 'priceRub', 'travelMinutes', 'hints'])
 // Десятичные координаты на карте или широта и долгота, в том числе с десятичной запятой.
-const coordinatePair = /(?:^|[^\d.])\d{1,3}[.,]\d+(?:\s*°)?(?:\s*[NS])?(?:\s*[,;]\s*|\s+)(?:y\s*=\s*)?[+−-]?\d{1,3}[.,]\d+/i
+const coordinatePair = /(?:^|[^\d.])(\d{1,3}[.,]\d+(?:\s*°)?(?:\s*[NS])?(?:\s*[,;]\s*|\s+)(?:y\s*=\s*)?[+−-]?\d{1,3}[.,]\d+)/i
+const labeledCoordinate = /(?:широта|долгота|координаты)\s*[:=]?\s*[+−-]?\d{1,3}[.,]\d+|\d{1,3}[.,]\d+\s*°?\s*(?:[сю]\.?\s*ш|[вз]\.?\s*д)(?:[^\p{L}]|$)/iu
+const dateLabel = /(?:^|[^\p{L}])(?:(?:даты|дни)(?:\s+\p{L}+)?|ярмарка)\s*:?\s*$/iu
+const dateList = /^\d{1,2}\.\d{2}\b(?:,\s*\d{1,2}\.\d{2}\b)+(?:\s+и\s+\d{1,2}\.\d{2}\b)?/i
+
+function hasCoordinates(text: string) {
+  if (labeledCoordinate.test(text)) return true
+  // Проверяем список с первого числа пары, чтобы дата рядом не скрыла долготу.
+  for (;;) {
+    const pair = coordinatePair.exec(text)
+    if (!pair) return false
+    const start = pair.index + pair[0].length - pair[1]!.length
+    const list = dateList.exec(text.slice(start))?.[0]
+    if (!list || (!/и/i.test(list) && !dateLabel.test(text.slice(0, start)))) return true
+    for (const item of list.matchAll(/(\d{1,2})\.(\d{2})/g)) {
+      const day = Number(item[1])
+      const month = Number(item[2])
+      // У короткой даты нет года, поэтому допускаем 29 февраля.
+      if (month < 1 || month > 12 || day < 1 || day > new Date(Date.UTC(2000, month, 0)).getUTCDate()) return true
+    }
+    text = text.slice(start + list.length)
+  }
+}
 
 function validOffers(offers: Offer[], cities: Choice[]) {
   const forbidden = cities.flatMap(city => [city.id.toLowerCase(), city.label.toLowerCase()])
   function safeText(value: string) {
-    if (!isText(value) || coordinatePair.test(value)) return false
+    if (!isText(value) || hasCoordinates(value)) return false
     const text = value.toLowerCase()
     return !forbidden.some(token => text.includes(token))
   }

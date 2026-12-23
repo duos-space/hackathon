@@ -9,7 +9,7 @@ import search from '../../../../docs/api/fixtures/search.json'
 
 afterEach(() => window.history.replaceState(null, '', '/'))
 
-async function editOffers(status: number, restored: Response) {
+async function editOffers(status: number, restored: Response, budget?: string) {
   const user = userEvent.setup()
   const request = vi.fn<typeof fetch>()
     .mockResolvedValueOnce(readResponse(empty))
@@ -19,6 +19,11 @@ async function editOffers(status: number, restored: Response) {
   window.history.replaceState(null, '', '/?search')
   render(<App />)
   await user.click(await screen.findByRole('button', { name: 'Изменить условия' }))
+  if (budget) {
+    const input = screen.getByLabelText('Бюджет на всех, ₽')
+    await user.clear(input)
+    await user.type(input, budget)
+  }
   await user.click(screen.getByRole('button', { name: 'Найти направления' }))
   await user.click(await screen.findByRole('button', { name: 'Обновить данные' }))
   return { user, request }
@@ -36,6 +41,23 @@ it.each([401, 503])('после %i и смены сессии начинает �
   expect(screen.queryByRole('button', { name: 'Найти направления' })).toBeNull()
   expect(request.mock.calls.map(([, options]) => options?.method ?? 'GET')).toEqual(['GET', 'PUT', 'GET', 'PUT'])
   expect(JSON.parse(String(request.mock.calls[3]?.[1]?.body))).toEqual(search)
+})
+
+it.each([false, true])('после 503 и поврежденной метки сбрасывает ввод только при явном создании сессии (created=%s)', async created => {
+  const damaged = readResponse(form, 'broken')
+  if (created) damaged.headers.set('X-Adventure-Session-Created', 'true')
+  const { user, request } = await editOffers(503, damaged, '9000')
+  expect(await screen.findByRole('alert')).toHaveTextContent('Не удалось загрузить поездку')
+  if (created) {
+    expect(screen.queryByLabelText('Бюджет на всех, ₽')).toBeNull()
+  } else {
+    expect(screen.getByRole('button', { name: 'Найти направления' })).toBeDisabled()
+  }
+  request.mockResolvedValueOnce(readResponse(empty))
+  await user.click(screen.getByRole('button', { name: 'Обновить данные' }))
+  if (created) await user.click(await screen.findByRole('button', { name: 'Изменить условия' }))
+  expect(screen.getByLabelText('Бюджет на всех, ₽')).toHaveValue(created ? '5999' : '9000')
+  expect(request.mock.calls.map(([, options]) => options?.method ?? 'GET')).toEqual(['GET', 'PUT', 'GET', 'GET'])
 })
 
 it('после 503 отклоняет меньшую ревизию без признака новой сессии и сохраняет ввод', async () => {

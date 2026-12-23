@@ -79,8 +79,8 @@ func sessionKey(r *http.Request) ([32]byte, bool) {
 // остальные перекрывающие пути без выбора токена по порядку.
 func clearDuplicateCookies(w http.ResponseWriter, r *http.Request) {
 	paths := []string{"/", "/api", "/api/", "/api/v1/", "/api/v1/adventure"}
-	if r.Method == http.MethodPost {
-		paths = append(paths, "/api/v1/adventure/", "/api/v1/adventure/restart")
+	if r.Method == http.MethodPost || r.Method == http.MethodPut {
+		paths = append(paths, "/api/v1/adventure/", r.URL.Path)
 	}
 	for _, path := range paths {
 		http.SetCookie(w, &http.Cookie{
