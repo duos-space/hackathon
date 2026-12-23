@@ -15,12 +15,15 @@ var demoProfiles = []model.DemoProfile{
 	{ID: "profile-5", Name: "Пассажир 5", Category: "adult", Document: "ru_internal_passport", Phone: "unsupported"},
 }
 
+const PolicyVersion = 1
+const PolicyPurpose = "Оформление демонстрационной поездки"
+
 func Checkout() any {
 	return map[string]any{
 		"profiles": demoProfiles,
 		"policy": map[string]any{
-			"version": 1, "purpose": "Оформление демонстрационной поездки",
-			"data":       []string{"Вымышленный профиль", "Категория пассажира"},
+			"version": PolicyVersion, "purpose": PolicyPurpose,
+			"data":       []string{"Вымышленный профиль", "Категория пассажира", "Тестовый документ и телефон", "Согласие и полномочия"},
 			"recipients": []string{"Симулятор перевозчика и отеля"},
 			"retention":  "До удаления данных демонстрационного стенда",
 			"withdrawal": "Обратитесь в поддержку до оформления",
@@ -51,6 +54,7 @@ type TripView struct {
 	OrderID   string         `json:"orderId,omitempty"`
 	Adventure View           `json:"adventure"`
 	Itinerary *DemoItinerary `json:"itinerary,omitempty"`
+	GameOnly  bool           `json:"gameOnly,omitempty"`
 	Map       RouteMap       `json:"map"`
 	Sequence  int            `json:"sequence"`
 	UpdatedAt string         `json:"updatedAt"`
@@ -122,9 +126,13 @@ func (a Adventure) TripSnapshot(t model.SavedTrip) (TripView, error) {
 		if t.OrderID != "" {
 			return TripView{}, model.ErrInvalidState
 		}
+		view.GameOnly = true
 		return view, nil
 	}
-	trip := c.Envelopes[0].Trip
+	trip := t.CurrentTrip
+	if trip == nil {
+		trip = c.Envelopes[0].Trip
+	}
 	plan := DemoItinerary{Adults: c.Search.Adults, Children: c.Search.Children, Hotel: trip.Hotel,
 		CheckIn: trip.Nights[0].Date, Cancellation: trip.Cancellation, Early: trip.EarlyDisclosure,
 		Total: trip.Quote.TotalKopecks}
