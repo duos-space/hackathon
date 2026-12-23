@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import userEvent from '@testing-library/user-event'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { App } from '@/App'
+import { readResponse } from '@/test/adventure'
 import none from '../../../../docs/api/fixtures/offers-0.json'
 import one from '../../../../docs/api/fixtures/offers-1.json'
 import two from '../../../../docs/api/fixtures/offers-2.json'
@@ -16,7 +17,7 @@ beforeEach(() => {
 })
 
 function open(state: object = three) {
-  const request = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json(state))
+  const request = vi.fn<typeof fetch>().mockResolvedValueOnce(readResponse(state))
   vi.stubGlobal('fetch', request)
   render(<StrictMode><App /></StrictMode>)
   return request
@@ -118,7 +119,7 @@ it.each([
 ])('скрывает всю выдачу при координатах в тексте конверта, случай %#', async change => {
   const user = userEvent.setup()
   const request = open({ ...three, offers: [three.offers[0], { ...three.offers[1], ...change }] })
-    .mockResolvedValueOnce(Response.json(three))
+    .mockResolvedValueOnce(readResponse(three))
   expect(await screen.findByRole('alert')).toHaveFocus()
   expect(screen.queryByRole('article')).toBeNull()
   expect(document.body.innerHTML).not.toMatch(/57\.6261|0,45/)
@@ -205,7 +206,7 @@ it.each([409, 503, 200, 0])('после сбоя %i перечитывает в�
   const request = open()
   if (status) request.mockResolvedValueOnce(Response.json({ ...revealed, revision: 5 }, { status }))
   else request.mockRejectedValueOnce(new TypeError('offline'))
-  request.mockResolvedValueOnce(new Response(null, { status: 503 })).mockResolvedValueOnce(Response.json(revealed))
+  request.mockResolvedValueOnce(new Response(null, { status: 503 })).mockResolvedValueOnce(readResponse(revealed))
   await user.click(await first())
   expect(await screen.findByRole('alert')).toHaveFocus()
   expect(screen.queryByText('Ярославль')).toBeNull()
@@ -242,7 +243,7 @@ it('скрывает конверты, если сессия потеряна в
 
 it('не заменяет маршрут из другой вкладки запоздалым подтверждением после тайм-аута', async () => {
   const late = Promise.withResolvers<Response>()
-  const request = open().mockReturnValueOnce(late.promise).mockResolvedValueOnce(Response.json(revealed))
+  const request = open().mockReturnValueOnce(late.promise).mockResolvedValueOnce(readResponse(revealed))
   const button = await first()
   vi.useFakeTimers()
   fireEvent.click(button)
