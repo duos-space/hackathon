@@ -1,7 +1,7 @@
 import { isText } from '@/api/adventure'
 import { ensureOfflineShell } from '@/offlineShell'
 import { check, permitted, project, type Order, type Original, type Trip } from './snapshot'
-import { clearCopy, readCopy, valid, writeCopy, type Access, type Copy } from './storage'
+import { clearCopy, marker, ownerKey, readCopy, valid, writeCopy, type Access, type Copy } from './storage'
 import { identity, protect } from './vault'
 
 type Session = Access & { tripId?: string }
@@ -108,6 +108,35 @@ async function original(orderId: string, doc: Original, signal: AbortSignal) {
 
 const login = 'Для доступа войдите в свой аккаунт с подключением к интернету.'
 
+function retainedFiles(copy: Copy, available: Original[]) {
+  return copy.files.filter(f => available.some(d => identity(d) === identity(f.doc)))
+}
+
+// Ответ оформления может отозвать файлы, но не добавляет их и не продлевает срок копии.
+export async function revokeUnavailableFiles(owner: Pick<Access, 'accountId' | 'offlineBinding'>, order: Order) {
+  const key = ownerKey(owner)
+  function ownsCopy() {
+    try {
+      return localStorage.getItem(marker)?.startsWith(key)
+    } catch {
+      return false
+    }
+  }
+  if (!ownsCopy()) return
+  try {
+    await navigator.locks.request('tutu:offline', async () => {
+      const copy = await readCopy()
+      if (!copy || ownerKey(copy.owner) !== key || copy.trip.tripId !== order.tripId ||
+          copy.trip.order?.orderId !== order.orderId) return
+      const files = retainedFiles(copy, permitted(order))
+      if (files.length !== copy.files.length) await writeCopy({ ...copy, files })
+    })
+  } catch {
+    // Сбой хранилища не должен скрывать результат отмены или оставлять доступ к старым PDF.
+    if (ownsCopy()) window.dispatchEvent(new Event('account-expired'))
+  }
+}
+
 // Повторное чтение и запись сериализованы между вкладками. Выход отменяет и ожидающие операции.
 export async function synchronize(signal: AbortSignal, action?: Action): Promise<Model> {
   return navigator.locks.request('tutu:offline', { signal }, async () => {
@@ -139,7 +168,7 @@ export async function synchronize(signal: AbortSignal, action?: Action): Promise
       check(!order || (order.orderId === trip.orderId && order.tripId === tripId))
       const available = order ? permitted(order) : []
       const current = copy && copy.trip.tripId === tripId && copy.trip.order?.orderId === order?.orderId
-      const files = current ? copy!.files.filter(f => available.some(d => identity(d) === identity(f.doc))) : []
+      const files = current ? retainedFiles(copy!, available) : []
       // Отзыв фиксируется раньше загрузки изображений и замены снимка.
       if (copy && copy.trip.tripId === tripId && files.length !== copy.files.length) {
         copy = { ...copy, files }

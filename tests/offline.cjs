@@ -9,6 +9,8 @@ const trip = require('../docs/api/fixtures/mvp/trip.json')
 const order = require('../docs/api/fixtures/mvp/ready.json')
 const session = require('../docs/api/fixtures/mvp/session.json')
 const finished = require('../docs/api/fixtures/finished.json')
+const revealed = require('../docs/api/fixtures/revealed.json')
+const hotelCancelled = require('../docs/api/fixtures/mvp/cancelled.json')
 const types = { '.svg': 'image/svg+xml', '.js': 'text/javascript', '.css': 'text/css', '.html': 'text/html',
   '.woff2': 'font/woff2', '.webp': 'image/webp' }
 
@@ -17,6 +19,7 @@ async function check(width) {
   let pdf
   let issued = false
   let cancelled = false
+  let checkout
   let cutSession = 0
   let denyTrip = ''
   let brokenCard = false
@@ -32,6 +35,45 @@ async function check(width) {
       res.end(JSON.stringify(value))
     }
     if (path.startsWith('/api/')) calls.push(req.method + ' ' + path)
+    if (checkout && path.startsWith('/api/')) {
+      if (path === '/api/v1/adventure') {
+        res.setHeader('X-Adventure-Generation', 'a'.repeat(43))
+        return send(revealed)
+      }
+      if (path === '/api/v1/adventure/itinerary') return send(trip.itinerary)
+      if (path === '/api/v1/session') {
+        if (checkout.expired) {
+          res.statusCode = 401
+          return send({ code: 'login_required' })
+        }
+        return send({ ...session, tripId: checkout.tripId, expiresAt: new Date(expires + 10000), idleExpiresAt: new Date(expires) })
+      }
+      if (path === '/api/v1/trips/trip-01') return send({ ...trip, adventure: revealed })
+      if (path === '/api/v1/trips/trip-02') return send({ ...trip, adventure: revealed, tripId: 'trip-02', orderId: 'order-02' })
+      if (path === '/api/v1/orders/order-02') return send({ ...checkout.second, tripId: 'trip-02', orderId: 'order-02' })
+      if (path === '/api/v1/orders/order-01') return send(checkout.current)
+      if (path === '/api/v1/orders/order-01/cancellations' && req.method === 'POST') {
+        let body = ''
+        req.on('data', chunk => { body += chunk })
+        return req.on('end', () => {
+          const ids = JSON.parse(body).serviceIds
+          checkout.cancellations.push(ids)
+          checkout.current = ids.length === 1 ? hotelCancelled : {
+            ...hotelCancelled, status: 'cancelled', documents: [],
+            services: order.services.map(item => ({ ...item, status: 'cancelled', verification: 'unknown' })),
+            readiness: { canStart: false, boarding: 'closed', reasons: ['game_ticket_invalid'] },
+            payment: { ...order.payment, status: 'refunded' }, balanceKopecks: 0, refundedKopecks: order.paidKopecks,
+          }
+          send(checkout.current)
+        })
+      }
+      if (checkout.current.documents.some(doc =>
+        path === '/api/v1/orders/order-01/documents/' + doc.documentId + '/versions/' + doc.version)) {
+        res.setHeader('Content-Type', 'application/pdf')
+        return res.end(pdf)
+      }
+      return res.writeHead(404).end()
+    }
     if (path === '/api/v1/session' && cutSession && --cutSession === 0) {
       // HTTP 200 уже получен, но соединение закрывается до конца тела ответа.
       res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': 512, Connection: 'close' })
@@ -197,7 +239,7 @@ async function check(width) {
     assert.match(await page.locator('main').innerText(), /support@/)
     assert.equal(await page.locator('input, iframe, summary').count(), 0)
     assert.equal(await marker(), null)
-    const records = await page.evaluate(async () => {
+    const storedRecords = () => page.evaluate(async () => {
       const db = await new Promise((resolve, reject) => {
         const request = indexedDB.open('tutu:offline:v1')
         request.onsuccess = () => resolve(request.result)
@@ -210,7 +252,7 @@ async function check(width) {
         result.onerror = () => reject(result.error)
       })
     })
-    assert.equal(records, 0)
+    assert.equal(await storedRecords(), 0)
     staff = false
     expires = Date.now() + 6000
     await context.setOffline(false)
@@ -225,6 +267,99 @@ async function check(width) {
     assert.match(await page.locator('main').innerText(), /support@/)
     assert.ok(calls.every(path => path.startsWith('GET ')))
     console.log('OK', width, 'px,', calls.length, 'GET')
+
+    await context.close()
+    checkout = { tripId: trip.tripId, current: order, second: order, expired: false, cancellations: [] }
+    expires = Date.now() + 600_000
+    await launch(false)
+    const file = service => page.locator('form').filter({ hasText: 'Услуга ' + service + ' ·' })
+    const openFile = async (service, action) => {
+      await file(service).locator('input[type=password]').fill(password)
+      await file(service).getByRole('button', { name: action }).click()
+      await pdfVisible()
+    }
+    const openOrder = async (tab, id) => {
+      const previous = await marker()
+      await tab.goto(base + '/?search')
+      await tab.getByText('Заказ № ' + id, { exact: true }).waitFor()
+      // Обе вкладки должны получить результат начальной синхронизации до изменения состояния заказа.
+      await tab.waitForFunction(old => {
+        const value = localStorage.getItem('tutu:offline:v1')
+        return value && value !== old
+      }, previous)
+    }
+    await button('Сохранить поездку').click()
+    await openFile('s1', 'Открыть и сохранить')
+    checkout.tripId = 'trip-02'
+    await openOrder(page, 'order-02')
+    await context.setOffline(true)
+    await button('Разблокировать').waitFor()
+    assert.equal(await page.locator('.checkout').count(), 0)
+    checkout.second = hotelCancelled
+    const beforeRestore = calls.length
+    await context.setOffline(false)
+    await page.getByText('Заказ № order-02', { exact: true }).waitFor()
+    await page.getByText('Частичный возврат', { exact: true }).waitFor()
+    assert.ok(calls.slice(beforeRestore).includes('GET /api/v1/orders/order-02'))
+    assert.ok(calls.every(path => path.startsWith('GET ')))
+
+    checkout.tripId = trip.tripId
+    await openOrder(page, 'order-01')
+    const viewer = await context.newPage()
+    await viewer.goto(base + '/?offline')
+    await viewer.locator('input[type=password]').first().fill(password)
+    await viewer.getByRole('button', { name: 'Разблокировать' }).click()
+    await viewer.locator('iframe').waitFor()
+    checkout.expired = true
+    await button('Обновить заказ').click()
+    await page.getByText(/Войдите в аккаунт/).waitFor()
+    assert.equal(await marker(), null)
+    assert.equal(await storedRecords(), 0)
+    await viewer.getByText(/Доступ закрыт/).waitFor()
+    assert.equal(await viewer.locator('input, iframe, summary').count(), 0)
+    await viewer.close()
+    await context.setOffline(true)
+    await page.getByText('Справка и поддержка').waitFor()
+    await button('Проверить связь').waitFor()
+    assert.doesNotMatch(await page.locator('main').innerText(), /Ярославль|Выполнено заданий|Разблокировать/)
+    assert.equal(await page.locator('input, iframe, summary').count(), 0)
+    assert.match(await page.locator('main').innerText(), /support@/)
+
+    checkout.expired = false
+    await context.setOffline(false)
+    await page.goto(base + '/?offline')
+    await button('Сохранить поездку').click()
+    await openFile('s1', 'Открыть и сохранить')
+    await button('Закрыть документ').click()
+    await openFile('s4', 'Открыть и сохранить')
+    const current = await context.newPage()
+    await openOrder(current, 'order-01')
+    const cancel = async () => {
+      await current.getByRole('checkbox', { name: 'Подтверждаю отмену выбранных услуг' }).check()
+      await current.getByRole('button', { name: 'Отменить без штрафа' }).click()
+    }
+    await openFile('s4', 'Разблокировать')
+    await current.getByRole('checkbox', { name: /Отменить услугу .*Демо-отель/ }).check()
+    await cancel()
+    await current.getByText('Частичный возврат', { exact: true }).waitFor()
+    await page.getByText('Документы · сохранено 1').waitFor()
+    assert.equal(await page.locator('iframe').count(), 0)
+    assert.equal(await file('s4').count(), 0)
+    await context.setOffline(true)
+    await current.getByText('Документы · сохранено 1').waitFor()
+    await page.getByText(/Нет сети/).waitFor()
+    await openFile('s1', 'Разблокировать')
+    await context.setOffline(false)
+    await current.getByText('Заказ № order-01', { exact: true }).waitFor()
+    await current.getByRole('button', { name: 'Выбрать все для отмены' }).click()
+    await cancel()
+    await current.getByText('Оформление отменено', { exact: true }).waitFor()
+    await context.setOffline(true)
+    await current.getByText('Документы · сохранено 0').waitFor()
+    assert.equal(await current.locator('input[type=password], iframe').count(), 0)
+    assert.deepEqual(checkout.cancellations, [['s4'], ['s1', 's2', 's3']])
+    assert.deepEqual(calls.filter(path => !path.startsWith('GET ')), Array(2).fill('POST /api/v1/orders/order-01/cancellations'))
+    console.log('OK', width, 'px, оформление, 401, возврат к заказу и отмена')
   } catch (error) {
     console.error((await page?.locator('main').innerText({ timeout: 1000 }).catch(() => ''))?.slice(0, 440))
     throw error

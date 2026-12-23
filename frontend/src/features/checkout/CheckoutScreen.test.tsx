@@ -355,12 +355,15 @@ it('после 401 маршрута восстанавливает игру и �
 })
 
 it('после 401 маршрута использует новое поколение и отличает гостевой 401 аккаунта', async () => {
+  const events = vi.spyOn(window, 'dispatchEvent')
+  const expired = expect.objectContaining({ type: 'account-expired' })
   const { request, replies } = setup(undefined, {
     '/adventure/itinerary?revision=2': new Response(null, { status: 401 }),
     '/session': new Response(null, { status: 401 }),
   })
   await screen.findByRole('alert')
   const nextGeneration = 'c'.repeat(43)
+  expect(events).not.toHaveBeenCalledWith(expired)
   request.mockResolvedValueOnce(readResponse({ ...revealed, revision: 7 }, nextGeneration))
   replies['/adventure/itinerary?revision=7'] = itinerary
   click('Обновить заказ')
@@ -368,7 +371,19 @@ it('после 401 маршрута использует новое поколе
   const [url, options] = request.mock.calls.at(-2)!
   expect(url).toBe('/api/v1/adventure/itinerary?revision=7')
   expect(new Headers(options?.headers).get('X-Adventure-Generation')).toBe(nextGeneration)
+  expect(events).toHaveBeenCalledWith(expired)
+  events.mockRestore()
   expect(screen.queryByRole('alert')).toBeNull()
+})
+
+it('обрыв ответа о сессии в оформлении не отзывает локальную копию', async () => {
+  const events = vi.spyOn(window, 'dispatchEvent')
+  const response = Response.json(session)
+  vi.spyOn(response, 'json').mockRejectedValue(new TypeError('network'))
+  setup(ready, { '/session': response })
+  expect(await screen.findByRole('alert')).toHaveTextContent('Не удалось подтвердить результат')
+  expect(events).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'account-expired' }))
+  events.mockRestore()
 })
 
 it('привязка с существующим заказом не вызывает повторного согласования даже при двойном нажатии', async () => {

@@ -1,4 +1,5 @@
 import type { z } from 'zod'
+import { revokeUnavailableFiles } from '@/features/offline/sync'
 import {
   checkout, itinerary, order, payment, session, travellers, trip,
   type DocumentInfo, type Itinerary, type Order, type PassengerOptions,
@@ -37,6 +38,13 @@ async function request(url: string, signal: AbortSignal, body?: object, generati
     credentials: 'same-origin', cache: 'no-store', redirect: 'error',
   })
   if (!response.ok) {
+    // У маршрута и привязки поездки есть отдельная гостевая сессия игры.
+    if (response.status === 401) {
+      const expired = !generation || (await response.json().catch(() => null))?.code === 'login_required'
+      signal.throwIfAborted()
+      if (expired) window.dispatchEvent(new Event('account-expired'))
+      throw new CheckoutError(401, 'Обновите данные поездки.')
+    }
     const problem = await response.json().catch(() => null)
     if (response.status === 409 && problem?.code === 'demo_order_missing') {
       throw new CheckoutError(409, 'Для этого маршрута и состава нет оплаченного демозаказа.')
@@ -79,6 +87,7 @@ async function withOrder(state: CheckoutState, data: unknown, signal: AbortSigna
   if (value.tripId !== state.bound?.tripId ||
       (state.bound.orderId && state.bound.orderId !== value.orderId) ||
       (state.order && value.quote.version < state.order.quote.version)) throw new Error()
+  if (state.owner) await revokeUnavailableFiles(state.owner, value)
   const editable = !value.payment && (value.status === 'draft' || value.status === 'reserved')
   return {
     ...state, bound: { ...state.bound, orderId: value.orderId }, order: value,

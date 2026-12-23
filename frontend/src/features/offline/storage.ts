@@ -5,7 +5,7 @@ export type Access = { accountId: string; offlineBinding: string; until: number 
 export type Copy = { owner: Access; trip: Snapshot; savedAt: number; files: Encrypted[] }
 export const marker = 'tutu:offline:v1'
 
-export function ownerKey({ accountId, offlineBinding }: Access) {
+export function ownerKey({ accountId, offlineBinding }: Pick<Access, 'accountId' | 'offlineBinding'>) {
   return JSON.stringify([accountId, offlineBinding]) + ':'
 }
 
@@ -55,11 +55,11 @@ export async function readCopy() {
   if (copy && valid(copy)) return copy
 }
 
-export async function writeCopy(copy: Copy, signal: AbortSignal) {
+export async function writeCopy(copy: Copy, signal?: AbortSignal) {
   const { files, ...snapshot } = copy
   const last = localStorage.getItem(marker)
   function guard() {
-    signal.throwIfAborted()
+    signal?.throwIfAborted()
     if (Date.now() >= copy.owner.until || last !== localStorage.getItem(marker)) throw new Error('Доступ изменился')
   }
   await transaction('readwrite', store => {

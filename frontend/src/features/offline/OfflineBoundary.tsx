@@ -11,7 +11,9 @@ const expired = 'Доступ закрыт. Для просмотра снова
 const date = (time: number) => new Date(time).toLocaleString('ru-RU')
 
 export function OfflineBoundary({ children }: { children: ReactNode }) {
-  const [open, setOpen] = useState(() => !navigator.onLine || new URLSearchParams(location.search).has('offline'))
+  const [mode, setMode] = useState<'app' | 'automatic' | 'offline'>(() =>
+    !navigator.onLine || new URLSearchParams(location.search).has('offline') ? 'offline' : 'app')
+  const open = mode !== 'app'
   const [model, setModel] = useState<Model>()
   const pending = useRef<AbortController | null>(null)
 
@@ -46,9 +48,16 @@ export function OfflineBoundary({ children }: { children: ReactNode }) {
   })
 
   useEffect(() => {
+    let hadCopy = false
     function refresh() {
+      // После временного показа копии экран заново прочитает текущий заказ без повтора команд.
+      if (mode === 'automatic' && navigator.onLine) {
+        setMode('app')
+        return
+      }
       try {
-        if (open || localStorage.getItem(marker)) run()
+        hadCopy = !!localStorage.getItem(marker)
+        if (open || hadCopy) run()
       } catch {
         setModel({ message: storageError })
       }
@@ -58,9 +67,9 @@ export function OfflineBoundary({ children }: { children: ReactNode }) {
       if (open) run()
       else {
         try {
-          if (localStorage.getItem(marker)) setOpen(true)
+          if (hadCopy || localStorage.getItem(marker)) setMode('automatic')
         } catch {
-          setOpen(true)
+          setMode('automatic')
         }
       }
     }
@@ -94,7 +103,7 @@ export function OfflineBoundary({ children }: { children: ReactNode }) {
       window.removeEventListener('pagehide', hide)
       window.removeEventListener('pageshow', resume)
     }
-  }, [forget, open, run])
+  }, [forget, mode, open, run])
 
   const { copy, session, available = [], message, choices, next } = model ?? {}
   const until = copy && session ? Math.min(copy.owner.until, session.until) : copy?.owner.until ?? session?.until
