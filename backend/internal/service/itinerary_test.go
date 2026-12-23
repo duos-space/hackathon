@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -152,11 +153,11 @@ func TestSavedQuote(t *testing.T) {
 		t.Fatalf("неверная цена: %v, %v", view.Offers, err)
 	}
 	s.State, err = a.Reveal(s, view.Offers[0].ID)
-	if err != nil || !a.ValidState(s.CatalogVersion, s.State) || len(s.State.Selection.Envelopes) != 1 {
+	if err != nil || !a.ValidState(s.CatalogVersion, s.State) || s.State.Selection != nil || s.State.Chosen == nil || len(s.State.Chosen.Envelopes) != 1 {
 		t.Fatal("не восстановлен выбор")
 	}
-	q := &s.State.Selection.Envelopes[0].Trip.Quote
-	if q.TotalKopecks != 899899 || !slices.Equal(q.Adjustments[0].Shares, []pricing.Share{{ServiceID: "hotel", AmountKopecks: 1}, {ServiceID: "ticket-a1"}, {ServiceID: "ticket-a2"}, {ServiceID: "ticket-a3"}}) {
+	q := &s.State.Chosen.Envelopes[0].Trip.Quote
+	if q.TotalKopecks != 899899 || !slices.Equal(q.Adjustments[0].Shares, []pricing.Share{{ServiceID: "hotel", AmountKopecks: 1}, {ServiceID: "ticket-slot-1"}, {ServiceID: "ticket-slot-2"}, {ServiceID: "ticket-slot-3"}}) {
 		t.Fatalf("доли %+v", q)
 	}
 	q.Adjustments[0].Shares[0].AmountKopecks++
@@ -186,5 +187,48 @@ func TestLegacySelection(t *testing.T) {
 	next, err := a.Reveal(s, view.Offers[0].ID)
 	if err != nil || next.Selection != nil || !a.ValidState(s.CatalogVersion, next) {
 		t.Fatal("старый выбор подменен новым расчетом")
+	}
+}
+
+func TestPricePrecision(t *testing.T) {
+	for cents, want := range map[int64]string{
+		0: "0", 1: "0.01", 900000: "9000", 3518437208883202: "35184372088832.02",
+		7036874417766399: "70368744177663.99", 7036874417766400: `"70368744177664.00"`,
+		9007199254740990: `"90071992547409.90"`, 9007199254740991: `"90071992547409.91"`,
+	} {
+		value := priceRub(cents)
+		raw, err := json.Marshal(value)
+		var parsed rubles
+		if err != nil || string(raw) != want || json.Unmarshal(raw, &parsed) != nil || parsed != value {
+			t.Errorf("цена %d копеек: %s, %v", cents, raw, err)
+		}
+	}
+}
+
+func TestLegacyChosenTrip(t *testing.T) {
+	a, s, query := setupSearch(t)
+	var err error
+	s.State, err = a.Search(t.Context(), s, query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := a.Reveal(s, s.State.Selection.Envelopes[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw = bytes.ReplaceAll(raw, []byte(`"chosen"`), []byte(`"selection"`))
+	raw = bytes.ReplaceAll(raw, []byte(`"Slots"`), []byte(`"Passengers"`))
+	raw = bytes.ReplaceAll(raw, []byte("slot-"), []byte("a"))
+	restored, err := model.DecodeState(raw)
+	if err != nil || restored.Selection != nil || restored.Chosen == nil || !a.ValidState(s.CatalogVersion, restored) {
+		t.Fatal("не восстановлена поездка до разделения мест и профилей", err)
+	}
+	trip := restored.Chosen.Envelopes[0].Trip
+	if trip.Slots[0].ID != "a1" || trip.LegacySlots != nil || trip.Quote.TotalKopecks != state.Chosen.Envelopes[0].Trip.Quote.TotalKopecks {
+		t.Fatal("изменились места или сумма")
 	}
 }

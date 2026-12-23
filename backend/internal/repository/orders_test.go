@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"os"
 	"testing"
 	"time"
@@ -37,7 +38,7 @@ func TestMySQLOrder(t *testing.T) {
 	}
 	defer tx.Rollback()
 
-	q, err := pricing.Calculate(map[string]int64{"ticket-a1": 100, "ticket-a3": 100, "hotel": 100},
+	q, err := pricing.Calculate(map[string]int64{"ticket-slot-1": 100, "ticket-slot-3": 100, "hotel": 100},
 		[]pricing.Adjustment{
 			{ID: "tax", Kind: "tax", ServiceID: "hotel", AmountKopecks: 10, Recipient: "Отель", Included: true},
 			{ID: "s", Kind: "supplier_fee", AmountKopecks: 7, Recipient: "Поставщик"},
@@ -53,12 +54,12 @@ func TestMySQLOrder(t *testing.T) {
 	segment := func(number, kind, from, to string, hour int) model.Segment {
 		departure := start.Add(time.Duration(hour) * time.Hour)
 		return model.Segment{ID: number, Kind: kind, Number: number, From: from, To: to,
-			Seats: map[string]string{"a1": "1", "a3": "2"}, Departure: departure, Arrival: departure.Add(time.Hour)}
+			Seats: map[string]string{"slot-1": "1", "slot-3": "2"}, Departure: departure, Arrival: departure.Add(time.Hour)}
 	}
 	trip := model.Trip{
 		OrderID: id, RouteID: "test-route", OfferID: "test-offer", SupplierVersion: 3,
 		Cancellation: "Без штрафа", ExpiresAt: start.Add(-time.Hour), Quote: q,
-		Passengers: []model.Passenger{{ID: "a1"}, {ID: "a3", Child: true}},
+		Slots: []model.Slot{{ID: "slot-1"}, {ID: "slot-3", Child: true}},
 		Segments: []model.Segment{
 			segment("1", "flight", "А", "Б", 0), segment("2", "flight", "Б", "В", 2), segment("3", "rail", "В", "А", 48),
 		},
@@ -80,8 +81,10 @@ func TestMySQLOrder(t *testing.T) {
 			t.Fatalf("%s: получено %d вместо %d, ошибка %v", query, got, want, err)
 		}
 	}
-	check("SELECT COUNT(*) FROM passengers WHERE order_id = ? AND category = 'child'", 1)
-	check("SELECT COUNT(*) FROM service_passengers WHERE order_id = ? AND service_id = 'hotel'", 2)
+	check("SELECT COUNT(*) FROM passengers WHERE order_id = ?", 0)
+	check("SELECT COUNT(*) FROM order_slots WHERE order_id = ?", 2)
+	check("SELECT COUNT(*) FROM order_slots WHERE order_id = ? AND category = 'child'", 1)
+	check("SELECT COUNT(*) FROM service_slots WHERE order_id = ? AND service_id = 'hotel'", 2)
 	check("SELECT COUNT(*) FROM tickets WHERE order_id = ?", 2)
 	check("SELECT COUNT(*) FROM ticket_segments WHERE order_id = ?", 6)
 	check("SELECT COUNT(*) FROM flight_segments WHERE order_id = ?", 2)
@@ -94,17 +97,84 @@ func TestMySQLOrder(t *testing.T) {
 	check("SELECT total_kopecks FROM quotes WHERE order_id = ? AND quote_version = 1 AND supplier_version = 3", 302)
 	shares := func() {
 		t.Helper()
-		check("SELECT SUM(total_kopecks) FROM fare_lines WHERE order_id = ?", 302)
-		check("SELECT SUM(amount_kopecks) FROM fee_allocations WHERE order_id = ?", 7)
-		check("SELECT SUM(amount_kopecks) FROM discount_allocations WHERE order_id = ?", 5)
-		check("SELECT amount_kopecks FROM fee_allocations WHERE order_id = ? AND service_id = 'hotel'", 3)
-		check("SELECT amount_kopecks FROM discount_allocations WHERE order_id = ? AND service_id = 'hotel'", 2)
+		check("SELECT SUM(total_kopecks) FROM fare_lines WHERE order_id = ? AND quote_version=1", 302)
+		check("SELECT SUM(amount_kopecks) FROM fee_allocations WHERE order_id = ? AND quote_version=1", 7)
+		check("SELECT SUM(amount_kopecks) FROM discount_allocations WHERE order_id = ? AND quote_version=1", 5)
+		check("SELECT amount_kopecks FROM fee_allocations WHERE order_id = ? AND quote_version=1 AND service_id = 'hotel'", 3)
+		check("SELECT amount_kopecks FROM discount_allocations WHERE order_id = ? AND quote_version=1 AND service_id = 'hotel'", 2)
 	}
 	shares()
+
+	// На этапе выбора взрослого можно назначить второй профиль первому месту.
+	// Идентификаторы исходных услуг, суммы и доли от этого не меняются.
+	const bind = `INSERT INTO passengers
+		(order_id, passenger_id, slot_id, traveller_id, demo_profile_id) VALUES (?, ?, ?, ?, ?)`
+	if _, err := tx.ExecContext(ctx, bind, id, "p1", "slot-1", "t2", "a2"); err != nil {
+		t.Fatal(err)
+	}
+	check(`SELECT COUNT(*) FROM tickets JOIN passengers USING (order_id, slot_id)
+		WHERE order_id = ? AND service_id = 'ticket-slot-1' AND demo_profile_id = 'a2'`, 1)
+	check(`SELECT COUNT(*) FROM service_slots JOIN passengers USING (order_id, slot_id)
+		WHERE order_id = ? AND service_id = 'hotel' AND demo_profile_id = 'a2'`, 1)
+	for _, tc := range []struct {
+		slot, traveller, profile string
+		code                     uint16
+	}{
+		{"slot-1", "t1", "a1", 1062}, // место уже занято
+		{"slot-2", "t1", "a1", 1452}, // места нет в составе заказа
+		{"slot-3", "t2", "a3", 1062}, // повтор записи путешественника
+		{"slot-3", "t3", "a2", 1062}, // повтор одного профиля под другой записью
+	} {
+		_, err := tx.ExecContext(ctx, bind, id, "p2", tc.slot, tc.traveller, tc.profile)
+		var mysqlErr *mysql.MySQLError
+		if !errors.As(err, &mysqlErr) || mysqlErr.Number != tc.code {
+			t.Fatalf("ожидалась ошибка MySQL %d для %s, получено %v", tc.code, tc.slot, err)
+		}
+	}
+	if _, err := tx.ExecContext(ctx, bind, id, "p2", "slot-3", "t3", "a3"); err != nil {
+		t.Fatal(err)
+	}
+	check("SELECT COUNT(*) FROM passengers WHERE order_id = ?", 2)
+	shares()
+
+	next := trip
+	next.SupplierVersion++
+	next.Nights = append([]model.Night(nil), trip.Nights...)
+	next.Nights[0].RateKopecks++
+	next.Quote, err = next.CalculateQuote(2, map[string]int64{"ticket-slot-1": 100, "ticket-slot-3": 100}, q.Adjustments)
+	if err != nil || !next.ValidQuote() {
+		t.Fatal("не принята новая версия", err)
+	}
+	changed := next
+	changed.Room = "102"
+	if err := AppendQuote(ctx, tx, changed); err != model.ErrInvalidState {
+		t.Fatalf("подмена номера при пересчете: %v", err)
+	}
+	if err := AppendQuote(ctx, tx, next); err != nil {
+		t.Fatal(err)
+	}
+	if err := AppendQuote(ctx, tx, next); err != model.ErrQuoteChanged {
+		t.Fatalf("повтор версии: %v", err)
+	}
+	next.Quote.Version = 4
+	if err := AppendQuote(ctx, tx, next); err != model.ErrQuoteChanged {
+		t.Fatalf("пропуск версии: %v", err)
+	}
+	check("SELECT COUNT(*) FROM quotes WHERE order_id=?", 2)
+	check("SELECT total_kopecks FROM quotes WHERE order_id=? AND quote_version=2", 303)
+	check("SELECT SUM(rate_kopecks) FROM room_nights WHERE order_id=? AND quote_version=2", 101)
+	check("SELECT SUM(rate_kopecks) FROM room_nights WHERE order_id=? AND quote_version=1", 100)
+	shares()
+
 	if _, err := tx.ExecContext(ctx, "UPDATE services SET status = 'cancelled' WHERE order_id = ? AND service_id = 'hotel'", id); err != nil {
 		t.Fatal(err)
 	}
 	check("SELECT COUNT(*) FROM services WHERE order_id = ? AND status = 'cancelled'", 1)
+	next.Quote.Version = 3
+	if err := AppendQuote(ctx, tx, next); err != model.ErrInvalidState {
+		t.Fatalf("пересчет после отмены: %v", err)
+	}
+	check("SELECT COUNT(*) FROM quotes WHERE order_id=?", 2)
 	shares()
 	if err := CreateOrder(ctx, tx, key, "demo-v1", trip); err == nil {
 		t.Fatal("повторно создан заказ с тем же идентификатором")

@@ -13,15 +13,17 @@ type Trip struct {
 	OrderID, RouteID, OfferID, Cancellation, Hotel, Room string
 	SupplierVersion                                      uint64
 	ExpiresAt                                            time.Time
-	Passengers                                           []Passenger
-	Segments                                             []Segment
-	Nights                                               []Night
-	Quote                                                pricing.Quote
-	EarlyDisclosure                                      bool
-	TravelMinutes                                        int
+	Slots                                                []Slot
+	// Старые снимки хранили места группы под именем Passengers.
+	LegacySlots     []Slot `json:"Passengers,omitempty"`
+	Segments        []Segment
+	Nights          []Night
+	Quote           pricing.Quote
+	EarlyDisclosure bool
+	TravelMinutes   int
 }
 
-type Passenger struct {
+type Slot struct {
 	ID    string
 	Child bool
 }
@@ -38,11 +40,11 @@ type Night struct {
 }
 
 // CalculateQuote учитывает билет один раз, а номер по числу занятых ночей.
-func (t Trip) CalculateQuote(bases map[string]int64, charges []pricing.Adjustment) (pricing.Quote, error) {
-	if len(bases) != len(t.Passengers) || len(t.Passengers) == 0 || len(t.Nights) == 0 {
+func (t Trip) CalculateQuote(version uint64, bases map[string]int64, charges []pricing.Adjustment) (pricing.Quote, error) {
+	if len(bases) != len(t.Slots) || len(t.Slots) == 0 || len(t.Nights) == 0 {
 		return pricing.Quote{}, pricing.ErrInvalidQuote
 	}
-	for _, p := range t.Passengers {
+	for _, p := range t.Slots {
 		if _, ok := bases["ticket-"+p.ID]; !ok {
 			return pricing.Quote{}, pricing.ErrInvalidQuote
 		}
@@ -56,7 +58,7 @@ func (t Trip) CalculateQuote(bases map[string]int64, charges []pricing.Adjustmen
 	}
 	bases = maps.Clone(bases)
 	bases["hotel"] = room
-	return pricing.Calculate(bases, charges)
+	return pricing.CalculateVersion(version, bases, charges)
 }
 
 // ValidQuote сверяет итог и распределение по исходным тарифам до записи.
@@ -67,6 +69,6 @@ func (t Trip) ValidQuote() bool {
 			bases[line.ServiceID] = line.BaseKopecks
 		}
 	}
-	q, err := t.CalculateQuote(bases, t.Quote.Adjustments)
+	q, err := t.CalculateQuote(t.Quote.Version, bases, t.Quote.Adjustments)
 	return err == nil && reflect.DeepEqual(q, t.Quote)
 }

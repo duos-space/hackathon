@@ -150,3 +150,16 @@ func TestInvalidQuote(t *testing.T) {
 		}
 	}
 }
+
+func TestQuoteVersions(t *testing.T) {
+	for _, version := range []uint64{0, 1, 2, 1<<53 - 1, 1 << 53} {
+		q, err := CalculateVersion(version, map[string]int64{"hotel": 99}, nil)
+		if version == 0 || version >= 1<<53 {
+			if err != ErrInvalidQuote {
+				t.Errorf("принята версия %d", version)
+			}
+		} else if err != nil || q.Version != version || q.TotalKopecks != 99 {
+			t.Errorf("версия %d: %+v, %v", version, q, err)
+		}
+	}
+}

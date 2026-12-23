@@ -126,7 +126,7 @@ func (a Adventure) Reveal(session model.Session, id string) (model.State, error)
 			}
 			next := model.State{Stage: "revealed", RouteID: o.RouteID}
 			if e.Trip != nil {
-				next.Selection = &model.Selection{WithQuotes: true, Search: session.State.Selection.Search, Envelopes: []model.Envelope{e}}
+				next.Chosen = &model.Selection{WithQuotes: true, Search: session.State.Selection.Search, Envelopes: []model.Envelope{e}}
 			}
 			return next, nil
 		}

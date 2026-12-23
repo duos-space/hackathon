@@ -56,14 +56,66 @@ func TestSupplier(t *testing.T) {
 	}
 }
 
-func TestRequiredAdjustmentFields(t *testing.T) {
-	for _, raw := range []string{`{"adjustments":[{"amountKopecks":10}]}`, `{"adjustments":[{"included":true}]}`, `{"adjustments":[{"amountKopecks":null,"included":false}]}`} {
-		if _, err := decodeOption([]byte(raw)); err == nil {
-			t.Fatal("принят неполный сбор")
-		}
+// Изменяем ровно одно поле полного ответа, чтобы исключить ложный отказ
+// из-за пропуска другого обязательного значения.
+func TestRequiredSupplierFields(t *testing.T) {
+	options, _ := Demo(t.Context(), "rail-north")
+	raw, err := json.Marshal(options[0])
+	if err != nil {
+		t.Fatal(err)
 	}
-	o, err := decodeOption([]byte(`{"adjustments":[{"id":"x","amountKopecks":0,"included":false}]}`))
-	if err != nil || len(o.Adjustments) != 1 || o.Adjustments[0].ID != "x" {
-		t.Fatal("потеряно начисление")
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	charge := map[string]any{"id": "tax", "kind": "tax", "recipient": "Демо", "amountKopecks": 0, "included": false}
+	doc["adjustments"] = []any{charge}
+	first := func(field string) map[string]any { return doc[field].([]any)[0].(map[string]any) }
+	delete(first("segments"), "kind") // В #53 у поездов тип не указан.
+	first("segments")["adultSeats"] = []string{}
+	first("segments")["childSeats"] = []string{}
+	first("nights")["available"] = false
+	first("nights")["maxChildren"] = 0
+	first("nightRates")["rateKopecks"] = 0
+	doc["childKopecks"] = 0
+	encode := func() []byte {
+		t.Helper()
+		raw, err := json.Marshal(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	o, err := decodeOption(encode())
+	if err != nil || o.Nights[0].Available || o.Nights[0].MaxChildren != 0 || *o.NightRates[0].Price != 0 ||
+		*o.Child != 0 || o.NightRates[0].Children != 0 || len(o.Segments[0].Adult) != 0 || len(o.Segments[0].Child) != 0 ||
+		len(o.Adjustments) != 1 || o.Adjustments[0].ID != "tax" || o.Adjustments[0].Included || o.Adjustments[0].AmountKopecks != 0 {
+		t.Fatalf("не приняты явные нули, false или пустые места: %v", err)
+	}
+	for _, group := range []struct {
+		name   string
+		obj    map[string]any
+		fields string
+	}{
+		{"route", doc, "routeId city minutes adultKopecks childKopecks nightKopecks access version scenario demo holdSeconds cancellationTerms tariff segments nights nightRates"},
+		{"segment", first("segments"), "segmentId from to departure arrival number adultSeats childSeats"},
+		{"night", first("nights"), "date available maxAdults maxChildren"},
+		{"rate", first("nightRates"), "adults children rateKopecks"},
+		{"charge", charge, "id kind recipient amountKopecks included"},
+	} {
+		for _, field := range strings.Fields(group.fields) {
+			t.Run(group.name+"/"+field, func(t *testing.T) {
+				original := group.obj[field]
+				defer func() { group.obj[field] = original }()
+				delete(group.obj, field)
+				if _, err := decodeOption(encode()); err != ErrUnavailable {
+					t.Error("принят пропуск поля")
+				}
+				group.obj[field] = nil
+				if _, err := decodeOption(encode()); err != ErrUnavailable {
+					t.Error("принят null")
+				}
+			})
+		}
 	}
 }

@@ -216,10 +216,10 @@ func TestMySQLOffers(t *testing.T) {
 			t.Fatal(err)
 		}
 		state, err := model.DecodeState(raw)
-		if err != nil || state.Selection == nil || len(state.Selection.Envelopes) != 1 || state.Selection.Envelopes[0].Trip == nil {
+		if err != nil || state.Selection != nil || state.Chosen == nil || len(state.Chosen.Envelopes) != 1 || state.Chosen.Envelopes[0].Trip == nil {
 			t.Fatal("утрачен расчет выбранного конверта")
 		}
-		e := state.Selection.Envelopes[0]
+		e := state.Chosen.Envelopes[0]
 		trip := *e.Trip
 		if trip.OrderID != "" || trip.RouteID != state.RouteID || trip.Quote.Version != 1 {
 			t.Fatal("неверная связь с расчетом")

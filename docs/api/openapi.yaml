@@ -507,7 +507,11 @@ components:
           offerId: { $ref: '#/components/schemas/Id' }
           atmosphere: { type: string }
           travelMinutes: { type: integer, minimum: 1 }
-          priceRub: { type: number, minimum: 0, multipleOf: 0.01, description: Цена поездки на всю группу в рублях с точностью до копейки. }
+          priceRub:
+            description: Цена поездки на всю группу в рублях. От 70368744177664.00 до 90071992547409.91 включительно передается десятичной строкой для сохранения копеек.
+            oneOf:
+              - { type: number, minimum: 0, maximum: 70368744177664, exclusiveMaximum: true, multipleOf: 0.01 }
+              - { type: string, pattern: '^[1-9][0-9]{13}\.[0-9]{2}$' }
           hints:
             type: array
             minItems: 1

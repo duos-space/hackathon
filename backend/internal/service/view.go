@@ -24,11 +24,41 @@ type View struct {
 }
 
 type Offer struct {
-	ID            string      `json:"offerId"`
-	Atmosphere    string      `json:"atmosphere"`
-	TravelMinutes int         `json:"travelMinutes"`
-	PriceRub      json.Number `json:"priceRub"`
-	Hints         []string    `json:"hints"`
+	ID            string   `json:"offerId"`
+	Atmosphere    string   `json:"atmosphere"`
+	TravelMinutes int      `json:"travelMinutes"`
+	PriceRub      rubles   `json:"priceRub"`
+	Hints         []string `json:"hints"`
+}
+
+// С 2^46 рублей соседние суммы в копейках могут совпасть в JavaScript.
+const exactPriceLimit = 1 << 46
+
+type rubles string
+
+func priceRub(kopecks int64) rubles {
+	if kopecks%100 == 0 && kopecks < exactPriceLimit*100 {
+		return rubles(strconv.FormatInt(kopecks/100, 10))
+	}
+	return rubles(fmt.Sprintf("%d.%02d", kopecks/100, kopecks%100))
+}
+
+func (r rubles) String() string { return string(r) }
+
+func (r rubles) MarshalJSON() ([]byte, error) {
+	whole, _, _ := strings.Cut(string(r), ".")
+	n, err := strconv.ParseInt(whole, 10, 64)
+	if err != nil {
+		return nil, err
+	}
+	if n >= exactPriceLimit {
+		return json.Marshal(string(r))
+	}
+	return json.Marshal(json.Number(r))
+}
+
+func (r *rubles) UnmarshalJSON(raw []byte) error {
+	return json.Unmarshal(raw, (*json.Number)(r))
 }
 
 type Route struct {
@@ -67,7 +97,7 @@ func (a Adventure) View(session model.Session) (View, error) {
 		}
 		view.Dictionaries = &d
 	case "offers":
-		if state.RouteID != "" || state.Selection == nil {
+		if state.RouteID != "" || state.Selection == nil || state.Chosen != nil {
 			return View{}, model.ErrInvalidState
 		}
 		view.Dictionaries = &d
@@ -77,7 +107,10 @@ func (a Adventure) View(session model.Session) (View, error) {
 			return View{}, err
 		}
 	case "revealed":
-		if selected := state.Selection; selected != nil {
+		if state.Selection != nil {
+			return View{}, model.ErrInvalidState
+		}
+		if selected := state.Chosen; selected != nil {
 			if len(selected.Envelopes) != 1 || selected.Envelopes[0].Trip == nil || selected.Envelopes[0].Trip.RouteID != state.RouteID {
 				return View{}, model.ErrInvalidState
 			}
@@ -139,17 +172,13 @@ func savedOffers(v *catalog.Version, selection *model.Selection) ([]Offer, error
 				return nil, model.ErrInvalidState
 			}
 			offer.TravelMinutes = o.TravelMinutes
-			offer.PriceRub = json.Number(strconv.Itoa(o.AdultPriceRub*s.Adults + o.ChildPriceRub*s.Children))
+			offer.PriceRub = priceRub(int64(o.AdultPriceRub*s.Adults+o.ChildPriceRub*s.Children) * 100)
 		} else {
 			if e.Trip.OrderID != "" || !validTrip(v, s, o, e.Trip) {
 				return nil, model.ErrInvalidState
 			}
 			offer.TravelMinutes = e.Trip.TravelMinutes
-			price := e.Trip.Quote.TotalKopecks
-			offer.PriceRub = json.Number(strconv.FormatInt(price/100, 10))
-			if price%100 != 0 {
-				offer.PriceRub = json.Number(fmt.Sprintf("%d.%02d", price/100, price%100))
-			}
+			offer.PriceRub = priceRub(e.Trip.Quote.TotalKopecks)
 		}
 		offers = append(offers, offer)
 	}

@@ -49,10 +49,15 @@ type Share struct {
 // Calculate принимает один базовый тариф на услугу. Входные доли не используются.
 // Сначала учитываются сборы, затем индивидуальные скидки, последними - общие.
 func Calculate(bases map[string]int64, adjustments []Adjustment) (Quote, error) {
-	if len(bases) == 0 {
+	return CalculateVersion(1, bases, adjustments)
+}
+
+// CalculateVersion отделяет версию условий заказа от правил расчета сумм.
+func CalculateVersion(version uint64, bases map[string]int64, adjustments []Adjustment) (Quote, error) {
+	if version == 0 || version > 1<<53-1 || len(bases) == 0 {
 		return Quote{}, ErrInvalidQuote
 	}
-	q := Quote{Version: 1, Currency: "RUB", Adjustments: append([]Adjustment{}, adjustments...)}
+	q := Quote{Version: version, Currency: "RUB", Adjustments: append([]Adjustment{}, adjustments...)}
 	index := make(map[string]int, len(bases))
 	for _, id := range slices.Sorted(maps.Keys(bases)) {
 		base := bases[id]

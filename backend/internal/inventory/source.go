@@ -20,6 +20,10 @@ type Option struct {
 	Access       string               `json:"access"`
 	RouteID      string               `json:"routeId"`
 	City         string               `json:"city"`
+	Minutes      int                  `json:"minutes"`
+	NightRate    *int64               `json:"nightKopecks"`
+	Tariff       string               `json:"tariff"`
+	Scenario     string               `json:"scenario"`
 	Version      uint64               `json:"version"`
 	Demo         bool                 `json:"demo"`
 	Adult        *int64               `json:"adultKopecks"`
@@ -94,29 +98,76 @@ func NewSource(address, token string) (Source, error) {
 			return nil, ErrUnavailable
 		}
 		option, err := decodeOption(raw)
-		if err != nil || option.RouteID != route || !option.Demo || option.Version == 0 ||
-			option.Adult == nil || option.Child == nil || len(option.Segments) == 0 || len(option.NightRates) == 0 || option.HoldSeconds <= 0 || option.Cancellation == "" {
+		if err != nil || option.RouteID != route {
 			return nil, ErrUnavailable
 		}
 		return []Option{option}, nil
 	}, nil
 }
 
-// Нулевое начисление и сбор сверх тарифа должны быть указаны явно.
+// В контракте #53 нули и false отличаются от пропуска и null.
+// После проверки преобразуем обязательные поля в обычные значения.
 func decodeOption(raw []byte) (Option, error) {
 	var data struct {
 		Option
+		Rooms []struct {
+			Date        string `json:"date"`
+			Available   *bool  `json:"available"`
+			MaxAdults   *int   `json:"maxAdults"`
+			MaxChildren *int   `json:"maxChildren"`
+		} `json:"nights"`
+		Rates []struct {
+			Adults   *int   `json:"adults"`
+			Children *int   `json:"children"`
+			Price    *int64 `json:"rateKopecks"`
+		} `json:"nightRates"`
 		Charges []struct {
 			pricing.Adjustment
 			Amount   *int64 `json:"amountKopecks"`
 			Included *bool  `json:"included"`
 		} `json:"adjustments"`
 	}
-	if json.Unmarshal(raw, &data) != nil {
+	if json.Unmarshal(raw, &data) != nil || !data.Demo || data.Version == 0 ||
+		strings.TrimSpace(data.RouteID) == "" || strings.TrimSpace(data.City) == "" || strings.TrimSpace(data.Scenario) == "" ||
+		strings.TrimSpace(data.Tariff) == "" || strings.TrimSpace(data.Cancellation) == "" || data.Minutes <= 0 || data.HoldSeconds <= 0 ||
+		data.Adult == nil || *data.Adult < 0 || data.Child == nil || *data.Child < 0 || data.NightRate == nil || *data.NightRate < 0 ||
+		len(data.Segments) == 0 || len(data.Rooms) == 0 || len(data.Rates) == 0 {
 		return Option{}, ErrUnavailable
 	}
+	switch data.Access {
+	case "early", "boarding", "immediate":
+	default:
+		return Option{}, ErrUnavailable
+	}
+	for _, leg := range data.Segments {
+		// При исчерпании мест симулятор возвращает пустой массив для категории.
+		if strings.TrimSpace(leg.ID) == "" || strings.TrimSpace(leg.Number) == "" || strings.TrimSpace(leg.From) == "" || strings.TrimSpace(leg.To) == "" ||
+			leg.Departure.IsZero() || leg.Arrival.IsZero() || leg.Adult == nil || leg.Child == nil {
+			return Option{}, ErrUnavailable
+		}
+		for _, seats := range [][]string{leg.Adult, leg.Child} {
+			for _, seat := range seats {
+				if strings.TrimSpace(seat) == "" {
+					return Option{}, ErrUnavailable
+				}
+			}
+		}
+	}
+	for _, r := range data.Rooms {
+		if _, err := time.Parse(time.DateOnly, r.Date); err != nil || r.Available == nil || r.MaxAdults == nil || *r.MaxAdults < 0 || r.MaxChildren == nil || *r.MaxChildren < 0 {
+			return Option{}, ErrUnavailable
+		}
+		data.Option.Nights = append(data.Option.Nights, Room{r.Date, *r.Available, *r.MaxAdults, *r.MaxChildren})
+	}
+	for _, r := range data.Rates {
+		if r.Adults == nil || *r.Adults < 1 || r.Children == nil || *r.Children < 0 || r.Price == nil || *r.Price < 0 {
+			return Option{}, ErrUnavailable
+		}
+		data.Option.NightRates = append(data.Option.NightRates, Rate{*r.Adults, *r.Children, r.Price})
+	}
 	for _, item := range data.Charges {
-		if item.Amount == nil || item.Included == nil {
+		if item.Amount == nil || *item.Amount < 0 || item.Included == nil || strings.TrimSpace(item.ID) == "" ||
+			strings.TrimSpace(item.Recipient) == "" || strings.TrimSpace(item.Kind) == "" {
 			return Option{}, ErrUnavailable
 		}
 		charge := item.Adjustment

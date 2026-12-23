@@ -34,6 +34,7 @@ func Demo(_ context.Context, route string) ([]Option, error) {
 	}
 	return []Option{{
 		RouteID: route, Access: r.access, City: r.city, Version: 2, Demo: true, Adult: &r.adult, Child: &child,
+		Minutes: r.minutes, NightRate: &r.night, Tariff: "Демо", Scenario: "normal",
 		HoldSeconds: 900, Cancellation: "Без штрафа до использования",
 		Segments:   []Leg{leg("1", "Москва", r.city, 24, 8), leg("2", r.city, "Москва", 26, 12)},
 		Nights:     []Room{{"2026-12-24", true, 2, 1}, {"2026-12-25", true, 2, 1}},

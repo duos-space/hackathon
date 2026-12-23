@@ -98,9 +98,8 @@ jobs:
           SQL
           )
           test "$result" = $'0\t1\t1'
-          # На одноразовой БД отдельно проверяем откат заказов и сессий.
-          docker compose run --rm migrate down
-          docker compose run --rm migrate down
+          # Откат всех миграций только на одноразовой БД CI.
+          docker compose run --rm migrate down-to 0
           health absent
           docker compose run --rm migrate
           # Только на пустой одноразовой БД CI после повторной миграции.

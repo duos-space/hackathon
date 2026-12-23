@@ -6,29 +6,25 @@ import (
 	"time"
 
 	"github.com/duos-space/hackathon/backend/internal/model"
-	"github.com/duos-space/hackathon/backend/internal/pricing"
 )
 
 // CreateOrder записывает согласованный состав и первую версию в транзакции оформления.
-// До резервирования у услуг нет ни номера документа, ни срока брони.
+// Места группы связывают билеты и отель. Профили пассажиров выбираются отдельно.
 func CreateOrder(ctx context.Context, tx *sql.Tx, key [32]byte, catalogVersion string, trip model.Trip) error {
-	if trip.OrderID == "" || catalogVersion == "" || trip.SupplierVersion == 0 || trip.ExpiresAt.IsZero() || !trip.ValidQuote() || len(trip.Segments) < 2 {
+	if trip.Quote.Version != 1 || trip.OrderID == "" || catalogVersion == "" || trip.SupplierVersion == 0 || trip.ExpiresAt.IsZero() || !trip.ValidQuote() || len(trip.Segments) < 2 {
 		return model.ErrInvalidState
 	}
-	insert := func(query string, args ...any) error {
-		_, err := tx.ExecContext(ctx, query, append([]any{trip.OrderID}, args...)...)
-		return err
-	}
+	insert := orderWriter(ctx, tx, trip.OrderID)
 	if err := insert(`INSERT INTO orders (order_id, session_hash, catalog_version, route_id, offer_id)
 		VALUES (?, ?, ?, ?, ?)`, key[:], catalogVersion, trip.RouteID, trip.OfferID); err != nil {
 		return err
 	}
-	for _, p := range trip.Passengers {
+	for _, slot := range trip.Slots {
 		category := "adult"
-		if p.Child {
+		if slot.Child {
 			category = "child"
 		}
-		if err := insert(`INSERT INTO passengers (order_id, passenger_id, category) VALUES (?, ?, ?)`, p.ID, category); err != nil {
+		if err := insert(`INSERT INTO order_slots (order_id, slot_id, category) VALUES (?, ?, ?)`, slot.ID, category); err != nil {
 			return err
 		}
 	}
@@ -46,22 +42,90 @@ func CreateOrder(ctx context.Context, tx *sql.Tx, key [32]byte, catalogVersion s
 			return err
 		}
 	}
-	return saveQuote(insert, trip.Quote, trip.SupplierVersion, trip.ExpiresAt)
+	return saveQuote(insert, trip)
 }
 
 // Первый параметр каждого запроса - идентификатор заказа.
 type orderInsert func(query string, args ...any) error
 
-const addPassenger = `INSERT INTO service_passengers (order_id, service_id, passenger_id) VALUES (?, ?, ?)`
+func orderWriter(ctx context.Context, tx *sql.Tx, id string) orderInsert {
+	return func(query string, args ...any) error {
+		_, err := tx.ExecContext(ctx, query, append([]any{id}, args...)...)
+		return err
+	}
+}
 
-func saveTickets(insert orderInsert, trip model.Trip) error {
-	for _, p := range trip.Passengers {
-		service := "ticket-" + p.ID
-		if err := insert(addPassenger, service, p.ID); err != nil {
+// AppendQuote фиксирует следующую цену того же комплекта. Вызывающая сторона
+// откатывает всю транзакцию при ошибке, включая конфликт двух обновлений.
+func AppendQuote(ctx context.Context, tx *sql.Tx, trip model.Trip) error {
+	if trip.Quote.Version < 2 || trip.SupplierVersion == 0 || trip.ExpiresAt.IsZero() || !trip.ValidQuote() {
+		return model.ErrInvalidState
+	}
+	var orderID string
+	if err := tx.QueryRowContext(ctx, `SELECT order_id FROM orders WHERE order_id=? AND route_id=? AND offer_id=? FOR UPDATE`,
+		trip.OrderID, trip.RouteID, trip.OfferID).Scan(&orderID); err != nil {
+		return err
+	}
+	var latest uint64
+	if err := tx.QueryRowContext(ctx, `SELECT quote_version FROM quotes WHERE order_id=? ORDER BY quote_version DESC LIMIT 1 FOR UPDATE`, orderID).Scan(&latest); err != nil {
+		return err
+	}
+	if latest+1 != trip.Quote.Version {
+		return model.ErrQuoteChanged
+	}
+	// Состав услуг зафиксирован. Повторный расчет допустим только до оформления.
+	rows, err := tx.QueryContext(ctx, `SELECT service_id, status FROM services
+		WHERE order_id=? ORDER BY service_id FOR UPDATE`, orderID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	count := 0
+	for rows.Next() {
+		var id, status string
+		if err := rows.Scan(&id, &status); err != nil {
 			return err
 		}
-		if err := insert(`INSERT INTO tickets (order_id, service_id, passenger_id, carrier)
-			VALUES (?, ?, ?, 'Демо-перевозчик')`, service, p.ID); err != nil {
+		if status != "draft" || count >= len(trip.Quote.Lines) || trip.Quote.Lines[count].ServiceID != id {
+			return model.ErrInvalidState
+		}
+		count++
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if count != len(trip.Quote.Lines) {
+		return model.ErrInvalidState
+	}
+	var first, last time.Time
+	var room, hotel string
+	if err := tx.QueryRowContext(ctx, `SELECT h.check_in, h.check_out, h.property_name, n.room
+		FROM hotel_stays h JOIN room_nights n USING (order_id, service_id)
+		WHERE h.order_id=? AND h.service_id='hotel' AND n.quote_version=? AND n.night_date=h.check_in
+		FOR UPDATE`, orderID, latest).Scan(&first, &last, &hotel, &room); err != nil {
+		return err
+	}
+	if hotel != trip.Hotel || room != trip.Room || !first.AddDate(0, 0, len(trip.Nights)).Equal(last) {
+		return model.ErrInvalidState
+	}
+	for i, n := range trip.Nights {
+		if n.Date != first.AddDate(0, 0, i).Format(time.DateOnly) {
+			return model.ErrInvalidState
+		}
+	}
+	return saveQuote(orderWriter(ctx, tx, orderID), trip)
+}
+
+const addSlot = `INSERT INTO service_slots (order_id, service_id, slot_id) VALUES (?, ?, ?)`
+
+func saveTickets(insert orderInsert, trip model.Trip) error {
+	for _, slot := range trip.Slots {
+		service := "ticket-" + slot.ID
+		if err := insert(addSlot, service, slot.ID); err != nil {
+			return err
+		}
+		if err := insert(`INSERT INTO tickets (order_id, service_id, slot_id, carrier)
+			VALUES (?, ?, ?, 'Демо-перевозчик')`, service, slot.ID); err != nil {
 			return err
 		}
 	}
@@ -84,9 +148,9 @@ func saveTickets(insert orderInsert, trip model.Trip) error {
 		if err := insert(query, s.ID, s.Number); err != nil {
 			return err
 		}
-		for _, p := range trip.Passengers {
+		for _, slot := range trip.Slots {
 			if err := insert(`INSERT INTO ticket_segments (order_id, service_id, segment_id, position, seat)
-				VALUES (?, ?, ?, ?, ?)`, "ticket-"+p.ID, s.ID, i+1, s.Seats[p.ID]); err != nil {
+				VALUES (?, ?, ?, ?, ?)`, "ticket-"+slot.ID, s.ID, i+1, s.Seats[slot.ID]); err != nil {
 				return err
 			}
 		}
@@ -95,8 +159,8 @@ func saveTickets(insert orderInsert, trip model.Trip) error {
 }
 
 func saveHotel(insert orderInsert, trip model.Trip) error {
-	for _, p := range trip.Passengers {
-		if err := insert(addPassenger, "hotel", p.ID); err != nil {
+	for _, slot := range trip.Slots {
+		if err := insert(addSlot, "hotel", slot.ID); err != nil {
 			return err
 		}
 	}
@@ -108,20 +172,21 @@ func saveHotel(insert orderInsert, trip model.Trip) error {
 		VALUES (?, 'hotel', ?, ?, ?)`, trip.Hotel, trip.Nights[0].Date, last.AddDate(0, 0, 1)); err != nil {
 		return err
 	}
-	for _, n := range trip.Nights {
-		if err := insert(`INSERT INTO room_nights (order_id, service_id, room, night_date, rate_kopecks)
-			VALUES (?, 'hotel', ?, ?, ?)`, trip.Room, n.Date, n.RateKopecks); err != nil {
-			return err
-		}
-	}
 	return nil
 }
 
 // Вставляем готовые доли, не пересчитывая их при изменении статуса услуги.
-func saveQuote(insert orderInsert, q pricing.Quote, supplierVersion uint64, expiresAt time.Time) error {
+func saveQuote(insert orderInsert, trip model.Trip) error {
+	q := trip.Quote
 	if err := insert(`INSERT INTO quotes (order_id, quote_version, supplier_version, currency, total_kopecks, valid_until)
-		VALUES (?, ?, ?, ?, ?, ?)`, q.Version, supplierVersion, q.Currency, q.TotalKopecks, expiresAt.UTC()); err != nil {
+		VALUES (?, ?, ?, ?, ?, ?)`, q.Version, trip.SupplierVersion, q.Currency, q.TotalKopecks, trip.ExpiresAt.UTC()); err != nil {
 		return err
+	}
+	for _, n := range trip.Nights {
+		if err := insert(`INSERT INTO room_nights (order_id, service_id, room, night_date, rate_kopecks, quote_version)
+			VALUES (?, 'hotel', ?, ?, ?, ?)`, trip.Room, n.Date, n.RateKopecks, q.Version); err != nil {
+			return err
+		}
 	}
 	for _, l := range q.Lines {
 		if err := insert(`INSERT INTO fare_lines (order_id, quote_version, service_id, tariff, base_kopecks, total_kopecks)

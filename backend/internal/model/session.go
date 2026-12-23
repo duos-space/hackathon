@@ -8,6 +8,7 @@ import (
 
 var (
 	ErrSessionRequired   = errors.New("сессия не найдена")
+	ErrQuoteChanged      = errors.New("версия расчета изменилась")
 	ErrRevisionConflict  = errors.New("ревизия изменилась")
 	ErrActionUnavailable = errors.New("действие недоступно")
 	ErrInvalidState      = errors.New("неподдерживаемое состояние приключения")
@@ -28,6 +29,7 @@ type Selection struct {
 // State хранит только изменяемую часть игры. Ревизия и версии лежат в столбцах MySQL.
 type State struct {
 	Selection *Selection `json:"selection,omitempty"`
+	Chosen    *Selection `json:"chosen,omitempty"`
 	Stage     string     `json:"stage"`
 	Position  int        `json:"position"`
 	RouteID   string     `json:"routeId,omitempty"`
@@ -45,7 +47,7 @@ func DecodeState(data []byte) (State, error) {
 		return State{}, ErrInvalidState
 	}
 	for key, value := range fields {
-		if string(value) == "null" || (key != "stage" && key != "position" && key != "routeId" && key != "selection") {
+		if string(value) == "null" || (key != "stage" && key != "position" && key != "routeId" && key != "selection" && key != "chosen") {
 			return State{}, ErrInvalidState
 		}
 	}
@@ -56,15 +58,33 @@ func DecodeState(data []byte) (State, error) {
 		return State{}, ErrInvalidState
 	}
 	// Ноль детей допустим, но пропуск поля или null не равны нулю.
-	if state.Selection != nil {
+	if state.Selection != nil && state.Chosen != nil {
+		return State{}, ErrInvalidState
+	}
+	for name, selection := range map[string]*Selection{"selection": state.Selection, "chosen": state.Chosen} {
+		if selection == nil {
+			continue
+		}
 		var saved struct {
 			Search struct {
 				Children *int `json:"children"`
 			} `json:"search"`
 		}
-		if json.Unmarshal(fields["selection"], &saved) != nil || saved.Search.Children == nil {
+		if json.Unmarshal(fields[name], &saved) != nil || saved.Search.Children == nil {
 			return State{}, ErrInvalidState
 		}
+		for _, e := range selection.Envelopes {
+			if t := e.Trip; t != nil && t.LegacySlots != nil {
+				if t.Slots != nil {
+					return State{}, ErrInvalidState
+				}
+				t.Slots, t.LegacySlots = t.LegacySlots, nil
+			}
+		}
+	}
+	// До разделения выдачи и выбранной поездки раскрытие оставляло один конверт в selection.
+	if state.Stage == "revealed" && state.Selection != nil {
+		state.Chosen, state.Selection = state.Selection, nil
 	}
 	return state, nil
 }

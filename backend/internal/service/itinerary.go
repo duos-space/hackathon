@@ -25,17 +25,17 @@ func cities(v *catalog.Version, o model.CatalogOffer) (origin, destination strin
 	return
 }
 
-// У поставщика #53 два взрослых профиля и один детский.
-func group(s model.Search) []model.Passenger {
+// Места группы не определяют, какие профили будут выбраны при оформлении.
+func group(s model.Search) []model.Slot {
 	if s.Adults < 1 || s.Adults > 2 || s.Children < 0 || s.Children > 1 {
 		return nil
 	}
-	p := []model.Passenger{{ID: "a1"}}
+	p := []model.Slot{{ID: "slot-1"}}
 	if s.Adults == 2 {
-		p = append(p, model.Passenger{ID: "a2"})
+		p = append(p, model.Slot{ID: "slot-2"})
 	}
 	if s.Children == 1 {
-		p = append(p, model.Passenger{ID: "a3", Child: true})
+		p = append(p, model.Slot{ID: "slot-3", Child: true})
 	}
 	return p
 }
@@ -53,7 +53,7 @@ func firstTrip(v *catalog.Version, s model.Search, o model.CatalogOffer, options
 			RouteID: o.RouteID, OfferID: o.ID, SupplierVersion: in.Version,
 			ExpiresAt:    time.Now().UTC().Add(time.Duration(in.HoldSeconds) * time.Second).Truncate(time.Microsecond),
 			Cancellation: in.Cancellation, EarlyDisclosure: in.Access == "early" || in.Access == "immediate",
-			Passengers: group(s), Hotel: "Демо-отель", Room: "101",
+			Slots: group(s), Hotel: "Демо-отель", Room: "101",
 		}
 		if !selectSeats(t, in.Segments, s) || !selectNights(t, in, s) {
 			continue
@@ -64,7 +64,7 @@ func firstTrip(v *catalog.Version, s model.Search, o model.CatalogOffer, options
 		}
 		t.TravelMinutes = minutes
 		bases := map[string]int64{}
-		for _, p := range t.Passengers {
+		for _, p := range t.Slots {
 			price := *in.Adult
 			if p.Child {
 				price = *in.Child
@@ -72,7 +72,7 @@ func firstTrip(v *catalog.Version, s model.Search, o model.CatalogOffer, options
 			bases["ticket-"+p.ID] = price
 		}
 		charges := append(slices.Clone(in.Adjustments), pricing.Adjustment{ID: "tutu", Kind: "service_fee", Recipient: "Туту", AmountKopecks: 1000})
-		q, err := t.CalculateQuote(bases, charges)
+		q, err := t.CalculateQuote(1, bases, charges)
 		if err != nil || q.TotalKopecks > int64(s.BudgetRub)*100 {
 			continue
 		}
@@ -85,7 +85,7 @@ func firstTrip(v *catalog.Version, s model.Search, o model.CatalogOffer, options
 }
 
 func selectSeats(t *model.Trip, legs []inventory.Leg, s model.Search) bool {
-	if len(t.Passengers) == 0 {
+	if len(t.Slots) == 0 {
 		return false
 	}
 	for _, leg := range legs {
@@ -101,7 +101,7 @@ func selectSeats(t *model.Trip, legs []inventory.Leg, s model.Search) bool {
 			ID: leg.ID, Kind: kind, From: leg.From, To: leg.To, Number: leg.Number,
 			Departure: leg.Departure, Arrival: leg.Arrival, Seats: map[string]string{},
 		}
-		for i, p := range t.Passengers {
+		for i, p := range t.Slots {
 			if p.Child {
 				segment.Seats[p.ID] = leg.Child[i-s.Adults]
 			} else {
@@ -164,7 +164,7 @@ func schedule(v *catalog.Version, t *model.Trip, s model.Search, o model.Catalog
 	for i, l := range legs {
 		if !allowed[l.To] || ids[l.ID] || !field(l.ID, 64) || !field(l.Number, 64) ||
 			!field(l.From, 128) || !field(l.To, 128) || l.From == l.To || (l.Kind != "rail" && l.Kind != "flight") ||
-			!l.Arrival.After(l.Departure) || l.Departure.IsZero() || len(l.Seats) != len(t.Passengers) {
+			!l.Arrival.After(l.Departure) || l.Departure.IsZero() || len(l.Seats) != len(t.Slots) {
 			return 0, false
 		}
 		hasRail = hasRail || l.Kind == "rail"
@@ -179,7 +179,7 @@ func schedule(v *catalog.Version, t *model.Trip, s model.Search, o model.Catalog
 			split = i + 1
 		}
 		taken := map[string]bool{}
-		for _, p := range t.Passengers {
+		for _, p := range t.Slots {
 			seat := strings.TrimSpace(l.Seats[p.ID])
 			if !field(seat, 64) || seat != l.Seats[p.ID] || taken[seat] {
 				return 0, false
@@ -204,10 +204,23 @@ func schedule(v *catalog.Version, t *model.Trip, s model.Search, o model.Catalog
 	return minutes, minutes <= s.MaxTravelMinutes
 }
 
+// В старых снимках ID мест совпадали с кодами тестовых профилей.
+// Сохраняем их вместе с исходными ID услуг и долями.
+func validSlots(s model.Search, slots []model.Slot) bool {
+	expected := group(s)
+	if slices.Equal(expected, slots) {
+		return true
+	}
+	for i := range expected {
+		expected[i].ID = "a" + strings.TrimPrefix(expected[i].ID, "slot-")
+	}
+	return slices.Equal(expected, slots)
+}
+
 // Сверяем сохраненные услуги и каждую долю без обращения к текущим остаткам.
 func validTrip(v *catalog.Version, s model.Search, o model.CatalogOffer, t *model.Trip) bool {
 	if t.OfferID != o.ID || t.RouteID != o.RouteID || t.SupplierVersion == 0 || t.ExpiresAt.IsZero() || t.Cancellation == "" || t.Hotel == "" || t.Room == "" ||
-		len(t.Passengers) == 0 || !slices.Equal(group(s), t.Passengers) || t.Quote.TotalKopecks > int64(s.BudgetRub)*100 {
+		len(t.Slots) == 0 || !validSlots(s, t.Slots) || t.Quote.TotalKopecks > int64(s.BudgetRub)*100 {
 		return false
 	}
 	origin, dest := cities(v, o)
