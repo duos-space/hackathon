@@ -2,11 +2,8 @@ package inventory
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"reflect"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/duos-space/hackathon/backend/internal/model"
@@ -17,13 +14,6 @@ import (
 var ErrUnissuedReleased = errors.New("комплект снят до первой выписки")
 
 var ErrNotIssued = errors.New("поставщик не оформил услугу")
-
-type ServiceDocument struct {
-	ID      string `json:"documentId"`
-	Kind    string `json:"kind"`
-	Version int    `json:"version"`
-	Content string `json:"content"`
-}
 
 // IssueService использует один ключ выписки на весь срок обработки услуги.
 // Повтор допускается только после подтверждения отсутствия операции и
@@ -202,37 +192,13 @@ func (r issueRef) inspect(b Booking) (string, error) {
 	if s.Status == "reserved" && s.Number == "" && len(s.Documents) == 0 {
 		return "", ErrNotIssued
 	}
-	want := "DEMO-" + b.RouteID + "-" + b.ID + "-" + r.remote
-	if s.Status != state || s.Number != want || !s.validDocuments(kind) {
+	// После потери ответа в броне может быть уже обмененный билет.
+	// Проверяем ту же версию оригиналов, что и при посадке.
+	if s.Status != state || !s.originalsMatch(b, kind) || (kind == "voucher" && s.Documents[0].Version != 1) {
 		return "", ErrUnavailable
 	}
 	if used > 0 {
 		return "", &PartialUse{Number: s.Number, Used: used}
 	}
 	return s.Number, nil
-}
-
-// Документ симулятора #53 содержит снимок услуги до добавления файлов.
-// Содержимое проверяется только в памяти и не попадает в очередь.
-func (s ReservedService) validDocuments(kind string) bool {
-	docs := s.Documents
-	s.Documents = nil
-	// Посадка и использование участков могли произойти после формирования оригинала.
-	s.Segments = slices.Clone(s.Segments)
-	for i := range s.Segments {
-		s.Segments[i].BoardingAt = nil
-		s.Segments[i].Status = "issued"
-	}
-	if s.Access == "boarding" {
-		if len(docs) != 2 || docs[1] != (ServiceDocument{s.Number + "-admission", "admission", 1, "ДЕМО. Допуск " + s.Number}) {
-			return false
-		}
-	} else if len(docs) != 1 {
-		return false
-	}
-	d := docs[0]
-	raw, ok := strings.CutPrefix(d.Content, "ДЕМО\n")
-	var snapshot ReservedService
-	return ok && d.Version == 1 && d.Kind == kind && d.ID == s.Number+"-"+kind &&
-		json.Unmarshal([]byte(raw), &snapshot) == nil && reflect.DeepEqual(snapshot, s)
 }

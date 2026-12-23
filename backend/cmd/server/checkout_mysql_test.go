@@ -161,7 +161,7 @@ func TestMySQLCheckout(t *testing.T) {
 	if os.Getenv("TEST_MYSQL_SCHEMA") != "ready" {
 		t.Skip("нужна тестовая MySQL")
 	}
-	for _, outcome := range []string{"issue", "expired", "cancelled", "guest"} {
+	for _, outcome := range []string{"issue", "boarding", "expired", "cancelled", "guest"} {
 		t.Run(outcome, func(t *testing.T) { checkCheckout(t, outcome) })
 	}
 }
@@ -199,7 +199,12 @@ func checkCheckout(t *testing.T, outcome string) {
 		if w.Code != want || w.Header().Get("Cache-Control") != "no-store" {
 			t.Fatalf("%s %s: %d вместо %d", method, path, w.Code, want)
 		}
-		if out != nil {
+		if file, ok := out.(*string); ok {
+			if !strings.HasPrefix(w.Header().Get("Content-Type"), "text/plain") || w.Header().Get("Content-Disposition") != `attachment; filename="document.txt"` {
+				t.Fatal("небезопасное имя или тип оригинала")
+			}
+			*file = w.Body.String()
+		} else if out != nil {
 			if err := json.Unmarshal(w.Body.Bytes(), out); err != nil {
 				t.Fatal(err)
 			}
@@ -235,7 +240,7 @@ func checkCheckout(t *testing.T, outcome string) {
 		cleanup("DELETE a FROM issuance_attempts a JOIN issuance_jobs j ON j.id=a.job_id WHERE j.order_id=?", order.OrderID)
 		cleanup("DELETE FROM issuance_jobs WHERE order_id=?", order.OrderID)
 		cleanup("DELETE FROM account_trips WHERE account_id=?", account.AccountID)
-		for _, table := range []string{"checkout_events", "checkout_holds", "checkout_versions", "passengers", "fee_allocations", "discount_allocations", "fees", "discounts", "fare_lines", "room_nights", "hotel_stays", "ticket_segments", "tickets", "service_slots", "rail_segments", "flight_segments", "segments", "order_slots", "services", "quotes", "orders"} {
+		for _, table := range []string{"boarding_cases", "boarding_documents", "boarding_checks", "checkout_events", "checkout_holds", "checkout_versions", "passengers", "fee_allocations", "discount_allocations", "fees", "discounts", "fare_lines", "room_nights", "hotel_stays", "ticket_segments", "tickets", "service_slots", "rail_segments", "flight_segments", "segments", "order_slots", "services", "quotes", "orders"} {
 			cleanup("DELETE FROM "+table+" WHERE order_id=?", order.OrderID)
 		}
 		cleanup("DELETE FROM profile_operations WHERE owner_id=?", account.AccountID)
@@ -253,6 +258,7 @@ func checkCheckout(t *testing.T, outcome string) {
 	request("GET", "/adventure/itinerary?revision=1", "", "", 409, nil)
 	request("POST", "/adventure/reveal", fmt.Sprintf(`{"revision":1,"offerId":%q}`, offers.Offers[0].ID), "", 200, nil)
 	request("GET", "/adventure/itinerary?revision=1", "", "", 409, nil)
+	request("POST", "/adventure/start", `{"revision":2}`, "", 409, nil)
 	var plan service.DemoItinerary
 	request("GET", "/adventure/itinerary?revision=2", "", "", 200, &plan)
 	if len(plan.Legs) != 2 || plan.CheckIn == "" || plan.CheckOut == "" || plan.Hotel == "" || plan.Total == 0 || plan.Cancellation == "" {
@@ -313,7 +319,8 @@ func checkCheckout(t *testing.T, outcome string) {
 	}
 	game := service.Adventure{Catalog: versions, Inventory: holds.source}
 	c := repository.Checkout{Accounts: repository.Accounts{DB: db, Games: repository.Sessions{DB: db, ValidState: game.ValidState, BoardingTime: clock}}, Game: game, Supplier: holds}
-	if outcome == "issue" {
+	issued := outcome == "issue" || outcome == "boarding"
+	if issued {
 		checkLateReservation(t, c, token, repository.Refresh{OrderID: id, Version: 1, Consents: inputs})
 	}
 	checkState := func(status, service, hold string, wantHistory string) {
@@ -394,7 +401,7 @@ func checkCheckout(t *testing.T, outcome string) {
 	if trip.Itinerary.Total != order.Quote.TotalKopecks || latest.Total != order.Quote.TotalKopecks {
 		t.Errorf("расходятся суммы поездки %d, маршрута %d и заказа %d", trip.Itinerary.Total, latest.Total, order.Quote.TotalKopecks)
 	}
-	if outcome == "issue" {
+	if issued {
 		oldGen := gen
 		request("DELETE", "/session", "", "", 204, nil)
 		cookies = cookies[:1]
@@ -498,7 +505,7 @@ func checkCheckout(t *testing.T, outcome string) {
 	checkState("paying", "reserved", "held", paying)
 	decisions := 0
 	record := func(tx *sql.Tx, s checkout.Snapshot, issue bool) error {
-		if issue != (outcome == "issue") || s.BookingID != holds.ID {
+		if issue != issued || s.BookingID != holds.ID {
 			t.Fatal("некорректное решение")
 		}
 		decisions++
@@ -513,7 +520,7 @@ func checkCheckout(t *testing.T, outcome string) {
 		t.Fatal("неизвестный статус", err)
 	}
 	holds.scenario = ""
-	if outcome == "issue" {
+	if issued {
 		failed := errors.New("не удалось записать решение")
 		err = c.BeforeIssue(ctx, id, approved, func(*sql.Tx, checkout.Snapshot, bool) error { return failed })
 		if !errors.Is(err, failed) {
@@ -521,7 +528,7 @@ func checkCheckout(t *testing.T, outcome string) {
 		}
 		checkState("paying", "reserved", "held", paying)
 	}
-	if outcome != "issue" {
+	if !issued {
 		switch outcome {
 		case "guest":
 			holds.Services[len(holds.Services)-1].Guests[2] = "a4"
@@ -547,10 +554,14 @@ func checkCheckout(t *testing.T, outcome string) {
 	if err = c.BeforeIssue(ctx, id, approved, record); !errors.Is(err, model.ErrQuoteChanged) || decisions != 1 {
 		t.Fatal("повтор выписки", err)
 	}
-	if outcome == "issue" {
+	if issued {
 		checkState("issuing", "issuing", "held", paying+",issuing")
 		checkJobCount(t, db, id, 4)
-		checkIssuance(t, db, holds, id, account.AccountID, request)
+		if outcome == "boarding" {
+			checkBoarding(t, db, c, holds, id, request, &holds.schedule, api, approved.Total)
+		} else {
+			checkIssuance(t, db, holds, id, account.AccountID, request)
+		}
 	} else {
 		checkJobCount(t, db, id, 0)
 		checkState("cancelled", "cancelled", "released", paying+",cancelled")

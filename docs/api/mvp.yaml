@@ -653,8 +653,10 @@ paths:
         - { name: version, in: path, required: true, schema: { $ref: '#/components/schemas/Version' } }
       responses:
         '200':
-          description: Оригинал без изменений. Cache-Control no-store.
+          description: Оригинал без изменений. Симулятор выдает UTF-8 с нейтральным именем document.txt. Cache-Control no-store.
           content:
+            text/plain:
+              schema: { type: string }
             application/pdf:
               schema: { type: string, format: binary }
         '401': { $ref: '#/components/responses/Authentication' }
@@ -708,7 +710,7 @@ paths:
   /api/v1/staff/cases:
     get:
       operationId: listCases
-      description: Страница объединяет обращения по выписке, возвратам и платежам. Возвращать согласованные replacements для открытых обращений только при наличии view и reissue. В остальных случаях массив пуст.
+      description: Страница объединяет обращения по выписке, проверке посадки, возвратам и платежам. Для проверки посадки передаются serviceId, deadline и пустые массивы attempts и replacements. Возвращать согласованные replacements для открытых обращений только при наличии view и reissue. В остальных случаях массив пуст.
       summary: Получить очередь обращений поддержки
       parameters:
         - { $ref: '#/components/parameters/Cursor' }
@@ -727,7 +729,7 @@ paths:
   /api/v1/staff/cases/{caseId}/actions:
     post:
       operationId: handleCase
-      description: В финансовом обращении refund ставит на сверку ранее отклоненный возврат с известным внешним ID. Для replace повторно проверить права, обращение, услугу, согласование и срок replacementId. Чужая или утратившая силу замена дает 409 action_unavailable без изменения заказа.
+      description: Для обращений по проверке посадки действия по выписке недоступны. В финансовом обращении refund ставит на сверку ранее отклоненный возврат с известным внешним ID. Для replace повторно проверить права, обращение, услугу, согласование и срок replacementId. Чужая или утратившая силу замена дает 409 action_unavailable без изменения заказа.
       summary: Выполнить разрешенное действие по обращению
       parameters:
         - { name: caseId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
@@ -1065,7 +1067,7 @@ components:
     Trip:
       type: object
       additionalProperties: false
-      description: Для старой поездки без сохраненного расчета поле itinerary отсутствует. Маршрут, карта и прогресс доступны без повторного подбора. Для заказа расчет обязателен.
+      description: Для старой игры без расчета возвращается gameOnly без itinerary и orderId. Маршрут, карта и прогресс доступны без повторного подбора. Для заказа расчет обязателен.
       required: [tripId, routeVersion, adventure, map, sequence, updatedAt]
       oneOf:
         - required: [itinerary]

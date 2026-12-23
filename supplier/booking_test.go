@@ -1,7 +1,9 @@
 package supplier
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -80,6 +82,8 @@ func TestRejectedBeforeStorage(t *testing.T) {
 		`{"action":"reserve","version":1,"passengers":["a1"],"passport":"no"}`,
 		`{"action":"issue","bookingId":"b","serviceId":"hotel","segmentId":"leg-1"}`,
 		`{"action":"board","bookingId":"b","serviceId":"hotel"}`,
+		`{"action":"exchange","bookingId":"b","serviceId":"hotel"}`,
+		`{"action":"exchange","bookingId":"b","serviceId":"ticket-a1","segmentId":"leg-1"}`,
 	} {
 		r := httptest.NewRequest("POST", "/v1/routes/rail-north/operations/k", strings.NewReader(body))
 		r.Header.Set("Authorization", "Bearer demo")
@@ -151,6 +155,9 @@ func TestPaidCancellation(t *testing.T) {
 	if err := b.apply(issue, now, b.Version); err != nil {
 		t.Fatal("заблокирован соседний билет", err)
 	}
+	if err := b.apply(Command{Action: "exchange", ServiceID: issue.ServiceID}, now, b.Version); err != nil {
+		t.Fatal("обмен до отмены", err)
+	}
 	cancel.ServiceID = issue.ServiceID
 	if err := b.apply(cancel, now, b.Version+1); err != nil {
 		t.Fatal("недоступна отмена выписанного билета", err)
@@ -161,5 +168,92 @@ func TestPaidCancellation(t *testing.T) {
 	}
 	if err := b.apply(issue, now, b.Version); err != errState {
 		t.Fatal("повторная выписка после отмены", err)
+	}
+	if err := b.apply(Command{Action: "exchange", ServiceID: issue.ServiceID}, now, b.Version); err != errState {
+		t.Fatal("обмен после отмены", err)
+	}
+}
+
+func TestExchangeKeepsUsedSegments(t *testing.T) {
+	now := time.Now().UTC()
+	b, err := inventory(Route{ID: "rail-south", Access: "boarding", Version: 1}).reserve("test", group(1), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket := &b.Services[0]
+	apply := func(action, leg string, want error) {
+		t.Helper()
+		cmd := Command{Action: action, BookingID: b.ID, ServiceID: ticket.ID, SegmentID: leg}
+		if !cmd.valid() {
+			t.Fatalf("недопустимая команда %s", action)
+		}
+		if got := b.apply(cmd, now, b.Version); got != want {
+			t.Fatalf("%s %s: got %v, want %v", action, leg, got, want)
+		}
+	}
+	apply("exchange", "", errState)
+	apply("issue", "", nil)
+	original := ticket.Number
+	apply("board", "leg-1", nil)
+	apply("use", "leg-1", nil)
+	used := ticket.Segments[0]
+	apply("board", "leg-2", nil)
+	apply("exchange", "", nil)
+	if b.Version != 1 || ticket.Number != original+"-v2" || ticket.Status != "issued" ||
+		ticket.Segments[0] != used || ticket.Segments[1].Status != "issued" || ticket.Segments[1].BoardingAt != nil {
+		t.Fatal("ошибка обмена после использования первого сегмента")
+	}
+	if len(ticket.Documents) != 2 {
+		t.Fatal("неверный комплект документов")
+	}
+	receipt, admission := ticket.Documents[0], ticket.Documents[1]
+	if receipt.Version != 2 || receipt.Kind != "receipt" || receipt.ID != ticket.Number+"-receipt" ||
+		admission != (Document{ticket.Number + "-admission", "admission", 2, "ДЕМО. Допуск " + ticket.Number}) {
+		t.Fatal("остались реквизиты старого билета")
+	}
+	snapshot := *ticket
+	snapshot.Documents = nil
+	data, err := json.Marshal(snapshot)
+	if err != nil || receipt.Content != "ДЕМО\n"+string(data) {
+		t.Fatal("квитанция не соответствует обмену")
+	}
+	cancel := Command{Action: "cancelPaid", BookingID: b.ID, ServiceID: ticket.ID, Version: b.Version}
+	if err := b.apply(cancel, now, b.Version); err != errState || ticket.Segments[0] != used || len(ticket.Documents) != 2 {
+		t.Fatal("отмена частично использованного билета после обмена", err)
+	}
+	apply("use", "leg-2", errState)
+	apply("exchange", "", nil)
+	if ticket.Number != original+"-v3" || ticket.Documents[0].Version != 3 {
+		t.Fatal("ошибка повторного обмена")
+	}
+	apply("board", "leg-2", nil)
+	apply("use", "leg-2", nil)
+	apply("exchange", "", errState)
+}
+
+func TestExchangeBeforeBoarding(t *testing.T) {
+	now := time.Now().UTC()
+	b, err := inventory(Route{ID: "rail-north", Access: "early", Version: 1}).reserve("test", group(1), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := json.Marshal(b.Services[1:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, action := range []string{"issue", "exchange", "cancel"} {
+		if err = b.apply(Command{Action: action, ServiceID: "ticket-a1"}, now, b.Version); err != nil {
+			t.Fatal(err)
+		}
+		if action == "exchange" && (len(b.Services[0].Documents) != 1 || b.Services[0].Documents[0].Version != 2) {
+			t.Fatal("нет новой квитанции")
+		}
+	}
+	if err = b.apply(Command{Action: "exchange", ServiceID: "ticket-a1"}, now, b.Version); err != errState || len(b.Services[0].Documents) != 0 {
+		t.Fatal("обмен отмененного билета")
+	}
+	after, err := json.Marshal(b.Services[1:])
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatal("изменение соседней услуги")
 	}
 }

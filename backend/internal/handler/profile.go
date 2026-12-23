@@ -10,11 +10,13 @@ import (
 )
 
 func (a Accounts) registerProfile(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/v1/staff/trips", a.readTrip)
+	mux.HandleFunc("GET /api/v1/trips/{tripId}", a.readTrip)
 	for _, route := range []string{
 		"GET /api/v1/checkout",
 		"GET /api/v1/travellers", "POST /api/v1/travellers",
 		"PUT /api/v1/travellers/{travellerId}", "DELETE /api/v1/travellers/{travellerId}",
-		"GET /api/v1/trips", "GET /api/v1/trips/{tripId}", "POST /api/v1/trips", "POST /api/v1/trips/{tripId}/resume",
+		"GET /api/v1/trips", "POST /api/v1/trips", "POST /api/v1/trips/{tripId}/resume",
 	} {
 		mux.HandleFunc(route, a.profile)
 	}
@@ -59,10 +61,8 @@ func (a Accounts) readProfile(r *http.Request, p repository.Profile) (any, error
 		return service.Checkout(), nil
 	case "/api/v1/travellers":
 		return p.Travellers(q.Get("cursor"))
-	case "/api/v1/trips":
-		return p.Trips(q.Get("period"), q.Get("cursor"), a.Game)
 	default:
-		return p.TripView(r.PathValue("tripId"), a.Game)
+		return p.Trips(q.Get("period"), q.Get("cursor"), a.Game)
 	}
 }
 
@@ -98,4 +98,30 @@ func (a Accounts) writeProfile(w http.ResponseWriter, r *http.Request, p reposit
 	return p.Once(key, []string{r.Method, id, profileID}, func() (any, error) {
 		return p.ChangeTraveller(r.Method, id, profileID)
 	})
+}
+
+func (a Accounts) readTrip(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("tripId")
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil || !noBody(r) || id != "" && r.URL.RawQuery != "" {
+		accountError(w, model.ErrInvalidInput)
+		return
+	}
+	for key, values := range q {
+		if len(values) != 1 || values[0] == "" || (key != "period" && key != "cursor" && key != "orderId") {
+			accountError(w, model.ErrInvalidInput)
+			return
+		}
+	}
+	var result any
+	if id != "" {
+		result, err = a.Store.ReadTripView(r.Context(), accountToken(r), id, a.Game)
+	} else {
+		result, err = a.Store.StaffTrips(r.Context(), accountToken(r), q.Get("period"), q.Get("cursor"), q.Get("orderId"), a.Game)
+	}
+	if err != nil {
+		accountError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
 }

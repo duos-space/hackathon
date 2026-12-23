@@ -41,7 +41,7 @@ func TestMySQLCancellation(t *testing.T) {
 	if os.Getenv("TEST_MYSQL_SCHEMA") != "ready" {
 		t.Skip("нужна изолированная MySQL")
 	}
-	for _, scenario := range []string{"payment-cancel", "payment-cancel-all", "payment-cancel-late", "payment-cancel-manual", "payment-cancel-zero-first", "payment-cancel-zero-last", "payment-cancel-segment", "payment-cancel-recovered", "payment-cancel-repriced", "payment-cancel-lost", "payment-cancel-unknown", "payment-cancel-declined", "payment-cancel-usedcase", "payment-cancel-free-game"} {
+	for _, scenario := range []string{"payment-cancel", "payment-cancel-all", "payment-cancel-late", "payment-cancel-manual", "payment-cancel-zero-first", "payment-cancel-zero-last", "payment-cancel-exchanged", "payment-cancel-segment", "payment-cancel-recovered", "payment-cancel-repriced", "payment-cancel-lost", "payment-cancel-unknown", "payment-cancel-declined", "payment-cancel-usedcase", "payment-cancel-free-game"} {
 		t.Run(scenario, func(t *testing.T) { checkCheckout(t, scenario) })
 	}
 }
@@ -83,7 +83,8 @@ type cancellationOrder struct {
 		Boarding string
 		Reasons  []string
 	}
-	History []checkout.Event
+	Documents []checkout.Document
+	History   []checkout.Event
 }
 
 func checkCancellation(t *testing.T, b repository.Billing, provider *testProvider, h *testHolds, token [32]byte, id, outcome string, request func(string, string, string, string, int, any), advance func()) {
@@ -263,13 +264,19 @@ func checkCancellation(t *testing.T, b repository.Billing, provider *testProvide
 		}
 		return
 	}
-	if outcome == "payment-cancel-segment" || outcome == "payment-cancel-recovered" {
+	if outcome == "payment-cancel-segment" || outcome == "payment-cancel-recovered" || outcome == "payment-cancel-exchanged" {
 		ticket := &h.Booking.Services[1]
-		ticket.Number = "confirmed-ticket-slot-2"
+		if outcome == "payment-cancel-exchanged" {
+			read() // Сохраняем оригинал первой версии до обмена.
+			if err := h.issueOriginal(1, 2); err != nil {
+				t.Fatal(err)
+			}
+		}
+		ticket.Segments[0].BoardingAt = &h.schedule
 		ticket.Status = "issued"
 		ticket.Segments[0].Status = "used"
 		ticket.Segments[1].Status = "issued"
-		if outcome == "payment-cancel-segment" {
+		if outcome != "payment-cancel-recovered" {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method != "GET" {
 					t.Error("лишний запрос отмены использованного билета")
@@ -342,18 +349,6 @@ func checkCancellation(t *testing.T, b repository.Billing, provider *testProvide
 		advance()
 		command("close", "after-refund", 200)
 		return
-	}
-	// Состояние поставщика после выписки билетов в этом заказе.
-	for i := range h.Services {
-		service := &h.Services[i]
-		if service.ID == "hotel" {
-			continue
-		}
-		service.Status = "issued"
-		service.Number = fmt.Sprintf("confirmed-ticket-slot-%d", i+1)
-		for n := range service.Segments {
-			service.Segments[n].Status = "issued"
-		}
 	}
 	var revision struct{ Revision uint64 }
 	request("GET", "/adventure", "", "", 200, &revision)
@@ -491,7 +486,7 @@ func checkCancellation(t *testing.T, b repository.Billing, provider *testProvide
 		}
 		start(409)
 		h.scenario = ""
-		h.Services[0].Segments[0].Status = "used"
+		h.Services[0].Segments[0].Status = "cancelled"
 		start(409)
 		h.Services[0].Segments[0].Status = "issued"
 		start(200)
@@ -521,9 +516,22 @@ func checkCancellation(t *testing.T, b repository.Billing, provider *testProvide
 	}
 	now := h.Services[0].Segments[0].Departure.Add(-time.Hour)
 	h.Services[0].Segments[0].BoardingAt = &now
-	if current := agree(); current.Status != "complete" || !current.Readiness.CanStart {
+	before := agree()
+	if before.Status != "complete" || !before.Readiness.CanStart {
 		t.Fatal("нет допуска до отмены билета")
 	}
+	var original string
+	for _, doc := range before.Documents {
+		if doc.ServiceID == game {
+			original = fmt.Sprintf("%s/documents/%s/versions/%d", path, doc.ID, doc.Version)
+			break
+		}
+	}
+	if original == "" {
+		t.Fatal("нет оригинала игрового билета до отмены")
+	}
+	var file string
+	request("GET", original, "", "", 200, &file)
 	// Пока сервер ждет поставщика, владелец успешно отменяет игровой билет.
 	// Ответ по прежней брони больше не должен разрешать старт.
 	h.beforeLookup = func() { cancel("ticket", 200, game) }
@@ -531,7 +539,13 @@ func checkCancellation(t *testing.T, b repository.Billing, provider *testProvide
 	if h.beforeLookup != nil {
 		t.Fatal("при старте не выполнена повторная сверка")
 	}
+	request("GET", original, "", "", 403, nil)
 	run()
+	var active int
+	if err := b.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM boarding_documents WHERE order_id=? AND service_id=? AND revoked_at IS NULL", id, game).Scan(&active); err != nil || active != 0 {
+		t.Fatal("после отмены остался действующий оригинал", active, err)
+	}
+	request("GET", original, "", "", 403, nil)
 	start(409)
 	current := agree()
 	saved := position()

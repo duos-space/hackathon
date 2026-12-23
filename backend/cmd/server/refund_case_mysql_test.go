@@ -53,6 +53,24 @@ func checkRefundCase(t *testing.T, b repository.Billing, provider *testProvider,
 		item.Refund.PaymentID != order.Payment.ID || item.Refund.Amount != failed.Amount || !slices.Equal(item.Refund.ServiceIDs, []string{"hotel"}) {
 		t.Fatal("данные обращения не соответствуют возврату")
 	}
+	// Активная проверка посадки и финансовое обращение делят одну страницу.
+	exec(`INSERT INTO boarding_cases(case_id,order_id,service_id,deadline,opened_at)
+ VALUES(?,?,'ticket-slot-1',UTC_TIMESTAMP(6)+INTERVAL 1 HOUR,UTC_TIMESTAMP(6))`, id, id)
+	mixed := list("")
+	if len(mixed) != 2 || mixed[0].ID >= mixed[1].ID {
+		t.Fatal("очередь не объединена")
+	}
+	next := list(mixed[0].ID)
+	if len(next) != 1 || next[0].ID != mixed[1].ID {
+		t.Fatal("пропуск обращения при смене страницы")
+	}
+	for _, row := range mixed {
+		if row.ID == id && (row.Service != "ticket-slot-1" || row.Deadline == nil || row.Refund != nil || len(row.Attempts) != 0) {
+			t.Fatal("неверная форма обращения по посадке")
+		}
+	}
+	request("POST", "/staff/cases/"+id+"/actions", `{"action":"close"}`, "boarding", 409, nil)
+	exec("UPDATE boarding_cases SET resolved_at=UTC_TIMESTAMP(6) WHERE case_id=?", id)
 	path := "/staff/cases/" + item.ID + "/actions"
 	const body = `{"action":"refund"}`
 	request("POST", path, body, "retry", 403, nil)

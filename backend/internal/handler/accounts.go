@@ -41,6 +41,7 @@ func (a Accounts) Register(root *http.ServeMux) {
 	a.registerProfile(mux)
 	mux.HandleFunc("POST /api/v1/trips/{tripId}/orders", a.order)
 	mux.HandleFunc("GET /api/v1/orders/{orderId}", a.order)
+	mux.HandleFunc("GET /api/v1/orders/{orderId}/documents/{documentId}/versions/{version}", a.document)
 	mux.HandleFunc("POST /api/v1/orders/{orderId}/refresh", a.order)
 	mux.HandleFunc("POST /api/v1/orders/{orderId}/cancellations", a.order)
 	mux.HandleFunc("POST /api/v1/orders/{orderId}/payments", a.order)
@@ -63,7 +64,7 @@ func (a Accounts) Register(root *http.ServeMux) {
 		mux.ServeHTTP(w, r.WithContext(ctx))
 	})
 	for _, path := range []string{
-		"/api/v1/orders/", "/api/v1/checkout", "/api/v1/travellers", "/api/v1/travellers/", "/api/v1/trips", "/api/v1/trips/",
+		"/api/v1/staff/trips", "/api/v1/orders/", "/api/v1/checkout", "/api/v1/travellers", "/api/v1/travellers/", "/api/v1/trips", "/api/v1/trips/",
 		"/api/v1/accounts", "/api/v1/session", "/api/v1/session/activity", "/api/v1/staff/managers", "/api/v1/staff/managers/", "/api/v1/staff/cases", "/api/v1/staff/cases/",
 	} {
 		root.Handle(path, serve)

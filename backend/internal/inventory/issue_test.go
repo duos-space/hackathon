@@ -14,19 +14,28 @@ import (
 
 func issueReply(b Booking, index int) {
 	s := &b.Services[index]
-	s.Number = "DEMO-" + b.RouteID + "-" + b.ID + "-" + s.ID
-	kind := "receipt"
 	s.Status = "issued"
 	for i := range s.Segments {
 		s.Segments[i].Status = s.Status
 	}
 	if s.ID == "hotel" {
-		s.Status, kind = "booked", "voucher"
+		s.Status = "booked"
+	}
+	issueReplyDocuments(b, index, 1)
+}
+
+func issueReplyDocuments(b Booking, index, version int) {
+	s := &b.Services[index]
+	s.Number = TicketNumber(b.RouteID, b.ID, s.ID, version)
+	s.Documents = nil
+	kind := "receipt"
+	if s.ID == "hotel" {
+		kind = "voucher"
 	}
 	raw, _ := json.Marshal(s)
-	s.Documents = []ServiceDocument{{s.Number + "-" + kind, kind, 1, "ДЕМО\n" + string(raw)}}
+	s.Documents = []ServiceDocument{{s.Number + "-" + kind, kind, version, "ДЕМО\n" + string(raw)}}
 	if s.Access == "boarding" {
-		s.Documents = append(s.Documents, ServiceDocument{s.Number + "-admission", "admission", 1, "ДЕМО. Допуск " + s.Number})
+		s.Documents = append(s.Documents, ServiceDocument{s.Number + "-admission", "admission", version, "ДЕМО. Допуск " + s.Number})
 	}
 }
 
@@ -39,6 +48,9 @@ func TestIssueService(t *testing.T) {
 		{"retry", "retry", "", []string{"issue", "hold-1", "remind", "issue"}, nil},
 		{"lost reply", "retry", "already", []string{"issue"}, nil},
 		{"lost reply after boarding", "retry", "boarding", []string{"issue"}, nil},
+		{"lost reply after exchange", "retry", "exchange", []string{"issue"}, nil},
+		{"exchange after partial use", "retry", "partial-exchange", []string{"issue"}, nil},
+		{"mixed document versions", "retry", "mixed", []string{"issue"}, ErrUnavailable},
 		{"partial retry", "retry", "partial", []string{"issue"}, nil},
 		{"partial clarify", "clarify", "partial", []string{"issue"}, nil},
 		{"partial check", "check", "partial", []string{"issue"}, nil},
@@ -73,7 +85,13 @@ func TestIssueService(t *testing.T) {
 				}
 				if r.Method == http.MethodGet && k == "issue" {
 					switch tc.scenario {
-					case "partial", "partial-invalid", "out-of-order":
+					case "exchange", "mixed":
+						issueReply(b, 1)
+						issueReplyDocuments(b, 1, 2)
+						if tc.scenario == "mixed" {
+							b.Services[1].Documents[1].Version = 1
+						}
+					case "partial", "partial-exchange", "partial-invalid", "out-of-order":
 						issueReply(b, 1)
 						segment := 0
 						if tc.scenario == "out-of-order" {
@@ -82,6 +100,9 @@ func TestIssueService(t *testing.T) {
 						now := time.Now().UTC()
 						b.Services[1].Segments[segment].BoardingAt = &now
 						b.Services[1].Segments[segment].Status = "used"
+						if tc.scenario == "partial-exchange" {
+							issueReplyDocuments(b, 1, 2)
+						}
 						if tc.scenario == "partial-invalid" {
 							b.Services[1].Documents[0].Content = "ДЕМО\n{}"
 						}
@@ -140,14 +161,18 @@ func TestIssueService(t *testing.T) {
 			number, err := c.IssueService(t.Context(), trip, "hold-1", "ticket-slot-3", "issue", "remind", tc.mode)
 			mu.Lock()
 			defer mu.Unlock()
-			if tc.scenario == "partial" {
+			wantNumber := "DEMO-rail-south-hold-1-ticket-a3"
+			if tc.scenario == "exchange" || tc.scenario == "partial-exchange" {
+				wantNumber += "-v2"
+			}
+			if tc.scenario == "partial" || tc.scenario == "partial-exchange" {
 				partial, ok := err.(*PartialUse)
-				if !ok || partial.Number != "DEMO-rail-south-hold-1-ticket-a3" || partial.Used != 1 || number != "" || !slices.Equal(calls, tc.want) {
+				if !ok || partial.Number != wantNumber || partial.Used != 1 || number != "" || !slices.Equal(calls, tc.want) {
 					t.Fatalf("сверка частично использованного билета: %v, %q, %v", calls, number, err)
 				}
 				return
 			}
-			if !slices.Equal(calls, tc.want) || err != tc.err || err == nil && number != "DEMO-rail-south-hold-1-ticket-a3" || err != nil && number != "" {
+			if !slices.Equal(calls, tc.want) || err != tc.err || err == nil && number != wantNumber || err != nil && number != "" {
 				t.Fatalf("запросы %v, номер %q, ошибка %v", calls, number, err)
 			}
 		})

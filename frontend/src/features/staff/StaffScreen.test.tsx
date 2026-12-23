@@ -121,6 +121,24 @@ it('показывает в очереди возврат и причины об
   expect(screen.getByRole('button', { name: 'Найти поездки' })).toBeVisible()
 })
 
+it('открывает проверку посадки без попыток выписки рядом с финансовыми обращениями', async () => {
+  const { respond, open, api } = await setup(['view', 'issue'])
+  const boarding = {
+    caseId: 'boarding', orderId: order.orderId, serviceId: order.gameServiceId,
+    status: 'open', deadline: cases.items[0]!.deadline, attempts: [], replacements: [],
+  }
+  await open(trip, {
+    ...order, services: order.services.map(service => service.serviceId === boarding.serviceId
+      ? { ...service, caseId: boarding.caseId, verification: 'unknown' } : service),
+  })
+  respond({ items: [refundCase, boarding, paymentCase, ...cases.items] })
+  await click('Обращение boarding')
+  expect(screen.getByText('Обращение boarding')).toBeVisible()
+  expect(screen.getByText(/Попыток оформления/)).toHaveTextContent('0')
+  expect(screen.queryByRole('button', { name: /Выписать/ })).toBeNull()
+  expect(api.mock.lastCall?.[0]).toBe('/staff/cases')
+})
+
 it('находит обращение по выписке среди финансовых обращений на разных страницах', async () => {
   const { respond, open, api } = await setup(['view'])
   await open()
@@ -162,6 +180,34 @@ it('после отзыва убирает защищенные данные, з
   await revoke()
   expect(screen.queryByTitle('Оригинал документа')).toBeNull()
   expect(revokeObjectURL).toHaveBeenCalledWith('blob:demo')
+})
+
+it('предупреждает до запроса и показывает текст симулятора без исполнения разметки', async () => {
+  const { open, respond, revoke, api } = await setup(['view', 'protected'])
+  await open()
+  expect(api.mock.calls.some(([path]) => path.includes('/documents/'))).toBe(false)
+  expect(screen.getByRole('button', { name: 'Открыть документ d1' })).toHaveAccessibleDescription(/раскрыть направление/)
+  const content = 'ДЕМО\n<img src="invalid"> Билет 1'
+  const reply = () => new Response(content, { headers: { 'Content-Type': 'text/plain; charset=utf-8' } })
+  respond(reply(), reply())
+  await click('Открыть документ d1')
+  const original = screen.getByTitle('Оригинал документа')
+  expect(original.textContent).toBe(content)
+  expect(original.childElementCount).toBe(0)
+  await click('Закрыть документ')
+  expect(screen.queryByTitle('Оригинал документа')).toBeNull()
+  await click('Открыть документ d1')
+  await revoke()
+  expect(screen.queryByTitle('Оригинал документа')).toBeNull()
+})
+
+it.each(['text/html', 'text/plain; charset=utf-16', 'image/svg+xml'])('отклоняет тип оригинала %s', async type => {
+  const { open, respond } = await setup(['view', 'protected'])
+  await open()
+  respond(new Response('<b>ДЕМО</b>', { headers: { 'Content-Type': type } }))
+  await click('Открыть документ d1')
+  expect(screen.getByRole('alert')).toBeVisible()
+  expect(screen.queryByTitle('Оригинал документа')).toBeNull()
 })
 
 it.each(['только просмотр', 'оплата начата', 'поездка завершена'])('не предлагает редактирование, если %s', async reason => {

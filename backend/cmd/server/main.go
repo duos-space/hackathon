@@ -91,7 +91,11 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	h, billing := billingRoutesAt(db, routesCatalog, source, limits, supplier, provider, wake, clock)
+	var reservations checkout.Supplier
+	if os.Getenv("SUPPLIER_URL") != "" {
+		reservations = supplier
+	}
+	h, billing := billingRoutesAt(db, routesCatalog, source, limits, reservations, provider, wake, clock)
 	dist, err := os.OpenRoot("../frontend/dist")
 	if err == nil {
 		defer dist.Close()
@@ -117,10 +121,15 @@ func run() error {
 		workers.Go(func() { billing.Run(ctx, wake) })
 	}
 	if os.Getenv("SUPPLIER_URL") != "" {
-		cleanup := repository.Checkout{Accounts: repository.Accounts{DB: db}, Supplier: supplier}
-		workers.Go(func() { cleanup.RunCleanup(ctx) })
+		game := service.Adventure{Catalog: routesCatalog, Inventory: source}
+		accounts := repository.Accounts{DB: db, Games: repository.Sessions{ValidState: game.ValidState, BoardingTime: clock}}
+		watcher := repository.Checkout{Accounts: accounts, Supplier: supplier}
+		workers.Go(func() { watcher.RunCleanup(ctx) })
+		if routesCatalog != nil {
+			workers.Go(func() { watcher.RunBoarding(ctx) })
+		}
 		workers.Go(func() { (repository.Cancellations{DB: db, Supplier: supplier}).Run(ctx) })
-		workers.Go(func() { (repository.Issuance{Accounts: cleanup.Accounts, Supplier: supplier}).Run(ctx) })
+		workers.Go(func() { (repository.Issuance{Accounts: accounts, Supplier: supplier}).Run(ctx) })
 	}
 	err = serve(ctx, listener, h)
 	stop()
@@ -154,16 +163,8 @@ func routes(db *sql.DB, versions *catalog.Catalog) http.Handler {
 }
 
 func routesWithInventory(db *sql.DB, versions *catalog.Catalog, source inventory.Source) http.Handler {
-	return routesWithLimits(db, versions, source, config.DefaultLimits(), nil)
-}
-
-func routesWithLimits(db *sql.DB, versions *catalog.Catalog, source inventory.Source, limits config.SessionLimits, supplier checkout.Supplier) http.Handler {
-	h, _ := billingRoutes(db, versions, source, limits, supplier, nil, nil)
+	h, _ := billingRoutesAt(db, versions, source, config.DefaultLimits(), nil, nil, nil, time.Now)
 	return h
-}
-
-func billingRoutes(db *sql.DB, versions *catalog.Catalog, source inventory.Source, limits config.SessionLimits, supplier checkout.Supplier, provider payments.Provider, wake chan<- struct{}) (http.Handler, repository.Billing) {
-	return billingRoutesAt(db, versions, source, limits, supplier, provider, wake, time.Now)
 }
 
 func billingRoutesAt(db *sql.DB, versions *catalog.Catalog, source inventory.Source, limits config.SessionLimits, supplier checkout.Supplier, provider payments.Provider, wake chan<- struct{}, clock func() time.Time) (http.Handler, repository.Billing) {

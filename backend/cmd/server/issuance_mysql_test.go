@@ -34,32 +34,28 @@ func (h *testHolds) IssueService(ctx context.Context, trip model.Trip, booking, 
 	if h.issued == nil {
 		h.issued = map[string]string{}
 	}
+	index := -1
+	for i, item := range h.Services {
+		if service == fmt.Sprintf("ticket-slot-%d", i+1) && item.ID != "hotel" || service == "hotel" && item.ID == "hotel" {
+			index = i
+			break
+		}
+	}
+	if index < 0 {
+		return "", model.ErrInvalidState
+	}
 	if h.issued[service] != "" {
 		if mode == "first" || h.issued[service] != key {
 			return "", model.ErrInvalidState
 		}
 		if h.partialOnRetry == service {
-			return "", &inventory.PartialUse{Number: "confirmed-" + service, Used: 1}
+			return "", &inventory.PartialUse{Number: h.Services[index].Number, Used: 1}
 		}
-		return "confirmed-" + service, nil
+		return h.Services[index].Number, nil
 	}
 	if h.direct {
 		if mode != "first" {
 			return "", model.ErrInvalidState
-		}
-		for i := range h.Services {
-			item := &h.Services[i]
-			if service != fmt.Sprintf("ticket-slot-%d", i+1) && !(service == "hotel" && item.ID == "hotel") {
-				continue
-			}
-			item.Status = "issued"
-			if service == "hotel" {
-				item.Status = "booked"
-			}
-			item.Number = "confirmed-" + service
-			for i := range item.Segments {
-				item.Segments[i].Status = "issued"
-			}
 		}
 	} else if service == "hotel" {
 		if h.hotelKey == "" {
@@ -77,12 +73,15 @@ func (h *testHolds) IssueService(ctx context.Context, trip model.Trip, booking, 
 			return "", inventory.ErrNotIssued
 		}
 	}
+	if err := h.issueOriginal(index, 1); err != nil {
+		return "", err
+	}
 	h.issued[service] = key
 	if h.crash != nil {
 		h.crash()
 		h.crash = nil
 	}
-	return "confirmed-" + service, nil
+	return h.Services[index].Number, nil
 }
 
 func checkJobCount(t *testing.T, db *sql.DB, id string, want int) {

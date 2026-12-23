@@ -107,14 +107,9 @@ func (q Cancellations) finish(ctx context.Context, j issueJob, result error) err
 	case errors.As(result, &partial):
 		// Отказ в отмене не отзывает действующие участки. Восстанавливаем
 		// номер и после потери первоначального ответа выписки.
-		var number string
-		if err = tx.QueryRowContext(ctx, "SELECT COALESCE(ticket_number,'') FROM tickets WHERE order_id=? AND service_id=? FOR UPDATE", j.order, j.service).Scan(&number); err != nil {
-			return err
-		}
-		if number != "" && number != partial.Number {
-			return model.ErrInvalidState
-		}
-		if _, err = tx.ExecContext(ctx, "UPDATE tickets SET ticket_number=? WHERE order_id=? AND service_id=?", partial.Number, j.order, j.service); err != nil {
+		// Сменить уже известный номер может только проверка новой версии
+		// оригинала. До нее сохраняем прежний номер и все пройденные участки.
+		if _, err = tx.ExecContext(ctx, "UPDATE tickets SET ticket_number=COALESCE(ticket_number,?) WHERE order_id=? AND service_id=?", partial.Number, j.order, j.service); err != nil {
 			return err
 		}
 		if _, err = tx.ExecContext(ctx, `UPDATE ticket_segments SET status=IF(position<=?,'used','issued')
@@ -143,6 +138,11 @@ func (q Cancellations) finish(ctx context.Context, j issueJob, result error) err
 	}
 	if _, err = tx.ExecContext(ctx, "UPDATE services SET status=? WHERE order_id=? AND service_id=?", status, j.order, j.service); err != nil {
 		return err
+	}
+	if status != "issued" {
+		if err = p.revoke(j.order, j.service, time.Now().UTC()); err != nil {
+			return err
+		}
 	}
 	if err = updateServiceSummary(ctx, tx, j.order); err != nil {
 		return err

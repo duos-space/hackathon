@@ -42,8 +42,9 @@ func TestMySQLProfile(t *testing.T) {
 	}
 	var orderID string
 	defer func() {
+		exec("DELETE d FROM notification_deliveries d JOIN order_notifications n ON n.id=d.notification_id WHERE n.order_id=?", orderID)
 		exec("DELETE FROM account_trips WHERE order_id=?", orderID)
-		for _, table := range []string{"payments", "issuance_jobs", "checkout_events", "checkout_holds", "checkout_versions", "passengers", "fee_allocations", "discount_allocations", "fees", "discounts", "fare_lines", "room_nights", "hotel_stays", "ticket_segments", "tickets", "service_slots", "rail_segments", "flight_segments", "segments", "order_slots", "services", "quotes", "orders"} {
+		for _, table := range []string{"boarding_cases", "boarding_documents", "boarding_checks", "order_notifications", "payments", "issuance_jobs", "checkout_events", "checkout_holds", "checkout_versions", "passengers", "fee_allocations", "discount_allocations", "fees", "discounts", "fare_lines", "room_nights", "hotel_stays", "ticket_segments", "tickets", "service_slots", "rail_segments", "flight_segments", "segments", "order_slots", "services", "quotes", "orders"} {
 			exec("DELETE FROM "+table+" WHERE order_id=?", orderID)
 		}
 	}()
@@ -116,7 +117,7 @@ func TestMySQLProfile(t *testing.T) {
 		key := fmt.Sprint(i)
 		read(request(one, "POST", "/travellers", input(i%3+1), key, 200), &item)
 		if i < 3 {
-			group = append(group, model.PassengerSelection{PassengerID: key, TravellerID: item.ID, ProfileID: item.ProfileID})
+			group = append(group, model.PassengerSelection{PassengerID: fmt.Sprint("slot-", i+1), TravellerID: item.ID, ProfileID: item.ProfileID})
 		}
 	}
 	// Две доставки одного намерения не создают две строки.
@@ -253,8 +254,6 @@ func TestMySQLProfile(t *testing.T) {
 	exec("UPDATE account_trips SET order_status='complete' WHERE id=?", trip.ID)
 	command(one, "start", 2, 409)
 	exec(`UPDATE services SET status=IF(service_id='hotel','booked','issued') WHERE order_id=?`, orderID)
-	exec("UPDATE tickets SET ticket_number=CONCAT('demo-',service_id) WHERE order_id=?", orderID)
-	exec("UPDATE hotel_stays SET booking_number='demo-hotel' WHERE order_id=?", orderID)
 	exec(`INSERT INTO issuance_jobs(id,order_id,service_id,quote_version,phase,run_at,deadline,confirmed_at)
  SELECT HEX(RANDOM_BYTES(16)),order_id,service_id,1,'done',UTC_TIMESTAMP(6),UTC_TIMESTAMP(6),UTC_TIMESTAMP(6)
  FROM services WHERE order_id=?`, orderID)
@@ -267,6 +266,20 @@ func TestMySQLProfile(t *testing.T) {
 	if err := json.Unmarshal(rawSnapshot, &snapshot); err != nil {
 		t.Fatal(err)
 	}
+	travellers := map[string]string{}
+	var inputs []checkout.Consent
+	for i, member := range group {
+		authority := "representative"
+		if i == 0 {
+			authority = "self"
+		}
+		travellers[member.TravellerID] = member.ProfileID
+		inputs = append(inputs, checkout.Consent{TravellerID: member.TravellerID, DemoProfileID: member.ProfileID, Accepted: true, Authority: authority, PolicyVersion: 1})
+	}
+	snapshot.Passengers, snapshot.Consents, err = checkout.ValidateConsents(one.id, travellers, snapshot.Trip.Slots, inputs, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
 	snapshot.BookingID = orderID
 	if _, err := holds.Reserve(ctx, snapshot.BookingID, snapshot.Trip); err != nil {
 		t.Fatal(err)
@@ -274,16 +287,14 @@ func TestMySQLProfile(t *testing.T) {
 	snapshot.Trip.ExpiresAt = holds.ExpiresAt
 	exec("INSERT INTO checkout_holds(booking_id,order_id,state,deadline) VALUES (?,?,'held',?)", snapshot.BookingID, orderID, holds.ExpiresAt)
 	for i := range holds.Services {
-		line := &holds.Services[i]
-		if line.ID == "hotel" {
-			line.Number = "demo-hotel"
-			line.Status = "booked"
-			continue
+		if err := holds.issueOriginal(i, 1); err != nil {
+			t.Fatal(err)
 		}
-		line.Number = "demo-ticket-" + snapshot.Trip.Slots[i].ID
-		line.Status = "issued"
-		for n := range line.Segments {
-			line.Segments[n].Status = "issued"
+		line := holds.Services[i]
+		if line.ID == "hotel" {
+			exec("UPDATE hotel_stays SET booking_number=? WHERE order_id=?", line.Number, orderID)
+		} else {
+			exec("UPDATE tickets SET ticket_number=? WHERE order_id=? AND service_id=?", line.Number, orderID, "ticket-"+snapshot.Trip.Slots[i].ID)
 		}
 	}
 	data, err := json.Marshal(snapshot)
@@ -291,11 +302,15 @@ func TestMySQLProfile(t *testing.T) {
 		t.Fatal(err)
 	}
 	exec("UPDATE checkout_versions SET snapshot=? WHERE order_id=?", data, orderID)
+	exec("INSERT INTO boarding_checks(order_id,quote_version) VALUES(?,1)", orderID)
 	for _, leg := range snapshot.Trip.Segments {
 		if leg.Kind == "rail" {
 			now = leg.Departure.Add(-20 * time.Minute)
 			break
 		}
+	}
+	if len(holds.Booking.VerifiedServices(snapshot.Trip, snapshot.BookingID, now)) != len(holds.Services) {
+		t.Fatal("поставщик не подтверждает комплект для профиля")
 	}
 	command(one, "start", 2, 409)
 	exec(`INSERT INTO payments(payment_id,order_id,quote_version,amount_kopecks,provider_id,status,verified_at,next_check)

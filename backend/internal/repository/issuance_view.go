@@ -81,11 +81,12 @@ func (p Profile) issuanceView(o order, history []checkout.Event) (map[string]any
 		}
 		l.apply(item, o.Trip.ExpiresAt)
 	}
-	gate, err := p.startGate(o, lines)
-	if err != nil {
-		return nil, err
+	// Команда отмены и повтор согласования могут вернуть локальную карточку
+	// без сетевой проверки. Отмененный игровой билет уже блокирует старт.
+	switch byID["ticket-"+o.Trip.Slots[0].ID].status {
+	case "cancelled", "cancelling", "used":
+		view["readiness"] = checkout.Readiness{Boarding: "closed", Reasons: []string{"game_ticket_invalid"}}
 	}
-	view["readiness"] = gate
 	slices.SortStableFunc(history, func(a, b checkout.Event) int { return a.Time.Compare(b.Time) })
 	view["history"] = history
 	notes, err := notification.History(p.ctx, p.tx, o.OrderID, p.owner)

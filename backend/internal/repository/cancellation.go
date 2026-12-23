@@ -59,6 +59,11 @@ func (p Profile) CancelServices(key string, in Cancellation) (any, error) {
 				return nil, err
 			}
 		}
+		// Прежняя проверка и сохраненный ответ согласования больше не
+		// подтверждают допуск, даже если поставщик откажет в отмене.
+		if _, err = p.tx.ExecContext(p.ctx, "UPDATE boarding_checks SET generation=generation+1,ready=FALSE,next_check=UTC_TIMESTAMP(6) WHERE order_id=?", in.OrderID); err != nil {
+			return nil, err
+		}
 		return in.OrderID, updateServiceSummary(p.ctx, p.tx, in.OrderID)
 	})
 	if err != nil {

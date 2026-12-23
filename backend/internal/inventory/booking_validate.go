@@ -18,6 +18,13 @@ type Booking struct {
 	Services  []ReservedService `json:"services"`
 }
 
+type ServiceDocument struct {
+	ID      string `json:"documentId"`
+	Kind    string `json:"kind"`
+	Version int    `json:"version"`
+	Content string `json:"content"`
+}
+
 type ReservedService struct {
 	ID         string            `json:"serviceId"`
 	Price      *int64            `json:"baseKopecks"`
@@ -32,13 +39,14 @@ type ReservedService struct {
 	RequiredAt *time.Time        `json:"requiredAt,omitempty"`
 	Number     string            `json:"number,omitempty"`
 	Documents  []ServiceDocument `json:"documents,omitempty"`
+	Reminders  []time.Time       `json:"reminders,omitempty"`
 }
 
 type ReservedSegment struct {
-	Leg
 	BoardingAt *time.Time `json:"boardingAt,omitempty"`
-	Seat       string     `json:"seat"`
-	Status     string     `json:"status"`
+	Leg
+	Seat   string `json:"seat"`
+	Status string `json:"status"`
 }
 
 type ReservedNight struct {
@@ -78,7 +86,7 @@ func (b Booking) Validate(t model.Trip, now time.Time) error {
 	}
 	seen := map[string]bool{}
 	for _, s := range b.Services {
-		if seen[s.ID] || s.Price == nil || s.Access == "" || s.Number != "" {
+		if seen[s.ID] || s.Price == nil || s.Access == "" || len(s.Documents) != 0 || s.Number != "" {
 			return ErrUnavailable
 		}
 		seen[s.ID] = true
@@ -128,18 +136,21 @@ func (s ReservedService) checkHotel(t model.Trip, ids []string) error {
 }
 
 func (s ReservedService) checkTicket(t model.Trip, slot string) error {
-	if err := s.checkRoute(t, slot); err != nil {
-		return err
+	if s.Access == "early" && (s.RequiredAt == nil || s.RequiredAt.IsZero()) {
+		return ErrUnavailable
 	}
-	for _, l := range s.Segments {
-		if l.Status != s.Status {
-			if err := reservationStatus(l.Status); err != nil {
+	for _, leg := range s.Segments {
+		if leg.Status != s.Status {
+			if err := reservationStatus(leg.Status); err != nil {
 				return err
 			}
 			return model.ErrQuoteChanged
 		}
+		if leg.BoardingAt != nil {
+			return ErrUnavailable
+		}
 	}
-	return nil
+	return s.checkRoute(t, slot)
 }
 
 // У выписанного билета использованные участки идут подряд с начала
@@ -170,10 +181,7 @@ func (s ReservedService) checkRoute(t model.Trip, slot string) error {
 	if s.Carrier != "Демо-перевозчик" || (t.Access != "" && s.Access != t.Access) || t.EarlyDisclosure != (s.Access != "boarding") {
 		return model.ErrQuoteChanged
 	}
-	if s.Access == "early" {
-		if s.RequiredAt == nil || s.RequiredAt.IsZero() {
-			return ErrUnavailable
-		}
+	if s.Access == "early" && s.RequiredAt != nil && !s.RequiredAt.IsZero() {
 		if !s.RequiredAt.Equal(t.Segments[0].Departure.Add(-30 * time.Minute)) {
 			return model.ErrQuoteChanged
 		}

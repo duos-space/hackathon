@@ -178,7 +178,7 @@ func ValidateConsents(owner string, travellers map[string]string, slots []model.
 // Contact возвращает только проверенный демономер самого покупателя.
 func (s Snapshot) Contact(owner string) string {
 	for _, c := range s.Consents {
-		if c.GrantedBy == owner && c.Authority == "self" && !c.GrantedAt.IsZero() {
+		if c.GrantedBy == owner && c.Authority == "self" && !c.GrantedAt.IsZero() && demoCredentials[c.DemoProfileID].authority == "self" {
 			phone := demoCredentials[c.DemoProfileID].phone
 			if strings.HasPrefix(phone, "+79") && russianPhone(phone) {
 				return phone

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"regexp"
 	"slices"
+	"strconv"
 	"time"
 )
 
@@ -64,6 +65,8 @@ func (c Command) valid() bool {
 			return c.SegmentID == "leg-1" || c.SegmentID == "leg-2"
 		}
 		return c.Action == "use" && c.SegmentID == ""
+	case "exchange":
+		return c.ServiceID != "hotel" && c.SegmentID == ""
 	case "issue", "cancel", "remind":
 		return c.SegmentID == ""
 	}
@@ -152,6 +155,29 @@ func (b Booking) checkFirstIssue(version uint64) error {
 	return nil
 }
 
+// Документы одной версии содержат только снимок услуги на момент оформления.
+// Номер строится от исходных идентификаторов, без цепочки прошлых суффиксов.
+func (b Booking) issueDocuments(s *Service, version int) error {
+	s.Number = "DEMO-" + b.RouteID + "-" + b.ID + "-" + s.ID
+	if version > 1 {
+		s.Number += "-v" + strconv.Itoa(version)
+	}
+	s.Documents = nil
+	content, err := json.Marshal(s)
+	if err != nil {
+		return err
+	}
+	kind := "receipt"
+	if s.ID == "hotel" {
+		kind = "voucher"
+	}
+	s.Documents = []Document{{s.Number + "-" + kind, kind, version, "ДЕМО\n" + string(content)}}
+	if s.Access == "boarding" {
+		s.Documents = append(s.Documents, Document{s.Number + "-admission", "admission", version, "ДЕМО. Допуск " + s.Number})
+	}
+	return nil
+}
+
 func (b *Booking) apply(c Command, now time.Time, version uint64) error {
 	for j := range b.Services {
 		s := &b.Services[j]
@@ -190,23 +216,23 @@ func (b *Booking) apply(c Command, now time.Time, version uint64) error {
 			if s.Status != "reserved" {
 				return errState
 			}
-			s.Number = "DEMO-" + b.RouteID + "-" + b.ID + "-" + s.ID
-			kind := "receipt"
 			if s.ID == "hotel" {
 				s.status("booked")
-				kind = "voucher"
 			} else {
 				s.status("issued")
 			}
-			// Неизменяемый тестовый файл без реквизитов реального пассажира.
-			content, err := json.Marshal(s)
-			if err != nil {
-				return err
+			return b.issueDocuments(s, 1)
+		case "exchange":
+			// Для 32-значного bookingId оставляем в номере билета до четырех цифр версии.
+			if s.Status != "issued" || len(s.Documents) == 0 || s.Documents[0].Version < 1 || s.Documents[0].Version >= 9999 {
+				return errState
 			}
-			s.Documents = []Document{{s.Number + "-" + kind, kind, 1, "ДЕМО\n" + string(content)}}
-			if s.Access == "boarding" {
-				s.Documents = append(s.Documents, Document{s.Number + "-admission", "admission", 1, "ДЕМО. Допуск " + s.Number})
+			for i := range s.Segments {
+				if s.Segments[i].Status == "issued" {
+					s.Segments[i].BoardingAt = nil
+				}
 			}
+			return b.issueDocuments(s, s.Documents[0].Version+1)
 		case "board", "use":
 			if s.Status == "booked" && c.Action == "use" {
 				s.Status = "used"

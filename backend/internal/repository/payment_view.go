@@ -19,7 +19,7 @@ type refundView struct {
 	Status     string   `json:"status"`
 }
 
-func (p Profile) paymentView(o order, history []checkout.Event) (any, error) {
+func (p Profile) paymentView(o order, history []checkout.Event) (map[string]any, error) {
 	var payment Payment
 	err := scanPayment(p.tx.QueryRowContext(p.ctx, paymentFields+` WHERE order_id=?
  ORDER BY active_order IS NOT NULL DESC,created_at DESC LIMIT 1 FOR SHARE`, o.OrderID), &payment)

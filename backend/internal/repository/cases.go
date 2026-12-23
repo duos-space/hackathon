@@ -58,9 +58,14 @@ func (q Issuance) Cases(ctx context.Context, token [32]byte, cursor string) (Cas
 func readCases(ctx context.Context, tx *sql.Tx, cursor, id string) (Cases, error) {
 	page := Cases{Items: []IssueCase{}}
 	where := "m.case_id>?"
+	args := []any{cursor, cursor}
+	boarding := ` UNION ALL
+ SELECT case_id,order_id,service_id,NULL,deadline,'open','','','',0,''
+ FROM boarding_cases WHERE resolved_at IS NULL AND case_id>?`
 	if id != "" {
 		where = "m.case_id=?"
-		cursor = id
+		args = []any{id}
+		boarding = ""
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT c.case_id,c.order_id,c.service_id,c.deadline,c.status,
  a.attempt,a.occurred_at,a.result,c.refund_id,c.payment_id,c.amount_kopecks,c.refund_status,l.service_id,c.reason
@@ -75,10 +80,10 @@ func readCases(ctx context.Context, tx *sql.Tx, cursor, id string) (Cases, error
  LEFT JOIN payments p ON p.payment_id=e.payment_id
  WHERE `+where+` AND (j.id IS NOT NULL OR r.refund_id IS NOT NULL
  OR (e.operation_id=p.payment_id AND e.status IN ('release_unknown','unknown_operation','payment_unconfirmed')))
- ORDER BY m.case_id LIMIT 51) c
+ `+boarding+` ORDER BY case_id LIMIT 51) c
  LEFT JOIN issuance_attempts a ON a.job_id=c.id
  LEFT JOIN refund_lines l ON l.payment_id=c.payment_id AND l.refund_id=c.refund_id
- ORDER BY c.case_id,a.attempt,l.service_id`, cursor)
+ ORDER BY c.case_id,a.attempt,l.service_id`, args...)
 	if err != nil {
 		return page, err
 	}
