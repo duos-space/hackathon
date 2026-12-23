@@ -3,7 +3,7 @@ import { revokeUnavailableFiles } from '@/features/offline/sync'
 import { copyRevision, ownerKey } from '@/features/offline/storage'
 import { readOriginal } from './original'
 import {
-  checkout, itinerary, order, payment, session, travellers, trip,
+  checkout, editableOrder, itinerary, order, payment, session, travellers, trip,
   type DocumentInfo, type Itinerary, type Order, type PassengerOptions,
 } from './order'
 
@@ -104,11 +104,9 @@ async function withOrder(
     return withOrder({ ...state, order: value, bound: { ...state.bound, orderId: value.orderId } },
       signal, await requestOrder(orderPath(value), signal), true)
   }
-  const editable = (!value.payment || value.payment.status === 'failed') &&
-    (value.status === 'draft' || value.status === 'reserved')
   return {
     ...state, bound: { ...state.bound, orderId: value.orderId }, order: value,
-    options: editable ? state.options ?? await choices(signal) : undefined,
+    options: editableOrder(value) ? state.options ?? await choices(signal) : undefined,
   }
 }
 
@@ -160,7 +158,8 @@ export async function agree(state: CheckoutState, selection: Selection, mode: 'c
   const { value } = result
   if (mode === 'prepaid' && value.tripId !== bound.tripId) {
     if (value.payment?.status !== 'confirmed' || value.acceptedVersion !== value.quote.version ||
-        value.payment.quoteVersion !== value.quote.version || value.paidKopecks !== value.quote.totalKopecks) {
+        value.payment.quoteVersion !== value.quote.version || value.payment.amountKopecks !== value.quote.totalKopecks ||
+        value.paidKopecks !== value.quote.totalKopecks || !['issuing', 'partial', 'complete'].includes(value.status)) {
       throw new CheckoutError(409, 'Оплата демозаказа не подтверждена.')
     }
     const resumed = trip.parse(await (await request('/trips/' + path(value.tripId) + '/resume', signal, {

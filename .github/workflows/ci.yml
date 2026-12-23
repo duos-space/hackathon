@@ -6,6 +6,11 @@ on:
   pull_request:
     branches: [master, main]
   workflow_dispatch:
+    inputs:
+      publish_images:
+        description: "Опубликовать образы игры и мигратора в GHCR после проверок master"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -44,6 +49,12 @@ jobs:
           docker compose up -d --wait --wait-timeout 180 db
           ready
 
+      - name: Rehearse release and restore in isolated MySQL
+        run: |
+          docker build --build-arg VITE_MODE=game-demo -t nomads-26-app:local .
+          docker build -t nomads-26-migrate:local -f deploy/migrate.Dockerfile backend/migrations
+          bash tests/release.sh
+
   verify:
     runs-on: ubuntu-latest
     timeout-minutes: 12
@@ -59,6 +70,23 @@ jobs:
           sh scripts/init-env.sh
           docker compose --profile tools config --quiet
           python3 scripts/check-docs.py
+          python3 tests/test_northflank.py
+          python3 tests/test_gateway.py
+          bash tests/publish.sh
+          checkout=$(mktemp -d)
+          catalog=backend/internal/catalog/data/current.txt
+          git ls-files -z -- 'deploy/*.sh' tests/release.sh tests/publish.sh "$catalog" | git -c core.autocrlf=true checkout-index --prefix="$checkout/" -z --stdin
+          cmp "$checkout/$catalog" <(git show "HEAD:$catalog")
+          RELEASE_CATALOG=$(cat "$checkout/$catalog")
+          test -n "$RELEASE_CATALOG"
+          jq -e --arg version "$RELEASE_CATALOG" '.dictionaries.catalogVersion == $version' "backend/internal/catalog/data/$RELEASE_CATALOG.json"
+          for script in "$checkout"/deploy/*.sh "$checkout"/tests/release.sh "$checkout"/tests/publish.sh; do
+            if grep -q $'\r' "$script"; then
+              echo "Use LF for $script"
+              exit 1
+            fi
+            bash -n "$script"
+          done
 
       - name: Check demo routes and postcard files
         run: |
@@ -102,14 +130,43 @@ jobs:
           )
           trap 'docker compose down -v' EXIT
           docker compose up -d --wait --wait-timeout 180 db
-          health absent
-          docker compose run --rm migrate
-          docker compose run --rm migrate
-          health ready sessions
-          sh scripts/check-order-access.sh
           query() {
             docker compose exec -T db sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" mysql --protocol=TCP -h 127.0.0.1 -u "$MYSQL_USER" "$MYSQL_DATABASE" -BN'
           }
+          health absent
+          # Обновление c версии #105 не должно пропускать миграции или терять заказы.
+          docker compose run --rm migrate up-to 20261224001555
+          query <<'SQL'
+          INSERT INTO orders(order_id,session_hash,catalog_version,route_id,offer_id)
+            VALUES ('upgrade-56',RANDOM_BYTES(32),'v1','review','demo');
+          INSERT INTO quotes(order_id,quote_version,supplier_version,currency,total_kopecks,valid_until)
+            VALUES ('upgrade-56',1,1,'RUB',120000,UTC_TIMESTAMP(6));
+          INSERT INTO checkout_events(order_id,status) VALUES ('upgrade-56','draft');
+          SQL
+          # На master уже применена посадка. Обновляем без -allow-missing.
+          docker compose run --rm migrate up-to 20261224015900
+          # Операция до появления признака отправки могла дойти до магазина.
+          docker compose run --rm migrate up-to 20261224020056
+          query <<'SQL'
+          INSERT INTO payments(payment_id,order_id,quote_version,amount_kopecks,status,next_check)
+            VALUES (REPEAT('a',32),'upgrade-56',1,120000,'checking',NULL);
+          SQL
+          docker compose run --rm migrate
+          docker compose run --rm migrate
+          result=$(query <<'SQL'
+          SELECT total_kopecks,status FROM orders JOIN quotes USING(order_id)
+            JOIN checkout_events USING(order_id) WHERE order_id='upgrade-56';
+          SQL
+          )
+          test "$result" = $'120000\tdraft'
+          result=$(query <<'SQL'
+          SELECT amount_kopecks,status,creation_attempted FROM payments
+            WHERE order_id='upgrade-56' AND payment_id=REPEAT('a',32) AND quote_version=1;
+          SQL
+          )
+          test "$result" = $'120000\tchecking\t1'
+          health ready sessions
+          sh scripts/check-order-access.sh
           # На одноразовой БД проверяем обе части схемы по отдельности.
           query <<< 'RENAME TABLE checkout_holds TO paused_holds'
           health missing-order-table
@@ -257,3 +314,36 @@ jobs:
           docker compose run --rm migrate down-to 0
           docker compose run --rm migrate
           sh check-access.sh
+
+  publish:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_images && github.ref == 'refs/heads/master' && github.repository == 'duos-space/hackathon'
+    needs: [image, verify, supplier]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency: nomads-ghcr
+    permissions:
+      contents: read
+      packages: write
+    env:
+      RELEASE_SHA: ${{ github.sha }}
+      APP_REPOSITORY: ghcr.io/duos-space/nomads-app
+      MIGRATION_REPOSITORY: ghcr.io/duos-space/nomads-migrate
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Build and rehearse the exact images
+        run: |
+          bash deploy/build.sh
+          docker tag "$APP_REPOSITORY:$RELEASE_SHA" nomads-26-app:local
+          docker tag "$MIGRATION_REPOSITORY:$RELEASE_SHA" nomads-26-migrate:local
+          bash tests/release.sh
+      - name: Publish checked images to GHCR
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          unset GH_TOKEN
+          trap 'docker logout ghcr.io' EXIT
+          bash deploy/publish.sh

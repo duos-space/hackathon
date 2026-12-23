@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/duos-space/hackathon/backend/internal/catalog"
 	"github.com/duos-space/hackathon/backend/internal/checkout"
@@ -97,6 +98,8 @@ func TestMySQLPrepaid(t *testing.T) {
 		}
 	}
 	want := prepareThree(t, p, trips)
+	// В старых записях изменения расчета были null.
+	exec("UPDATE checkout_versions SET snapshot=JSON_SET(snapshot,'$.Changes',NULL) WHERE order_id=?", want[trips[0].Session.State.RouteID])
 
 	missing := func(profile Profile, trip model.SavedTrip) {
 		t.Helper()
@@ -116,18 +119,32 @@ func TestMySQLPrepaid(t *testing.T) {
 		in := Agreement{TripID: trip.ID, Mode: "prepaid", Revision: 2, RouteVersion: trip.Session.CatalogVersion}
 		other := in
 		other.RouteVersion += "-other"
-		if _, err := p.Agree(newID(), other); !errors.Is(err, ErrDemoMissing) {
+		if _, err := p.agreePrepaid(newID(), other); !errors.Is(err, ErrDemoMissing) {
 			t.Fatalf("неверный ответ на другую версию маршрута: %v", err)
 		}
 		key := newID()
 		for range 2 {
-			result, err := p.Agree(key, in)
+			id, err := p.agreePrepaid(key, in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			result, err := p.Order(id)
 			if err != nil {
 				t.Fatal(err)
 			}
 			var view struct {
 				OrderID, TripID, Status string
 				Quote                   checkout.Quote
+				Services                []struct {
+					ServiceID, Status string
+					Reservation       struct {
+						Status    string
+						ExpiresAt time.Time
+					}
+					Details struct {
+						Segments []struct{ Status string }
+					}
+				}
 			}
 			data, err := json.Marshal(result)
 			if err != nil {
@@ -137,10 +154,27 @@ func TestMySQLPrepaid(t *testing.T) {
 				t.Fatal(err)
 			}
 			if view.Quote.Changes == nil {
-				t.Fatal("quote.changes должен быть массивом")
+				t.Fatal("изменения расчета должны быть массивом")
 			}
 			if view.OrderID != want[trip.Session.State.RouteID] || view.TripID == trip.ID || view.Status != "issuing" {
 				t.Fatal("изменена привязка или выбран другой заказ")
+			}
+			route := trip.Session.State.Chosen.Envelopes[0].Trip
+			if len(view.Services) != len(route.Quote.Lines) {
+				t.Fatal("неполный набор услуг демозаказа")
+			}
+			for _, item := range view.Services {
+				if item.Status != "reserved" || item.Reservation.Status != "held" || !item.Reservation.ExpiresAt.Equal(route.ExpiresAt) {
+					t.Fatalf("демозаказ %s: услуга %s, резерв %s", item.ServiceID, item.Status, item.Reservation.Status)
+				}
+				if item.ServiceID != "hotel" && len(item.Details.Segments) != len(route.Segments) {
+					t.Fatal("неполный маршрут билета")
+				}
+				for _, leg := range item.Details.Segments {
+					if leg.Status != "reserved" {
+						t.Fatalf("сегмент до выписки: %s", leg.Status)
+					}
+				}
 			}
 		}
 		orderID := want[trip.Session.State.RouteID]
@@ -151,20 +185,20 @@ func TestMySQLPrepaid(t *testing.T) {
 		// У нулевой строки статус платежа остается confirmed даже после отмены.
 		for _, status := range []string{"cancelling", "cancelled", "used"} {
 			exec("UPDATE services SET status=? WHERE order_id=? AND service_id='ticket-slot-1'", status, orderID)
-			if _, err := p.Agree(key, in); !errors.Is(err, ErrDemoMissing) {
+			if _, err := p.agreePrepaid(key, in); !errors.Is(err, ErrDemoMissing) {
 				t.Fatalf("повтор вернул заказ с услугой %s: %v", status, err)
 			}
 		}
 		// У частично использованного билета обратный участок все еще действует.
 		exec("UPDATE services SET status='issued' WHERE order_id=? AND service_id='ticket-slot-1'", orderID)
 		exec("UPDATE ticket_segments SET status='used' WHERE order_id=? AND service_id='ticket-slot-1' AND position=1", orderID)
-		if _, err := p.Agree(key, in); !errors.Is(err, ErrDemoMissing) {
+		if _, err := p.agreePrepaid(key, in); !errors.Is(err, ErrDemoMissing) {
 			t.Fatalf("повтор вернул заказ с использованным участком: %v", err)
 		}
 		exec("UPDATE ticket_segments SET status='issued' WHERE order_id=? AND service_id='ticket-slot-1' AND position=1", orderID)
 		exec("UPDATE services SET status='issuing' WHERE order_id=?", orderID)
 		exec("UPDATE payments SET status='refund_pending' WHERE order_id=?", orderID)
-		if _, err := p.Agree(key, in); !errors.Is(err, ErrDemoMissing) {
+		if _, err := p.agreePrepaid(key, in); !errors.Is(err, ErrDemoMissing) {
 			t.Fatalf("повтор вернул заказ после начала возврата: %v", err)
 		}
 		exec("UPDATE payments SET status='confirmed' WHERE order_id=?", orderID)
@@ -244,6 +278,8 @@ func prepareThree(t *testing.T, p Profile, trips []model.SavedTrip) map[string]s
 		}
 		ticket.Quote.Version++
 		snapshot.Trip = ticket
+		snapshot.BookingID = newID()
+		snapshot.Changes = []string{}
 		if err = p.saveGroup(id, snapshot); err != nil {
 			t.Fatal(err)
 		}
@@ -253,8 +289,15 @@ func prepareThree(t *testing.T, p Profile, trips []model.SavedTrip) map[string]s
 		if err = p.appendSnapshot(snapshot); err != nil {
 			t.Fatal(err)
 		}
-		exec("UPDATE account_trips SET order_status='issuing' WHERE id=?", id)
-		exec("UPDATE services SET status='issuing' WHERE order_id=?", ticket.OrderID)
+		// Локальная бронь использует исходный срок расчета и не обращается к поставщику.
+		exec(`INSERT INTO checkout_holds(booking_id,order_id,state,deadline)
+ VALUES (?,?,'held',?)`, snapshot.BookingID, ticket.OrderID, ticket.ExpiresAt)
+		if err = changeStatus(p.ctx, p.tx, ticket.OrderID, "reserved", ticket.ExpiresAt, ticket.Cancellation); err != nil {
+			t.Fatal(err)
+		}
+		if err := setOrderStatus(p.ctx, p.tx, ticket.OrderID, "issuing"); err != nil {
+			t.Fatal(err)
+		}
 		paymentID := newID()
 		exec(`INSERT INTO payments(payment_id,provider_id,order_id,quote_version,amount_kopecks,status,verified_at,next_check)
  VALUES (?,?,?,2,?,'confirmed',UTC_TIMESTAMP(6),NULL)`, paymentID, "fixture-"+newID(), ticket.OrderID, ticket.Quote.TotalKopecks)

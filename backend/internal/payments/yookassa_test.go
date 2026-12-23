@@ -158,6 +158,48 @@ func TestSyncRejectsWrongOperation(t *testing.T) {
 	}
 }
 
+func TestSyncCreationRejected(t *testing.T) {
+	const invalid = `{"type":"error","code":"invalid_request","description":"` + testSecret + `"}`
+	get, refund := payment(), payment()
+	get.ProviderID = "pay-1"
+	refund.PaymentID = "pay-1"
+	for _, tc := range []struct {
+		name   string
+		op     Operation
+		status int
+		body   string
+		want   error
+	}{
+		{"invalid", payment(), 400, invalid, ErrCreationRejected},
+		{"credentials", payment(), 401, `{"type":"error","code":"invalid_credentials"}`, ErrCreationRejected},
+		{"forbidden", payment(), 403, `{"type":"error","code":"forbidden"}`, ErrCreationRejected},
+		{"lookup", get, 400, invalid, errUnverified},
+		{"refund", refund, 400, invalid, errUnverified},
+		{"wrong-code", payment(), 401, invalid, errUnverified},
+		{"unknown-code", payment(), 400, `{"type":"error","code":"unknown"}`, errUnverified},
+		{"wrong-type", payment(), 400, `{"type":"payment","code":"invalid_request"}`, errUnverified},
+		{"malformed", payment(), 400, invalid + "!", errUnverified},
+		{"oversized", payment(), 400, invalid + strings.Repeat(" ", 64<<10), errUnverified},
+		{"rate-limit", payment(), 429, `{"type":"error","code":"too_many_requests"}`, errUnverified},
+		{"internal", payment(), 500, `{"type":"error","code":"internal_server_error"}`, errUnverified},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := provider(t, func(r *http.Request) (*http.Response, error) {
+				if r.Body != nil {
+					r.Body.Close()
+				}
+				resp := response(tc.body)
+				resp.StatusCode = tc.status
+				return resp, nil
+			})
+			got, err := p.Sync(t.Context(), tc.op)
+			if got != (Result{}) || !errors.Is(err, tc.want) || strings.Contains(err.Error(), testSecret) {
+				t.Fatal("ошибка классификации ответа ЮKassa или утечка данных")
+			}
+		})
+	}
+}
+
 func TestSyncUncertainAndCanceled(t *testing.T) {
 	o := payment()
 	calls := 0
