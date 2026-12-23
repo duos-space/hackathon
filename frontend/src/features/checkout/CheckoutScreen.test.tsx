@@ -396,6 +396,90 @@ it('показывает продолжение корректного pending �
   expect(writes).toHaveLength(0)
 })
 
+async function prepareResume() {
+  const view = setup(paying)
+  const resume = await screen.findByText('Продолжить тестовую оплату')
+  const assign = vi.fn()
+  vi.stubGlobal('location', { origin: location.origin, assign })
+  return { ...view, resume, assign }
+}
+
+it('продолжает оплату только по заново полученной ссылке без повторного POST', async () => {
+  const { replies, request, writes, resume, assign } = await prepareResume()
+  const fresh = 'https://payments.example.invalid/demo/fresh'
+  replies[base] = { ...paying, payment: { ...operation, checkoutUrl: fresh } }
+  fireEvent.click(resume)
+  fireEvent.click(resume)
+  await waitFor(() => expect(assign).toHaveBeenCalledWith(fresh))
+  expect(assign).toHaveBeenCalledOnce()
+  expect(request.mock.calls.filter(([url]) => url === '/api/v1' + base)).toHaveLength(2)
+  expect(writes).toHaveLength(0)
+})
+
+it('при потере брони до нажатия не открывает старую форму', async () => {
+  const { replies, writes, resume, assign } = await prepareResume()
+  replies[base] = { ...paying, payment: { ...operation, checkoutUrl: undefined } }
+  fireEvent.click(resume)
+  expect(await screen.findByText(/Не удалось подтвердить условия оплаты/)).toBeVisible()
+  expect(screen.queryByText('Продолжить тестовую оплату')).toBeNull()
+  expect(assign).not.toHaveBeenCalled()
+  expect(writes).toHaveLength(0)
+})
+
+it.each(['владелец', 'привязка', 'заказ', 'расчет', 'сумма', 'платеж', 'обрыв', 'нет доступа'] as const)(
+  'прерывает переход к оплате при изменении данных или сбое, случай %s', async defect => {
+    const { replies, writes, resume, assign } = await prepareResume()
+    if (defect === 'владелец') replies['/session'] = { ...session, accountId: 'other' }
+    if (defect === 'привязка') replies['/session'] = { ...session, tripId: undefined }
+    if (defect === 'заказ') {
+      replies['/trips/trip-01'] = { ...trip, orderId: 'other' }
+      replies['/orders/other'] = { ...paying, orderId: 'other' }
+    }
+    if (defect === 'сумма') {
+      const updated = structuredClone(paying)
+      updated.quote.totalKopecks++
+      updated.quote.lines[0]!.baseKopecks++
+      updated.quote.lines[0]!.totalKopecks++
+      updated.payment.amountKopecks++
+      replies[base] = updated
+    }
+    if (defect === 'расчет') replies[base] = {
+      ...paying, quote: { ...paying.quote, version: 3 }, acceptedVersion: 3, payment: { ...operation, quoteVersion: 3 },
+    }
+    if (defect === 'платеж') replies[base] = { ...paying, payment: { ...operation, paymentId: 'other' } }
+    if (defect === 'обрыв') replies[base] = new Error('Обрыв')
+    if (defect === 'нет доступа') replies[base] = new Response(null, { status: 403 })
+    fireEvent.click(resume)
+    await screen.findByRole('alert')
+    expect(assign).not.toHaveBeenCalled()
+    expect(writes).toHaveLength(0)
+  },
+)
+
+it('при завершении платежа вместо перехода показывает новый статус', async () => {
+  const { replies, writes, resume, assign } = await prepareResume()
+  replies[base] = ready
+  fireEvent.click(resume)
+  expect(await screen.findByText('Оплата подтверждена')).toBeVisible()
+  expect(assign).not.toHaveBeenCalled()
+  expect(writes).toHaveLength(0)
+})
+
+it('игнорирует запоздавшую ссылку после потери связи', async () => {
+  const { request, writes, resume, assign } = await prepareResume()
+  const gate = Promise.withResolvers<Response>()
+  request.mockResolvedValueOnce(Response.json(itinerary)).mockResolvedValueOnce(Response.json(session))
+    .mockResolvedValueOnce(Response.json({ ...trip, orderId: 'order-01' })).mockImplementationOnce(() => gate.promise)
+  request.mockClear()
+  fireEvent.click(resume)
+  await waitFor(() => expect(request.mock.calls.at(-1)?.[0]).toBe('/api/v1' + base))
+  act(() => { window.dispatchEvent(new Event('offline')) })
+  expect(request.mock.calls.at(-1)?.[1]?.signal?.aborted).toBe(true)
+  await act(async () => { gate.resolve(Response.json(paying)) })
+  expect(assign).not.toHaveBeenCalled()
+  expect(writes).toHaveLength(0)
+})
+
 it('после 401 маршрута восстанавливает игру и принимает новую гостевую сессию', async () => {
   const { request, writes } = setup(ready, { '/adventure/itinerary?revision=2': new Response(null, { status: 401 }) })
   await screen.findByRole('alert')
