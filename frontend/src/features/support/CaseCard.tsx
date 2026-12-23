@@ -4,9 +4,19 @@ import type { Access } from './access'
 import { attempts, caseStatus, type Card, type Command } from './cases'
 import { formatTime } from './time'
 
+export type Selection = { command: Command; fields?: Record<string, string> }
+
+const labels = {
+  clarify: 'Уточнить сведения', call: 'Тестовый звонок', issue: 'Оформить вручную',
+  reissue: 'Переоформить', replace: 'Оформить замену', cancel: 'Отменить услугу',
+  refund: 'Оформить возврат', close: 'Закрыть обращение',
+}
+
 type Props = {
   card: Card
   session: Access['session']
+  selection?: Selection
+  select: (command?: Command) => void
   back: () => void
   refresh: () => void
   submit: (command: Command) => void
@@ -28,16 +38,16 @@ function Replacement({ item, submit }: {
     <p>{item.description}</p>
     <p>До {formatTime(item.validUntil)}</p>
     <Button size="sm" disabled={expired} onClick={() => submit({ action: 'replace', replacementId: item.replacementId })}>
-      {expired ? 'Срок замены истек' : 'Оформить замену'}
+      {expired ? 'Срок замены истек' : labels.replace}
     </Button>
   </div>
 }
 
-export function CaseCard({ card: { ticket, service }, session, back, refresh, submit }: Props) {
+export function CaseCard({ card: { ticket, service }, session, back, refresh, submit, selection, select }: Props) {
   const can = (right: string) => session.role === 'supervisor' || session.permissions.includes(right)
-  const confirmed = service.refunded || service.verified
+  const confirmed = service.refunded || service.verified || service.cancelledFree
   const unresolved = !confirmed && !service.pending
-  const [confirm, setConfirm] = useState<'cancel' | 'refund'>()
+  const selected = selection?.command
   const open = ticket.status !== 'closed'
   return <section>
     <div className="support-row">
@@ -63,36 +73,40 @@ export function CaseCard({ card: { ticket, service }, session, back, refresh, su
         <p>Заказ {ticket.orderId} · Услуга {ticket.serviceId}</p>
         <h3>{service.name}</h3>
         <p>{service.status}</p>
-        <strong>{service.refunded ? 'Возврат подтвержден' : service.pending ? 'Возврат в обработке' : service.verified
+        <strong>{service.cancelledFree ? 'Отмена подтверждена, возврат не требуется' :
+          service.refunded ? 'Возврат подтвержден' : service.pending ? 'Возврат в обработке' : service.verified
           ? 'Услуга проверена' : 'Результат не подтвержден'}</strong>
         {open && <>
           <div className="support-actions">
             {can('edit') && <>
-              <Button size="sm" onClick={() => submit({ action: 'clarify' })}>Уточнить сведения</Button>
-              <Button size="sm" onClick={() => submit({ action: 'call' })}>Тестовый звонок</Button>
+              <Button size="sm" onClick={() => submit({ action: 'clarify' })}>{labels.clarify}</Button>
+              <Button size="sm" onClick={() => submit({ action: 'call' })}>{labels.call}</Button>
             </>}
             {service.waiting && unresolved && can('issue') &&
-              <Button size="sm" onClick={() => submit({ action: 'issue' })}>Оформить вручную</Button>}
-            {!service.cancelled && unresolved && can('reissue') &&
-              <Button size="sm" onClick={() => submit({ action: 'reissue' })}>Переоформить</Button>}
-            {!service.cancelled && unresolved && can('cancel') &&
-              <button className="support-link" onClick={() => setConfirm('cancel')}>Отменить услугу</button>}
-            {unresolved && can('refund') &&
-              <button className="support-link" onClick={() => setConfirm('refund')}>Оформить возврат</button>}
+              <Button size="sm" onClick={() => submit({ action: 'issue' })}>{labels.issue}</Button>}
+            {service.canReissue && unresolved && can('reissue') &&
+              <Button size="sm" onClick={() => submit({ action: 'reissue' })}>{labels.reissue}</Button>}
+            {service.cancellable && can('cancel') &&
+              <button className="support-link" onClick={() => select({ action: 'cancel' })}>{labels.cancel}</button>}
+            {service.refundable && can('refund') &&
+              <button className="support-link" onClick={() => select({ action: 'refund' })}>{labels.refund}</button>}
           </div>
-          {confirm && unresolved && (confirm !== 'cancel' || !service.cancelled) && <div className="support-option">
-            <p>{confirm === 'cancel' ? 'Отменить эту услугу?' : 'Возврат согласован с пассажиром?'}</p>
-            <Button size="sm" onClick={() => {
-              submit({ action: confirm })
-              setConfirm(undefined)
-            }}>Подтвердить</Button>
-            <button className="support-link" onClick={() => setConfirm(undefined)}>Назад</button>
+          {selection?.fields && selected && <div role="alert">
+            <strong>Проверьте действие «{labels[selected.action]}»</strong>
+            {selected.action === 'replace' &&
+              <p>{ticket.replacements.find(item => item.replacementId === selected.replacementId)?.description}</p>}
+            {Object.entries(selection.fields).map(([field, message]) => <p key={field}>{message}</p>)}
           </div>}
-          {unresolved && !service.cancelled && can('reissue') && ticket.replacements.map(item =>
+          {(selected?.action === 'cancel' || selected?.action === 'refund') && <div className="support-option">
+            <p>{selected.action === 'cancel' ? 'Отменить эту услугу?' : 'Возврат согласован с пассажиром?'}</p>
+            <Button size="sm" onClick={() => submit(selected)}>Подтвердить</Button>
+            <button className="support-link" onClick={() => select()}>Назад</button>
+          </div>}
+          {unresolved && service.canReissue && can('reissue') && ticket.replacements.map(item =>
             <Replacement key={item.replacementId} item={item} submit={submit} />)}
           {can('edit') && <div className="support-option">
             {!confirmed && <p>Закрыть обращение можно после проверки услуги или подтверждения возврата.</p>}
-            <Button size="sm" disabled={!confirmed} onClick={() => submit({ action: 'close' })}>Закрыть обращение</Button>
+            <Button size="sm" disabled={!confirmed} onClick={() => submit({ action: 'close' })}>{labels.close}</Button>
           </div>}
         </>}
       </div>

@@ -17,6 +17,17 @@ export type Access = {
 
 export class Conflict extends Error {}
 
+export class InvalidCommand extends Error {
+  readonly fields: Record<string, string>
+
+  constructor(fields: unknown) {
+    super('Проверьте данные действия.')
+    this.fields = fields && typeof fields === 'object' && !Array.isArray(fields) &&
+      Object.keys(fields).length && Object.values(fields).every(isText)
+      ? fields as Record<string, string> : { action: this.message }
+  }
+}
+
 export function pathId(value: string) {
   if (!isText(value) || value === '.' || value === '..') throw new Error()
   return encodeURIComponent(value)
@@ -60,6 +71,11 @@ export function connect(staff: boolean, ready: (access: Access) => void, failed:
     timeout.throwIfAborted()
     if (response.status === 401 || response.status === 403) deny()
     if (response.status === 409) throw new Conflict()
+    if (command && response.status === 422) {
+      const error = await response.json().catch(() => null)
+      timeout.throwIfAborted()
+      throw new InvalidCommand(error?.fields)
+    }
     if (response.status !== 200) throw new Error()
     const data: unknown = await response.json()
     timeout.throwIfAborted()

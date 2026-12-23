@@ -1,14 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
-import { Conflict, type Access } from './access'
+import { Conflict, InvalidCommand, type Access } from './access'
 import {
   caseStatus, execute, findTicket, readPage, readService, sameTicket,
   type Card, type Command, type Page, type Ticket,
 } from './cases'
-import { CaseCard } from './CaseCard'
+import { CaseCard, type Selection } from './CaseCard'
 import { formatTime } from './time'
 
-type View = { page: Page } | { card: Card } | { error: string }
+type View = { page: Page } | { card: Card; selection?: Selection } | { error: string }
 type Props = { access: Access; initialId: string }
 
 async function openCard(access: Access, ticket: Ticket): Promise<View> {
@@ -65,7 +65,8 @@ export function CaseQueue({ access, initialId }: Props) {
     void run(async () => ({ page: await readPage(access) }))
   }
 
-  function send(ticket: Ticket, command: Command) {
+  function send(card: Card, command: Command) {
+    const { ticket } = card
     void run(async () => {
       if (command.action === 'replace' && !ticket.replacements.some(item =>
         item.replacementId === command.replacementId && Date.parse(item.validUntil) > Date.now())) {
@@ -77,6 +78,7 @@ export function CaseQueue({ access, initialId }: Props) {
         result = await execute(access, ticket, command)
       } catch (error) {
         if (access.signal.aborted) throw error
+        if (error instanceof InvalidCommand) return { card, selection: { command, fields: error.fields } }
         setNotice(error instanceof Conflict
           ? 'Состояние изменилось. Сверьте данные перед следующим действием.'
           : 'Ответ не подтвержден. Проверьте результат в заказе. Команда не повторялась.')
@@ -114,7 +116,9 @@ export function CaseQueue({ access, initialId }: Props) {
       </section>}
       {view && 'card' in view && <CaseCard key={view.card.ticket.caseId} card={view.card} session={access.session}
         back={showQueue} refresh={() => void run(() => reload(access, view.card.ticket.caseId, view.card.ticket))}
-        submit={command => send(view.card.ticket, command)} />}
+        selection={busy ? undefined : view.selection}
+        select={command => setView({ card: view.card, selection: command && { command } })}
+        submit={command => send(view.card, command)} />}
     </fieldset>
   </>
 }

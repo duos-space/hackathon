@@ -29,12 +29,22 @@ export function SupportScreen({ caseId, orderId }: Props) {
         setNotice('Не удалось подтвердить доступ. Проверьте соединение и вход в аккаунт.')
       })
     }
+    function accountChanged() {
+      stop?.()
+      setAccess(undefined)
+      setNotice('Сессия изменилась. Проверьте доступ заново.')
+    }
+    const channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('tutu:account') : null
+    if (channel) channel.onmessage = accountChanged
+    window.addEventListener('account-expired', accountChanged)
     restart()
     window.addEventListener('online', restart)
     window.addEventListener('offline', restart)
     document.addEventListener('visibilitychange', restart)
     return () => {
       stop?.()
+      channel?.close()
+      window.removeEventListener('account-expired', accountChanged)
       window.removeEventListener('online', restart)
       window.removeEventListener('offline', restart)
       document.removeEventListener('visibilitychange', restart)

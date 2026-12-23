@@ -22,12 +22,14 @@ export type Ticket = {
 type Service = {
   serviceId: string
   caseId?: string
-  details: { property?: string; carrier?: string }
+  details: { property?: string; carrier?: string; segments?: { status: string }[] }
   status: keyof typeof services
   verification: 'pending' | 'valid' | 'invalid' | 'unknown'
 }
 type Order = {
   orderId: string
+  paidKopecks: number
+  quote: { lines: { serviceId: string; totalKopecks: number }[] }
   services: Service[]
   refunds: { serviceIds: string[]; status: string }[]
 }
@@ -78,13 +80,23 @@ export async function readService(access: Access, ticket: Ticket) {
       !Object.hasOwn(services, service.status)) throw new Error()
   const name = service.details.property ?? service.details.carrier
   if (!isText(name)) throw new Error()
+  const lines = order.quote.lines.filter(line => line.serviceId === ticket.serviceId)
+  const total = lines[0]?.totalKopecks
+  if (lines.length !== 1 || total === undefined || !Number.isSafeInteger(total) || total < 0 ||
+      !Number.isSafeInteger(order.paidKopecks) || order.paidKopecks < 0) throw new Error()
   const refunds = order.refunds.filter(refund => Array.isArray(refund.serviceIds) && refund.serviceIds.includes(ticket.serviceId))
   const refunded = refunds.some(refund => refund.status === 'confirmed')
   const pending = refunds.some(refund => refund.status === 'pending' || refund.status === 'checking')
   const verified = !pending && ['issued', 'booked', 'used'].includes(service.status) && service.verification === 'valid'
+  const used = service.status === 'used' || service.details.segments?.some(segment => segment.status === 'used')
+  const available = order.paidKopecks > 0 && !used && !pending && !refunded
+  const cancellable = available && ['reserved', 'issuing', 'waiting', 'issued', 'booked'].includes(service.status)
+  const refundable = available && total > 0 && (service.status === 'waiting' || service.status === 'cancelled')
+  const cancelledFree = service.status === 'cancelled' && total === 0 && !pending
   return {
-    name, status: services[service.status], waiting: service.status === 'waiting',
-    cancelled: service.status === 'cancelled' || service.status === 'cancelling', refunded, verified, pending,
+    name, status: services[service.status], waiting: !used && service.status === 'waiting',
+    cancellable, refundable, cancelledFree, refunded, verified, pending,
+    canReissue: !used && !['cancelled', 'cancelling'].includes(service.status),
   }
 }
 

@@ -200,6 +200,117 @@ it.each([
   await waitFor(() => expect(data.action).toHaveBeenCalledWith({ action }))
 })
 
+it.each([
+  ['used', 'unknown', false], ['booked', 'valid', true], ['cancelling', 'unknown', false],
+] as const)('проверяет отмену по состоянию услуги %s независимо от проверки документа', async (status, verification, allowed) => {
+  const { frame, data } = staff(['view', 'cancel', 'refund'])
+  data.order = { ...partial, services: partial.services.map(s => s.serviceId === 's4' ? { ...s, status, verification } : s) }
+  frame('active')
+  await screen.findByText('Демо-отель')
+  expect(!!screen.queryByText('Отменить услугу')).toBe(allowed)
+  expect(screen.queryByText('Оформить возврат')).toBeNull()
+})
+
+it('блокирует отмену билета с уже использованным сегментом', async () => {
+  const { frame, data } = staff(['view', 'cancel'])
+  const details = { carrier: 'Тестовый перевозчик', segments: [{ status: 'used' }, { status: 'issued' }] }
+  data.order = { ...partial, services: partial.services.map(s => s.serviceId === 's4' ? { ...s, status: 'issued', details } : s) }
+  frame('active')
+  await screen.findByText(details.carrier)
+  expect(screen.queryByText('Отменить услугу')).toBeNull()
+})
+
+it.each([0, 1])('сверяет итог отмененной услуги по ее ID при сумме %i коп.', async totalKopecks => {
+  const { frame, data } = staff(['view', 'edit', 'refund'])
+  const lines = cancelled.quote.lines.map(line => line.serviceId === 's4' ? { ...line, totalKopecks } : line).reverse()
+  data.order = { ...cancelled, quote: { ...cancelled.quote, lines }, refunds: [] }
+  frame('active')
+  await screen.findByText('Демо-отель')
+  expect(button(close)).toHaveProperty('disabled', totalKopecks > 0)
+  expect(!!screen.queryByText('Оформить возврат')).toBe(totalKopecks > 0)
+  if (!totalKopecks) {
+    fireEvent.click(button(close))
+    await waitFor(() => expect(data.action).toHaveBeenCalledWith({ action: 'close' }))
+  }
+})
+
+it.each(['Обновить', issue])('сбрасывает подтверждение возврата при выборе «%s» и обновлении карточки', async label => {
+  const { frame, data } = staff(['view', 'issue', 'refund'])
+  data.action.mockResolvedValue(new Response(null, { status: 409 }))
+  frame('active')
+  fireEvent.click(await screen.findByText('Оформить возврат'))
+  expect(button('Подтвердить')).toBeEnabled()
+  data.order = { ...cancelled, refunds: [] }
+  fireEvent.click(button(label))
+  await screen.findByText('Отменено')
+  expect(screen.queryByText('Подтвердить')).toBeNull()
+  expect(data.action.mock.calls).toEqual(label === issue ? [[{ action: 'issue' }]] : [])
+  fireEvent.click(button('Оформить возврат'))
+  expect(button('Подтвердить')).toBeEnabled()
+})
+
+it('при 422 сохраняет выбор, показывает ошибки полей и не перечитывает заказ', async () => {
+  const { frame, data, request } = staff(['view', 'cancel', 'refund'])
+  data.action.mockResolvedValue(Response.json({
+    code: 'validation_error', message: 'Проверьте данные',
+    fields: { action: 'Уточните основание', serviceId: 'Проверьте услугу' },
+  }, { status: 422 }))
+  frame('active')
+  fireEvent.click(await screen.findByText('Оформить возврат'))
+  fireEvent.click(button('Подтвердить'))
+  const errors = await screen.findByRole('alert')
+  expect(errors).toHaveTextContent('Уточните основание')
+  expect(errors).toHaveTextContent('Проверьте услугу')
+  expect(button('Подтвердить')).toBeEnabled()
+  expect(request.mock.calls.filter(([path]) => path.includes('/orders/'))).toHaveLength(1)
+  fireEvent.click(button('Отменить услугу'))
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(data.action.mock.calls).toEqual([[{ action: 'refund' }]])
+})
+
+it('после 422 показывает выбранную замену и сбрасывает ошибку при обновлении', async () => {
+  const { frame, data } = staff(['view', 'reissue'])
+  const option = { ...ticket.replacements[0]!, validUntil: new Date(Date.now() + 60000).toISOString() }
+  data.page = { items: [{ ...ticket, replacements: [option] }] }
+  data.action.mockResolvedValue(Response.json({
+    code: 'validation_error', message: 'Ошибка выбора', fields: { replacementId: 'Уточните вариант замены' },
+  }, { status: 422 }))
+  frame('active')
+  fireEvent.click(await screen.findByText('Оформить замену'))
+  const errors = await screen.findByRole('alert')
+  expect(errors).toHaveTextContent(option.description)
+  expect(errors).toHaveTextContent('Уточните вариант замены')
+  fireEvent.click(button('Обновить'))
+  await waitFor(() => expect(button('Обновить')).toBeEnabled())
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(data.action).toHaveBeenCalledTimes(1)
+})
+
+it('скрывает историю в видимом окне и прерывает чтение при смене аккаунта в другом окне', async () => {
+  let channel: BroadcastChannel | undefined
+  vi.stubGlobal('BroadcastChannel', class {
+    constructor(name: string) {
+      if (name === 'tutu:account') channel = this as unknown as BroadcastChannel
+    }
+    close() {}
+  })
+  const late = Promise.withResolvers<Response>()
+  const request = vi.fn<(path: string, init: RequestInit) => Promise<Response>>()
+    .mockResolvedValueOnce(Response.json(session)).mockResolvedValueOnce(Response.json(partial))
+    .mockResolvedValueOnce(Response.json(session)).mockReturnValue(late.promise)
+  vi.stubGlobal('fetch', request)
+  history.replaceState({}, '', '/?notifications=order-01')
+  render(<App />)
+  await screen.findByText('Оплачено')
+  fireEvent.click(button('Обновить'))
+  await waitFor(() => expect(request).toHaveBeenCalledTimes(4))
+  act(() => channel?.onmessage?.(new MessageEvent('message', { data: 'changed' })))
+  expect(screen.queryByText('Оплачено')).toBeNull()
+  expect(request.mock.calls[3]?.[1].signal?.aborted).toBe(true)
+  await act(async () => late.resolve(Response.json(ready)))
+  expect(screen.queryByText('Оплачено')).toBeNull()
+})
+
 it('не читает очередь при несовпадении аккаунта в канале и сессии', async () => {
   const { frame, request } = staff()
   frame('active', 'other')
