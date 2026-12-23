@@ -1,8 +1,7 @@
-import { StrictMode } from 'react'
-import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
-import { App } from '@/App'
+import { openTrip as open, tripResponse } from '@/test/trip'
 import { journey } from '@/test/adventure'
 import started from '../../../../docs/api/fixtures/started.json'
 import travelling from '../../../../docs/api/fixtures/travelling.json'
@@ -12,14 +11,6 @@ const button = (name: string | RegExp) => screen.getByRole('button', { name })
 const stops = () => within(screen.getByRole('list', { name: 'Остановки маршрута' }))
 const step = () => button('Дальше')
 const tick = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
-
-async function open(state: object) {
-  const request = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json(state))
-  vi.stubGlobal('fetch', request)
-  window.history.replaceState(null, '', '/?search')
-  await act(async () => { render(<StrictMode><App /></StrictMode>) })
-  return request
-}
 
 afterEach(() => {
   window.history.replaceState(null, '', '/')
@@ -166,7 +157,7 @@ it.each([3, 4])('сверяет позицию %i через GET после пр
   vi.useFakeTimers()
   const request = await open(journey('travelling', 3))
   request.mockRejectedValueOnce(new TypeError('offline'))
-    .mockResolvedValueOnce(Response.json(journey('travelling', position)))
+    .mockResolvedValueOnce(tripResponse(journey('travelling', position)))
   fireEvent.click(button('Продолжить'))
   await tick(15000)
   expect(screen.getByText('3 из 5')).toBeVisible()
@@ -198,7 +189,7 @@ it('после смены маршрута при восстановлении �
   const restored = journey('travelling', 2)
   restored.route.destination = 'Калуга'
   request.mockResolvedValueOnce(new Response(null, { status: 409 }))
-    .mockResolvedValueOnce(Response.json(restored))
+    .mockResolvedValueOnce(tripResponse(restored))
   fireEvent.click(button('Продолжить'))
   await tick(15000)
   fireEvent.click(button('Обновить данные'))
@@ -213,7 +204,7 @@ it('отменяет шаг при обрыве, позднее подтверж
   vi.useFakeTimers()
   const request = await open(journey('travelling', 2))
   const late = Promise.withResolvers<Response>()
-  request.mockReturnValueOnce(late.promise).mockResolvedValueOnce(Response.json(journey('travelling', 4)))
+  request.mockReturnValueOnce(late.promise).mockResolvedValueOnce(tripResponse(journey('travelling', 4)))
   fireEvent.click(step())
   fireEvent(window, new Event('offline'))
   expect(request.mock.calls[1]?.[1]?.signal?.aborted).toBe(true)

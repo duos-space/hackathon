@@ -1,17 +1,21 @@
-import { useEffect, useEffectEvent, useRef, useState } from 'react'
+import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from 'react'
 import { BookOpen, Check, ChevronRight, FastForward, LockKeyhole, Mail, MapPin, Pause,
   Play, SkipForward, X } from 'lucide-react'
 import { Dialog } from 'radix-ui'
 import type { Journey } from '@/api/adventure'
+import type { Pending } from '@/api/client'
 import type { Errors } from '@/api/search'
 import { Button } from '@/components/ui/button'
 import { RouteMap } from './RouteMap'
+import { PointTask } from './PointTask'
 import './trip.css'
 
 type Props = {
   page: Extract<Journey, { stage: 'travelling' }>
   paused: boolean
-  advancing: boolean
+  pending: Pending
+  recovery: ReactNode
+  onAnswer: (pointId: string, answerIds: string[]) => Promise<Errors | undefined>
   onAdvance: () => Promise<Errors | undefined>
 }
 
@@ -21,7 +25,7 @@ const speeds = [
 ]
 const intervalSeconds = 15
 
-export function TripScreen({ page, paused, advancing, onAdvance }: Props) {
+export function TripScreen({ page, paused, pending, recovery, onAnswer, onAdvance }: Props) {
   const { route, position, passport } = page
   const { points } = route
   const arrived = position === points.length
@@ -73,7 +77,7 @@ export function TripScreen({ page, paused, advancing, onAdvance }: Props) {
     setSelectedId(pointId)
   }
 
-  const status = advancing ? 'Едем дальше…' :
+  const status = pending === 'advance' ? 'Едем дальше…' :
     paused || selected ? 'Движение приостановлено' : running ? 'В пути' :
     position ? 'На паузе' : 'На старте'
   const count = passport.length
@@ -81,6 +85,7 @@ export function TripScreen({ page, paused, advancing, onAdvance }: Props) {
 
   return (
     <section className="journey" aria-labelledby="journey-heading">
+      {!selected && recovery}
       <div className="journey-title">
         <h1 tabIndex={-1} ref={heading} id="journey-heading">{arrived ? 'Поезд прибыл' : 'Поездка идет'}</h1>
         <div className="journey-city"><MapPin aria-hidden="true" />{route.destination}</div>
@@ -156,7 +161,7 @@ export function TripScreen({ page, paused, advancing, onAdvance }: Props) {
           </ol>
           <p className="journey-tip">
             <BookOpen size={19} aria-hidden="true" />
-            {position ? 'Выберите открытую остановку, чтобы прочитать историю.' : 'На каждой остановке откроется новая история.'}
+            {position ? 'Откройте историю и выполните задание, чтобы получить открытку.' : 'На каждой остановке откроется новая история.'}
           </p>
         </section>
       </div>
@@ -168,11 +173,15 @@ export function TripScreen({ page, paused, advancing, onAdvance }: Props) {
             opener.current?.focus()
           }}>
             <Dialog.Title className="pr-10 text-2xl font-bold">{selected?.name}</Dialog.Title>
-            <Dialog.Description className="mt-4 leading-relaxed">{selected?.story}</Dialog.Description>
-            <p className="mt-4 font-semibold">{selected?.task?.question}</p>
-            <Dialog.Close asChild>
-              <Button className="mt-6" size="sm">К маршруту</Button>
-            </Dialog.Close>
+            <Dialog.Description className="mt-3 leading-relaxed">{selected?.story}</Dialog.Description>
+            {selected?.task && (
+              <PointTask
+                key={JSON.stringify([selected.pointId, selected.task.type, selected.task.question, selected.task.options])}
+                task={selected.task}
+                card={passport.find(card => card.pointId === selected.pointId)}
+                pending={pending} recovery={recovery}
+                onAnswer={ids => onAnswer(selected.pointId, ids)} />
+            )}
             <Dialog.Close asChild>
               <Button className="absolute top-4 right-4" size="icon" variant="ghost" aria-label="Закрыть">
                 <X aria-hidden="true" />

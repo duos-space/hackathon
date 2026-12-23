@@ -11,32 +11,42 @@ type Snapshot = {
   paused: boolean
 }
 
+export type { Pending }
+
 function fieldErrors(value: unknown): Errors {
   if (value && typeof value === 'object' && !Array.isArray(value) &&
       Object.keys(value).length && Object.values(value).every(isText)) return value as Errors
   return { body: 'Проверьте параметры запроса.' }
 }
 
-function confirmsAdvance(before: Adventure, after: Adventure) {
+function confirmsTripChange(before: Adventure, after: Adventure, answeredId?: string) {
   if (before.stage !== 'travelling' || after.stage !== 'travelling' ||
-      after.position !== before.position + 1 || after.route.destination !== before.route.destination ||
-      after.passport.length !== before.passport.length) return false
-  // Шаг открывает только одну историю. Уже полученные результаты и маршрут неизменны.
+      after.position !== before.position + (answeredId ? 0 : 1) ||
+      after.route.destination !== before.route.destination) return false
+  // Связь правильных ответов с паспортом уже проверена при чтении снимка.
   return before.route.points.every((point, index) => {
     const next = after.route.points[index]
     if (next?.pointId !== point.pointId || next.name !== point.name ||
         next.x !== point.x || next.y !== point.y) return false
-    if (index === before.position) return next.task?.attempts === 0
-    return point.story === next.story && point.task?.attempts === next.task?.attempts &&
-      point.task?.result === next.task?.result
+    if (!answeredId && index === before.position) return next.task?.attempts === 0
+    const task = point.task
+    const updated = next.task
+    if (point.story !== next.story) return false
+    if (!task || !updated) return !task && !updated
+    if (task.type !== updated.type || task.question !== updated.question ||
+        task.options.length !== updated.options.length || task.options.some(({ id, text }, i) =>
+          updated.options[i]?.id !== id || updated.options[i]?.text !== text)) return false
+    if (point.pointId === answeredId) return updated.attempts === task.attempts + 1
+    return task.attempts === updated.attempts && task.result === updated.result
   })
 }
 
-function confirms(action: Command['action'], before: Adventure, after: Adventure) {
+function confirms(command: Command, before: Adventure, after: Adventure) {
+  const { action } = command
   if (after.stage !== resultStage[action] || after.revision !== before.revision + 1) return false
   if (action === 'start') return after.position === 0
-  if (action === 'advance') return confirmsAdvance(before, after)
-  if (action === 'answer') return after.position === before.position
+  if (action === 'advance') return confirmsTripChange(before, after)
+  if (action === 'answer') return confirmsTripChange(before, after, command.data.pointId)
   return true
 }
 
@@ -107,7 +117,7 @@ export function createAdventureClient() {
       const next = parseAdventure(await response.json())
       if (active !== controller) return
       if (created && (next.stage !== 'form' || next.revision !== 0)) throw new Error()
-      if (action && (!previous || !confirms(action, previous, next))) {
+      if (command && (!previous || !confirms(command, previous, next))) {
         throw new Error()
       }
       if (!created && previous && next.revision < previous.revision) {

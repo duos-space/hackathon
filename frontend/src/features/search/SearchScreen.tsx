@@ -95,17 +95,19 @@ export function SearchScreen({ aboutOpen = false }: { aboutOpen?: boolean }) {
     if (warning && !pending) alert.current?.focus()
   }, [warning, pending])
 
+  const recovery = warning && (
+    <div className="trip-recovery" role="alert" tabIndex={-1} ref={alert}>
+      {warning}
+      <Button size="sm" disabled={!!pending} onClick={() => void client.load()}>
+        <RotateCcw size={16} aria-hidden="true" />
+        {pending === 'read' ? 'Загружаем данные' : 'Обновить данные'}
+      </Button>
+    </div>
+  )
+
   return (
     <div className="trip-screen">
-      {warning && (
-        <div className="trip-recovery" role="alert" tabIndex={-1} ref={alert}>
-          {warning}
-          <Button size="sm" disabled={!!pending} onClick={() => void client.load()}>
-            <RotateCcw size={16} aria-hidden="true" />
-            {pending === 'read' ? 'Загружаем данные' : 'Обновить данные'}
-          </Button>
-        </div>
-      )}
+      {page?.stage !== 'travelling' && recovery}
       {!page && !warning && <p role="status">Загружаем условия поездки…</p>}
       {page && (
         page.stage === 'form' || page.stage === 'offers' ? (
@@ -116,7 +118,9 @@ export function SearchScreen({ aboutOpen = false }: { aboutOpen?: boolean }) {
           <TripScreen
             key={JSON.stringify([sessionVersion, page.route.destination, ...page.route.points.map(p => p.pointId)])}
             page={page} paused={paused || aboutOpen}
-            advancing={pending === 'advance'} onAdvance={() => client.send(page, { action: 'advance' })} />
+            pending={pending} recovery={recovery}
+            onAnswer={(pointId, answerIds) => client.send(page, { action: 'answer', data: { pointId, answerIds } })}
+            onAdvance={() => client.send(page, { action: 'advance' })} />
         ) : (
           <JourneyStatus page={page} />
         )
