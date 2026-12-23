@@ -14,6 +14,7 @@ import (
 
 	"github.com/duos-space/hackathon/backend/internal/catalog"
 	"github.com/duos-space/hackathon/backend/internal/config"
+	"github.com/duos-space/hackathon/backend/internal/gateway"
 	"github.com/duos-space/hackathon/backend/internal/handler"
 	"github.com/duos-space/hackathon/backend/internal/inventory"
 	"github.com/duos-space/hackathon/backend/internal/notification"
@@ -72,6 +73,11 @@ func run() error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	key := os.Getenv("TRIP_GATEWAY_KEY")
+	if key != "" && len(key) < 32 {
+		return errors.New("TRIP_GATEWAY_KEY должен содержать не менее 32 байт")
+	}
+	h = withTripEvents(ctx, h, db, routesCatalog, key)
 	listener, err := net.Listen("tcp", ":"+cfg.Port)
 	if err != nil {
 		return err
@@ -136,6 +142,24 @@ func routesWithLimits(db *sql.DB, versions *catalog.Catalog, source inventory.So
 	accounts.Register(mux)
 	adventure := handler.Adventure{Store: sessions, Game: game}
 	mux.Handle("/api/v1/", adventure.Handler())
+	return mux
+}
+
+func withTripEvents(ctx context.Context, app http.Handler, db *sql.DB, versions *catalog.Catalog, key string) http.Handler {
+	if versions == nil {
+		versions = &catalog.Catalog{}
+	}
+	mux := http.NewServeMux()
+	mux.Handle("/", app)
+	positions := handler.Positions{Store: repository.Positions{DB: db}, Game: service.Adventure{Catalog: versions}}
+	mux.HandleFunc("GET /api/v1/trips/{tripId}/position", positions.Snapshot)
+	if key == "" {
+		mux.HandleFunc("GET /api/v1/trip-events", positions.Socket)
+	} else {
+		stream := handler.TripGateway{Positions: positions, Connections: repository.Connections{DB: db}, Client: gateway.New(), Secret: key}
+		mux.Handle("POST /api/internal/trip-events", stream)
+		go stream.Run(ctx)
+	}
 	return mux
 }
 

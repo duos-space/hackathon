@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"time"
 
 	"github.com/duos-space/hackathon/backend/internal/model"
 )
@@ -96,6 +97,10 @@ func (s Sessions) Change(ctx context.Context, key, token [32]byte, revision uint
 	}
 	if !s.ValidState(session.CatalogVersion, next) {
 		return model.Session{}, model.ErrInvalidState
+	}
+	// Снимок и журнал фиксируются одной командой, включая копию у владельца.
+	if session.State.Stage == "travelling" && next.Position == session.State.Position+1 {
+		next.Steps = append(session.State.Steps, model.Step{Revision: revision + 1, OccurredAt: time.Now().UTC()})
 	}
 	data, err := json.Marshal(next)
 	if err != nil {
