@@ -176,22 +176,35 @@ it('отменяет запрос при уходе, поздний ответ �
   expect(current()).toBeUndefined()
 })
 
-it('по тайм-ауту блокирует запись, запоздалое подтверждение не заменяет успешное чтение', async () => {
+it.each(['заголовки', 'тело'])('по тайм-ауту блокирует запись и позволяет прочитать поездку, задержаны %s', async phase => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   const { client, request, current } = setup()
-  const late = Promise.withResolvers<Response>()
+  const started = Promise.withResolvers<void>()
+  const late = Promise.withResolvers<unknown>()
   request.mockResolvedValueOnce(readResponse(empty))
-    .mockReturnValueOnce(late.promise)
+    .mockImplementationOnce(async (_, options) => {
+      if (phase === 'заголовки') {
+        // До получения заголовков fetch держит Web Lock и при отмене отклоняет промис.
+        return new Promise<Response>((_, reject) => {
+          options!.signal!.addEventListener('abort', () => reject(options!.signal!.reason), { once: true })
+          started.resolve()
+        })
+      }
+      const response = Response.json({})
+      response.json = () => { started.resolve(); return late.promise }
+      return response
+    })
     .mockResolvedValueOnce(readResponse({ ...empty, revision: 3 }))
   await client.load()
   const command = client.send(current(), { action: 'restart' })
+  await started.promise
   await vi.advanceTimersByTimeAsync(8000)
   expect(request.mock.calls[1]?.[1]?.signal?.aborted).toBe(true)
   expect(client.getSnapshot().warning).toContain('Обновите данные')
   expect(client.getSnapshot().pending).toBeNull()
   await client.send(current(), { action: 'restart' })
   await client.load()
-  late.resolve(Response.json({ ...form, revision: 2 }))
+  late.resolve({ ...form, revision: 2 })
   await command
   expect(current().revision).toBe(3)
   expect(request.mock.calls.map(([, o]) => o?.method ?? 'GET')).toEqual(['GET', 'POST', 'GET'])

@@ -100,6 +100,31 @@ it.each([0, 1])('после замены cookie в соседней вкладк
   expect(server.sessions()).toBe(2)
 })
 
+it('при смене сессии сохраняет GET, стоящий в очереди за созданием новой cookie', async () => {
+  const server = browser()
+  const a = tab()
+  await a.load()
+  server.expire()
+  const release = server.delayCreation()
+  const b = tab()
+  const creation = b.load()
+  await vi.waitFor(() => expect(server.fetch).toHaveBeenCalledTimes(2))
+  const fresh = Promise.withResolvers<Response>()
+  server.fetch.mockReturnValueOnce(fresh.promise)
+  const refresh = a.load()
+  release.resolve()
+  await creation
+  try {
+    await vi.waitFor(() => expect(a.getSnapshot().adventure).toBeUndefined())
+    expect(a.getSnapshot().pending).toBe('read')
+  } finally {
+    fresh.resolve(Response.json(form, { headers: { [header]: b.getSnapshot().generation! } }))
+    await refresh
+  }
+  expect(a.getSnapshot()).toMatchObject({ adventure: form, warning: '', sessionVersion: 1 })
+  expect(server.fetch).toHaveBeenCalledTimes(3)
+})
+
 it('запоздалое тело GET прежней сессии не заменяет анкету из другой вкладки', async () => {
   const server = browser()
   const a = tab()
@@ -119,6 +144,22 @@ it('запоздалое тело GET прежней сессии не заме�
   await pending
   expect(a.getSnapshot()).toMatchObject({ adventure: form, warning: '', sessionVersion: 1 })
   expect(server.writes).toHaveLength(0)
+})
+
+it('без канала метка под блокировкой убирает старый экран до отправки перезапуска', async () => {
+  const server = browser()
+  vi.stubGlobal('BroadcastChannel', undefined)
+  const a = tab()
+  await a.load()
+  const old = a.getSnapshot().adventure!
+  server.expire()
+  await tab().load()
+  await a.send(old, { action: 'restart' })
+  expect(server.writes).toHaveLength(0)
+  expect(a.getSnapshot().adventure).toBeUndefined()
+  expect(a.getSnapshot().warning).toContain('другой вкладке')
+  await a.load()
+  expect(a.getSnapshot()).toMatchObject({ adventure: form, sessionVersion: 1, warning: '' })
 })
 
 it('без уведомления сервер отклоняет старый перезапуск при совпавших ревизиях, запись не повторяется', async () => {

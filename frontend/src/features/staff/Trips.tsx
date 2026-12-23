@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { ChevronLeft, FileText, Hotel, Ticket } from 'lucide-react'
+import { readOriginal } from '@/api/original'
 import type { Actions } from './StaffScreen'
 import { pathId, request, type Page } from './staffApi'
 import {
@@ -7,16 +8,19 @@ import {
   type Card, type Original, type Service, type Summary, type SupportCase,
 } from './tripData'
 
-function DocumentPreview({ pdf, close }: { pdf: Blob; close: () => void }) {
+function DocumentPreview({ file, close }: { file: Blob | string; close: () => void }) {
   const frame = useRef<HTMLIFrameElement>(null)
   useEffect(() => {
-    const url = URL.createObjectURL(pdf)
+    if (typeof file === 'string') return
+    const url = URL.createObjectURL(file)
     if (frame.current) frame.current.src = url
     return () => URL.revokeObjectURL(url)
-  }, [pdf])
+  }, [file])
   return <section>
     <button className="staff-button" onClick={close}>Закрыть документ</button>
-    <iframe ref={frame} title="Оригинал документа" />
+    {typeof file === 'string'
+      ? <pre className="staff-panel whitespace-pre-wrap" title="Оригинал документа">{file}</pre>
+      : <iframe ref={frame} title="Оригинал документа" />}
   </section>
 }
 
@@ -26,7 +30,7 @@ function CardView({ card, actions, replace }: { card: Card; actions: Actions; re
   const { adventure, tripId } = trip
   const [selected, setSelected] = useState(() => order?.services.map(service => service.serviceId) ?? [])
   const [ticket, setTicket] = useState<SupportCase>()
-  const [pdf, setPdf] = useState<Blob>()
+  const [original, setOriginal] = useState<Blob | string>()
   const editable = order && can('edit') && adventure.stage === 'revealed' &&
     ['draft', 'reserved'].includes(order.status) && !order.paymentStarted && order.paidKopecks === 0 &&
     order.services.every(service => ['draft', 'reserved'].includes(service.status))
@@ -60,13 +64,14 @@ function CardView({ card, actions, replace }: { card: Card; actions: Actions; re
     if (!order || !showPrivate) return
     run(async () => {
       const path = '/orders/' + pathId(order.orderId) + '/documents/' + pathId(doc.documentId) + '/versions/' + doc.version
-      const file = await (await request(access, path)).blob()
-      if (file.type !== 'application/pdf' || !file.size) throw new Error()
-      setPdf(file)
+      const { file, pdf } = await readOriginal(await request(access, path))
+      const original = pdf ? file : await file.text()
+      access.signal.throwIfAborted()
+      setOriginal(original)
     })
   }
 
-  if (pdf) return <DocumentPreview pdf={pdf} close={() => setPdf(undefined)} />
+  if (original) return <DocumentPreview file={original} close={() => setOriginal(undefined)} />
   if (ticket) return <section className="staff-panel">
     <h2>Обращение {ticket.caseId}</h2>
     <p>Заказ {ticket.orderId} · Услуга {ticket.serviceId}</p>
@@ -81,6 +86,8 @@ function CardView({ card, actions, replace }: { card: Card; actions: Actions; re
     {!order ? <p>Заказ пока не создан.</p> : <>
       <h3>Заказ {order.orderId} · {orders[order.status]}</h3>
       <p>Расчет №{order.quote.version} · {(order.quote.totalKopecks / 100).toLocaleString('ru-RU')} ₽</p>
+      {showPrivate && order.documents.length > 0 &&
+        <p id="document-warning">Оригинал может раскрыть направление поездки. Открывайте его только для проверки.</p>}
       {editable && <p>Оставьте нужные услуги. Билет игрового маршрута обязателен.</p>}
       {order.services.map(service => {
         const { serviceId, details } = service
@@ -107,7 +114,7 @@ function CardView({ card, actions, replace }: { card: Card; actions: Actions; re
               Обращение {service.caseId}
             </button>}
             {showPrivate && order.documents.filter(doc => doc.serviceId === serviceId).map(doc =>
-              <button key={doc.documentId} className="staff-button staff-document" onClick={() => openDocument(doc)}>
+              <button key={doc.documentId} className="staff-button staff-document" aria-describedby="document-warning" onClick={() => openDocument(doc)}>
                 <FileText aria-hidden="true" size={18} /> Открыть документ {doc.documentId}
               </button>)}
           </div>

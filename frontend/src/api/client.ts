@@ -1,5 +1,5 @@
 import { canSend, isText, parseAdventure, resultStage, type Adventure, type Command } from './adventure'
-import { readAdventure, WebLocksUnavailable } from './session'
+import { readAdventure, sessionMarker, WebLocksUnavailable, withSessionLock } from './session'
 import type { Errors } from './search'
 
 const endpoint = '/api/v1/adventure'
@@ -96,6 +96,11 @@ export function createAdventureClient() {
   let state: Snapshot = { pending: null, warning: '', sessionVersion: 0, tripVersion: 0, readVersion: 0, paused: true }
   let active: AbortController | undefined
   const listeners = new Set<() => void>()
+  let localMarker: string | null = null
+
+  function replacedByAnotherTab(current: string | null) {
+    return current !== null && current !== localMarker
+  }
 
   function publish(change: Partial<Snapshot>) {
     state = { ...state, ...change }
@@ -108,13 +113,23 @@ export function createAdventureClient() {
     // Уведомление не дает права писать с чужой меткой. Новый снимок получаем только из GET.
     const current = readingGeneration ?? state.generation
     if (!current || event.data === current) return
-    active?.abort()
-    active = undefined
+    invalidateSession()
+  }
+
+  function invalidateSession() {
+    // GET без заголовков ждет тот же Web Lock и прочитает новую cookie.
+    // Если уже читаем тело старого ответа, принимать его нельзя.
+    const refreshing = state.pending === 'read' && !readingGeneration
+    if (!refreshing) {
+      active?.abort()
+      active = undefined
+    }
     readingGeneration = undefined
+    localMarker = null
     publish({
       adventure: undefined, generation: undefined, envelopeNumber: undefined,
-      pending: null, sessionVersion: state.sessionVersion + 1,
-      warning: 'Поездка изменилась в другой вкладке. Обновите данные.',
+      pending: refreshing ? 'read' : null, sessionVersion: state.sessionVersion + 1,
+      warning: refreshing ? '' : 'Поездка изменилась в другой вкладке. Обновите данные.',
     })
   }
 
@@ -149,10 +164,19 @@ export function createAdventureClient() {
         const data = 'data' in command ? command.data : {}
         options.body = JSON.stringify({ ...data, revision: previous?.revision })
       }
-      const response = action
-        ? await fetch(endpoint + '/' + action, options)
+      const result = action
+        ? await withSessionLock(controller.signal, async () => {
+            if (active !== controller || state.adventure !== previous || state.warning) return
+            if (replacedByAnotherTab(sessionMarker())) {
+              invalidateSession()
+              return
+            }
+            const response = await fetch(endpoint + '/' + action, options)
+            return { response, marker: localMarker }
+          })
         : await readAdventure(controller.signal)
-      if (active !== controller) return
+      if (!result || active !== controller) return
+      const { response, marker } = result
       if (response.status === 401) {
         publish({ adventure: undefined, warning: command
           ? 'Не удалось подтвердить сессию. Обновите данные.'
@@ -182,7 +206,7 @@ export function createAdventureClient() {
       if (created) channel?.postMessage(nextGeneration)
       const validGeneration = !!nextGeneration && /^[A-Za-z0-9_-]{43}$/.test(nextGeneration)
       const replaced = created || (validGeneration && nextGeneration !== generation)
-      if (replaced && previous) {
+      if (replaced && state.adventure) {
         // Другая вкладка могла заменить cookie, пока текущая показывала прежнюю поездку.
         publish({ adventure: undefined, warning: '', sessionVersion: state.sessionVersion + 1 })
       }
@@ -205,6 +229,7 @@ export function createAdventureClient() {
       }
       const restarted = !command && !replaced && previous?.stage === 'travelling' &&
         next.stage === 'travelling' && !continuesTrip(previous, next)
+      localMarker = marker
       publish({
         adventure: next, generation: nextGeneration, warning: '',
         readVersion: state.readVersion + (command ? 0 : 1),
