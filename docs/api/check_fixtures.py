@@ -382,12 +382,16 @@ def check_settlement(order, paid_quote):
     if {s["serviceId"] for s in order["services"]} != totals.keys():
         raise ValueError("Набор услуг не соответствует расчету")
     refunded = set()
+    refund_ids = set()
     for refund in order["refunds"]:
         ids = refund["serviceIds"]
         if (refund["paymentId"] != payment["paymentId"] or refund["status"] != "confirmed"
+                or refund["refundId"] in refund_ids or len(ids) != len(set(ids))
                 or not refunded.isdisjoint(ids) or not set(ids) <= totals.keys()
-                or refund["amountKopecks"] != sum(totals[i] for i in ids)):
+                or any(totals[i] == 0 for i in ids)
+                or not ids or refund["amountKopecks"] != sum(totals[i] for i in ids)):
             raise ValueError("Возврат не соответствует оплаченным строкам")
+        refund_ids.add(refund["refundId"])
         refunded.update(ids)
     if (order["refundedKopecks"] != sum(totals[i] for i in refunded)
             or order["balanceKopecks"] != order["paidKopecks"] - order["refundedKopecks"]):
@@ -458,7 +462,8 @@ def check_paid_order(order):
         if services[doc["serviceId"]]["status"] not in ("issued", "booked"):
             raise ValueError("Документ неподтвержденной услуги")
 
-    cancelled = {sid for sid, s in services.items() if s["status"] == "cancelled"}
+    cancelled = {line["serviceId"] for line in order["quote"]["lines"]
+                 if line["totalKopecks"] > 0 and services[line["serviceId"]]["status"] == "cancelled"}
     refunded = {sid for r in order["refunds"] if r["status"] == "confirmed" for sid in r["serviceIds"]}
     if cancelled != refunded:
         raise ValueError("Возврат не соответствует отмененным услугам")
@@ -740,6 +745,64 @@ class MVPContract(unittest.TestCase):
             line["totalKopecks"] += delta
         with self.assertRaisesRegex(ValueError, "оплаченный расчет"):
             check_settlement(changed, paid)
+
+    def test_sequential_refunds(self):
+        # TC-13.1. После индивидуальной скидки у s4 одна копейка.
+        # Общая скидка обнуляет ее, остаток делится между тремя билетами.
+        paid = sample("ready")["quote"]
+        # В каждом раунде дополнительные копейки при равных долях получают первые ID.
+        shares = {"s1": 100001, "s2": 100000, "s3": 99999, "s4": 1}
+        for line in paid["lines"]:
+            sid = line["serviceId"]
+            line.update(baseKopecks=400000, totalKopecks=0 if sid == "s4" else 400000 - shares[sid])
+        discount = dict(kind="discount", recipient="Сервис", included=False)
+        paid["adjustments"] = [
+            dict(discount, id="hotel", serviceId="s4", amountKopecks=399999, shares=[]),
+            dict(discount, id="all", amountKopecks=300001, shares=[
+                dict(serviceId=sid, amountKopecks=amount) for sid, amount in shares.items()
+            ]),
+        ]
+        check_mvp({"$ref": "#/components/schemas/Quote"}, paid)
+        for reverse in (False, True):
+            order = sample("ready")
+            order["quote"] = deepcopy(paid)
+            for line in sorted(paid["lines"], key=lambda item: item["serviceId"], reverse=reverse):
+                sid, amount = line["serviceId"], line["totalKopecks"]
+                refund = dict(sample("cancelled")["refunds"][0], refundId="return-" + sid,
+                              serviceIds=[sid], amountKopecks=amount)
+                if amount == 0:
+                    with self.assertRaisesRegex(ValueError, "Возврат"):
+                        check_settlement(dict(order, refunds=order["refunds"] + [refund]), paid)
+                    check_settlement(order, paid)
+                    continue
+                order["refunds"].append(refund)
+                order["refundedKopecks"] += amount
+                order["balanceKopecks"] -= amount
+                with self.subTest(reverse=reverse, service=sid):
+                    check_settlement(order, paid)
+                    self.assertGreaterEqual(order["balanceKopecks"], 0)
+                    duplicate = dict(refund, refundId="duplicate")
+                    with self.assertRaisesRegex(ValueError, "Возврат"):
+                        check_settlement(dict(order, refunds=order["refunds"] + [duplicate]), paid)
+            self.assertEqual(order["refundedKopecks"], order["paidKopecks"])
+            order["refunds"][-1]["refundId"] = order["refunds"][0]["refundId"]
+            with self.assertRaisesRegex(ValueError, "Возврат"):
+                check_settlement(order, paid)
+
+    def test_retry_timeline(self):
+        # TC-12. В общей фикстуре каждая попытка исчерпывает тайм-аут симулятора.
+        partial = sample("partial")
+        waiting, = [s for s in partial["services"] if s["status"] == "waiting"]
+        case, = [c for c in sample("cases")["items"]
+                 if (c["orderId"], c["serviceId"]) == (partial["orderId"], waiting["serviceId"])]
+        attempts = case["attempts"]
+        self.assertEqual([a["result"] for a in attempts], ["failed"] * 6)
+        times = [datetime.fromisoformat(a["occurredAt"]) for a in attempts]
+        self.assertEqual([(end - start).total_seconds() for start, end in zip(times, times[1:])],
+                         [6, 7, 9, 13, 21])
+        for kind, timestamp in [("waiting", times[0]), ("support", times[-1])]:
+            events = [e for e in partial["notifications"] if e["kind"] == kind]
+            self.assertEqual([datetime.fromisoformat(e["occurredAt"]) for e in events], [timestamp])
 
     def test_rounding(self):
         self.assertEqual(allocate(2, {"c": 0, "b": 0, "a": 0}), {"a": 1, "b": 1, "c": 0})
