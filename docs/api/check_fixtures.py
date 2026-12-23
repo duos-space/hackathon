@@ -676,13 +676,14 @@ class MVPContract(unittest.TestCase):
                 check_mvp(position, bad)
         schema = media(PATHS[trips + "/{tripId}"]["get"]["responses"]["200"])["schema"]
         check_mvp(schema, trip)
-        legacy = trip.copy()
-        del legacy["itinerary"]
-        del legacy["orderId"]
+        legacy = {k: v for k, v in trip.items() if k not in ("orderId", "itinerary")}
         for path, method in [(trips, "post"), (trips + "/{tripId}", "get"), (trips + "/{tripId}/resume", "post")]:
             response = media(PATHS[path][method]["responses"]["200"])["schema"]
-            check_mvp(response, legacy)
-            for bad in (dict(legacy, itinerary=None), dict(legacy, orderId=trip["orderId"])):
+            check_mvp(response, dict(legacy, gameOnly=True))
+            for bad in (legacy, dict(legacy, gameOnly=False), dict(legacy, itinerary=None),
+                        dict(legacy, orderId=trip["orderId"]),
+                        dict(legacy, gameOnly=True, orderId=trip["orderId"]),
+                        dict(legacy, gameOnly=True, itinerary=trip["itinerary"])):
                 with self.assertRaises(ValidationError):
                     check_mvp(response, bad)
         del trip["orderId"]
