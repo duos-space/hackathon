@@ -316,6 +316,9 @@ it('отозванный оригинал закрывает заказ, пер�
   replies[base] = partial
   click('Обновить заказ')
   fireEvent.click(await screen.findByText('Начать новую игру'))
+  expect(await screen.findByRole('alertdialog')).toHaveAccessibleDescription(/не отменит заказ/)
+  expect(writes).toHaveLength(0)
+  fireEvent.click(screen.getByRole('button', { name: 'Начать заново' }))
   await screen.findByLabelText('Бюджет на всех, ₽')
   expect(writes.map(w => w.url)).toEqual(['/adventure/restart'])
 })

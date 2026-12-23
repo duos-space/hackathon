@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { RotateCcw } from 'lucide-react'
 import type { SearchPage } from '@/api/adventure'
 import { createAdventureClient } from '@/api/client'
+import { RestartDialog } from '@/components/RestartDialog'
 import type { Errors, Search } from '@/api/search'
 import { Button } from '@/components/ui/button'
 import { Envelopes, type EnvelopeSelection } from '@/features/envelopes/Envelopes'
@@ -50,6 +51,9 @@ export function SearchScreen({ aboutOpen = false, onSearchActive }: SearchScreen
     sessionVersion, tripVersion, readVersion, tracking, positionTime,
   } = useSyncExternalStore(client.subscribe, client.getSnapshot)
   const alert = useRef<HTMLDivElement>(null)
+  const [restartSession, setRestartSession] = useState<number>()
+  const blocked = !!pending || !!warning
+  const demo = import.meta.env.MODE === 'game-demo'
   const searching = page?.stage === 'form' || page?.stage === 'offers'
 
   useEffect(() => { onSearchActive?.(searching) }, [onSearchActive, searching])
@@ -88,35 +92,48 @@ export function SearchScreen({ aboutOpen = false, onSearchActive }: SearchScreen
       {page && (
         searching ? (
           <SearchStep key={[sessionVersion, page.dictionaries.catalogVersion, page.revision].join(':')}
-            page={page} busy={pending === 'search'} blocked={!!pending || !!warning}
+            page={page} busy={pending === 'search'} blocked={blocked}
             opening={pending === 'reveal' ? envelopeNumber : undefined}
             onReveal={offerId => client.send(page, { action: 'reveal', data: { offerId } })}
             onSearch={data => client.send(page, { action: 'search', data })} />
         ) : page.stage === 'travelling' ? (
           <TripScreen
             key={JSON.stringify([sessionVersion, tripVersion, page.route.destination, ...page.route.points.map(p => p.pointId)])} readVersion={readVersion}
-            page={page} paused={paused || aboutOpen}
+            page={page} paused={paused || aboutOpen || restartSession === sessionVersion}
             geometry={tracking?.map} positionTime={positionTime}
             pending={pending} recovery={recovery} recoveryRef={alert}
             onFinish={() => client.send(page, { action: 'finish' })}
             onAnswer={(pointId, answerIds) => client.send(page, { action: 'answer', data: { pointId, answerIds } })}
             onAdvance={() => client.send(page, { action: 'advance' })} />
         ) : page.stage === 'finished' ? (
-          <FinishedScreen page={page} blocked={!!pending || !!warning} restarting={pending === 'restart'}
+          <FinishedScreen page={page} blocked={blocked} restarting={pending === 'restart'}
             onRestart={() => client.send(page, { action: 'restart' })} />
-        ) : import.meta.env.MODE === 'game-demo' ? (
+        ) : demo ? (
           <DemoRoute key={[sessionVersion, page.revision].join(':')}
-            blocked={!!pending || !!warning} starting={pending === 'start'}
+            blocked={blocked} starting={pending === 'start'}
             onStart={() => void client.send(page, { action: 'start', demo: true })}>
             <RoutePreview route={page.route} envelopeNumber={envelopeNumber} demo />
           </DemoRoute>
         ) : (
           generation && <CheckoutScreen key={[sessionVersion, readVersion, page.revision].join(':')}
             page={page} generation={generation} envelopeNumber={envelopeNumber}
-            blocked={!!pending || !!warning} onReload={() => void client.load()}
+            blocked={blocked} onReload={() => void client.load()}
             onStart={(accountId, tripId) => void client.send(page, { action: 'start', accountId, tripId })}
-            onRestart={() => void client.send(page, { action: 'restart' })} />
+            onRestart={() => client.send(page, { action: 'restart' })} />
         )
+      )}
+      {page && page.stage !== 'finished' && (page.stage !== 'revealed' || demo) && (
+        <div className="mt-4 flex justify-end">
+          <RestartDialog key={page.revision} disabled={blocked}
+            onOpenChange={open => setRestartSession(open ? sessionVersion : undefined)}
+            onRestart={() => client.send(page, { action: 'restart' })}>
+            <Button size="sm" variant="outline" disabled={blocked}>
+              <RotateCcw size={16} aria-hidden="true" />
+              {pending === 'restart' ? 'Начинаем заново…' :
+                page.stage === 'revealed' ? 'Вернуться к подбору' : 'Начать заново'}
+            </Button>
+          </RestartDialog>
+        </div>
       )}
     </div>
   )

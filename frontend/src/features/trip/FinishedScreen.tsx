@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef } from 'react'
 import { MapPin, RotateCcw, TicketCheck } from 'lucide-react'
-import { AlertDialog } from 'radix-ui'
+import { RestartDialog } from '@/components/RestartDialog'
 import type { Journey } from '@/api/adventure'
 import type { Errors } from '@/api/search'
 import { Button } from '@/components/ui/button'
@@ -15,16 +15,8 @@ type Props = {
 
 export function FinishedScreen({ page, blocked, restarting, onRestart }: Props) {
   const heading = useRef<HTMLHeadingElement>(null)
-  const errorMessage = useRef<HTMLParagraphElement>(null)
-  const [error, setError] = useState('')
   useEffect(() => { heading.current?.focus() }, [])
-  useEffect(() => { errorMessage.current?.focus() }, [error])
   const { route, summary } = page
-  async function restart() {
-    setError('')
-    const errors = await onRestart()
-    if (errors) setError(Object.values(errors).join(' '))
-  }
   return (
     <section className="journey trip-finish" aria-labelledby="finish-heading">
       <div className="journey-title">
@@ -45,31 +37,11 @@ export function FinishedScreen({ page, blocked, restarting, onRestart }: Props) 
           <Passport page={page} />
         </div>
       </div>
-      {error && <p className="trip-recovery" role="alert" ref={errorMessage} tabIndex={-1}>{error}</p>}
-      <AlertDialog.Root>
-        <AlertDialog.Trigger asChild>
-          <Button disabled={blocked}>
-            <RotateCcw size={20} aria-hidden="true" />{restarting ? 'Начинаем заново…' : 'Новая поездка'}
-          </Button>
-        </AlertDialog.Trigger>
-        <AlertDialog.Portal>
-          <AlertDialog.Overlay className="fixed inset-0 bg-slate-950/70" />
-          <AlertDialog.Content className="passport-dialog max-w-md">
-            <AlertDialog.Title className="text-2xl font-bold">Начать новую поездку?</AlertDialog.Title>
-            <AlertDialog.Description className="mt-3 leading-relaxed">
-              Маршрут, результаты и собранные открытки удалятся. Вернуть эту поездку не получится.
-            </AlertDialog.Description>
-            <div className="mt-6 flex flex-wrap justify-end gap-3">
-              <AlertDialog.Cancel asChild>
-                <Button variant="ghost" size="sm">Отмена</Button>
-              </AlertDialog.Cancel>
-              <AlertDialog.Action asChild>
-                <Button size="sm" disabled={blocked} onClick={restart}>Начать заново</Button>
-              </AlertDialog.Action>
-            </div>
-          </AlertDialog.Content>
-        </AlertDialog.Portal>
-      </AlertDialog.Root>
+      <RestartDialog disabled={blocked} onRestart={onRestart}>
+        <Button disabled={blocked}>
+          <RotateCcw size={20} aria-hidden="true" />{restarting ? 'Начинаем заново…' : 'Новая поездка'}
+        </Button>
+      </RestartDialog>
     </section>
   )
 }

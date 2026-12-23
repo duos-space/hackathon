@@ -304,6 +304,62 @@ it.each(['offline', 'tab', 'cache', 'valid'])('после finish повторн�
   client.dispose()
 })
 
+function delayFinalConfirmation(final: ReturnType<typeof journey>) {
+  const pending = Promise.withResolvers<void>()
+  const body = Promise.withResolvers<typeof final>()
+  const delayed = readResponse(final)
+  delayed.json = () => { pending.resolve(); return body.promise }
+  vi.mocked(fetch)
+    .mockResolvedValueOnce(readResponse(final))
+    .mockResolvedValueOnce(Response.json(session))
+    .mockResolvedValueOnce(delayed)
+  return { pending: pending.promise, release: () => body.resolve(final) }
+}
+
+it('при повторном возврате после выхода отменяет старую сверку финала и читает новую сессию', async () => {
+  const { server, client, state, calls } = setup(5)
+  await client.load()
+  await client.send(state().adventure!, { action: 'finish' })
+  const delayed = delayFinalConfirmation(server.game)
+  document.dispatchEvent(new Event('visibilitychange'))
+  await delayed.pending
+  expect(state().adventure).toBeUndefined()
+  const signal = vi.mocked(fetch).mock.calls.at(-1)![1]?.signal
+  vi.mocked(fetch).mockResolvedValueOnce(newSessionResponse())
+  document.dispatchEvent(new Event('visibilitychange'))
+  delayed.release()
+  await vi.waitFor(() => expect(state().pending).toBeNull())
+  expect(signal?.aborted).toBe(true)
+  expect(state().adventure?.stage).toBe('form')
+  expect(calls().slice(reads.length)).toEqual([
+    '/api/v1/adventure/finish', '/api/v1/adventure', '/api/v1/session', '/api/v1/adventure', '/api/v1/adventure',
+  ])
+  expect(Socket.all).toHaveLength(1)
+  client.dispose()
+})
+
+it('обрыв при первом подтверждении финала отменяет запрос до показа личных данных', async () => {
+  const { server, client, state, calls } = setup(5)
+  server.game = journey('finished', 5)
+  const delayed = delayFinalConfirmation(server.game)
+  const loading = client.load()
+  await delayed.pending
+  const signal = vi.mocked(fetch).mock.calls.at(-1)![1]?.signal
+  const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
+  client.disconnect()
+  delayed.release()
+  await loading
+  expect(signal?.aborted).toBe(true)
+  expect(state().adventure).toBeUndefined()
+  expect(state().warning).toContain('Нет связи')
+  online.mockReturnValue(true)
+  client.reconnect()
+  await vi.waitFor(() => expect(state().adventure).toEqual(server.game))
+  expect(calls()).toEqual(Array(2).fill(['/api/v1/adventure', '/api/v1/session', '/api/v1/adventure']).flat())
+  expect(Socket.all).toHaveLength(0)
+  client.dispose()
+})
+
 it('при повторном обрыве не показывает запоздалый финал и после восстановления сверяет доступ заново', async () => {
   const { server, client, state, calls } = setup(5)
   server.game = journey('finished', 5)
