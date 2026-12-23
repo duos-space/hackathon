@@ -222,6 +222,25 @@ func TestMySQLSessions(t *testing.T) {
 	h = routes(db, versions)
 	check(request(cookie, ""), 200, "", 3)
 
+	// Берем открываемую точку закрепленной версии, чтобы проверять именно
+	// конфликт полей результата, а не ошибку неизвестного маршрута.
+	v, err := versions.Version(pinned)
+	if err != nil || len(v.Offers()) == 0 {
+		t.Fatal("нет предложения закрепленной версии")
+	}
+	route, err := v.Route(v.Offers()[0].RouteID)
+	if err != nil || len(route.Points) == 0 {
+		t.Fatal("нет первой точки маршрута")
+	}
+	damaged, err := json.Marshal(map[string]any{
+		"stage": "travelling", "position": 1, "routeId": route.ID,
+		"results": map[string]any{route.Points[0].PointID: map[string]any{
+			"attempts": 1, "result": "correct", "Result": "incorrect",
+		}},
+	})
+	if err != nil {
+		t.Fatal("не удалось подготовить поврежденный результат")
+	}
 	for _, tc := range []struct {
 		schema         int
 		catalog, state string
@@ -231,6 +250,7 @@ func TestMySQLSessions(t *testing.T) {
 		{1, pinned, `{"stage":"form","position":null}`},
 		{1, pinned, `{"stage":"form","position":0,"unknown":true}`},
 		{1, pinned, `{"stage":"form","position":4}`},
+		{1, pinned, string(damaged)},
 	} {
 		_, err = db.ExecContext(ctx, `UPDATE adventures SET schema_version=?, catalog_version=?, state=? WHERE session_hash=?`, tc.schema, tc.catalog, tc.state, key[:])
 		if err != nil {

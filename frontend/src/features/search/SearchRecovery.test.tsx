@@ -8,7 +8,7 @@ import search from '../../../../docs/api/fixtures/search.json'
 
 afterEach(() => window.history.replaceState(null, '', '/'))
 
-async function editOffers(status: number, restored: Response) {
+async function editOffers(status: number, restored: Response, budget?: string) {
   const user = userEvent.setup()
   const request = vi.fn<typeof fetch>()
     .mockResolvedValueOnce(readResponse(empty))
@@ -18,6 +18,11 @@ async function editOffers(status: number, restored: Response) {
   window.history.replaceState(null, '', '/?search')
   render(<App />)
   await user.click(await screen.findByRole('button', { name: 'Изменить условия' }))
+  if (budget) {
+    const input = screen.getByLabelText('Бюджет на всех, ₽')
+    await user.clear(input)
+    await user.type(input, budget)
+  }
   await user.click(screen.getByRole('button', { name: 'Найти направления' }))
   await user.click(await screen.findByRole('button', { name: 'Обновить данные' }))
   return { user, request }
@@ -46,6 +51,25 @@ it('после 503 отклоняет меньшую ревизию без пр�
   expect(screen.getByLabelText('Бюджет на всех, ₽')).toHaveValue(String(empty.search.budgetRub))
   expect(screen.getByRole('button', { name: 'Найти направления' })).toBeEnabled()
   expect(request.mock.calls.map(([, options]) => options?.method ?? 'GET')).toEqual(['GET', 'PUT', 'GET', 'GET'])
+})
+
+it('после 503 сохраняет черновик при поврежденной метке до успешного чтения той же сессии', async () => {
+  const { user, request } = await editOffers(503, readResponse(empty, 'broken'), '7200')
+  expect(await screen.findByRole('alert')).toHaveTextContent('Не удалось загрузить поездку')
+  expect(screen.getByRole('button', { name: 'Найти направления' })).toBeDisabled()
+  request.mockResolvedValueOnce(readResponse(empty))
+  await user.click(screen.getByRole('button', { name: 'Обновить данные' }))
+  expect(screen.getByLabelText('Бюджет на всех, ₽')).toHaveValue('7200')
+  expect(screen.getByRole('button', { name: 'Найти направления' })).toBeEnabled()
+  expect(request.mock.calls.map(([, options]) => options?.method ?? 'GET')).toEqual(['GET', 'PUT', 'GET', 'GET'])
+})
+
+it('при явном создании сессии сбрасывает черновик даже с поврежденной меткой', async () => {
+  const created = newSessionResponse()
+  created.headers.set('X-Adventure-Generation', 'broken')
+  await editOffers(503, created, '7200')
+  expect(await screen.findByRole('alert')).toHaveTextContent('Не удалось загрузить поездку')
+  expect(screen.queryByLabelText('Бюджет на всех, ₽')).toBeNull()
 })
 
 it.each([empty, { ...form, revision: 1 }])('не принимает неверный начальный этап новой сессии, случай %#', async next => {

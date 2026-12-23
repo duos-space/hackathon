@@ -59,18 +59,53 @@ func DecodeState(data []byte) (State, error) {
 	if dec.Decode(&state) != nil || (fields["routeId"] != nil && state.RouteID == "") {
 		return State{}, ErrInvalidState
 	}
-	// Ноль детей допустим, но пропуск поля или null не равны нулю.
-	if state.Selection != nil {
-		var saved struct {
-			Search struct {
-				Children *int `json:"children"`
-			} `json:"search"`
-		}
-		if json.Unmarshal(fields["selection"], &saved) != nil || saved.Search.Children == nil {
+	if raw := fields["selection"]; raw != nil && !validSelectionFields(raw) {
+		return State{}, ErrInvalidState
+	}
+	if raw := fields["results"]; raw != nil {
+		var results map[string]map[string]json.RawMessage
+		if json.Unmarshal(raw, &results) != nil {
 			return State{}, ErrInvalidState
+		}
+		for _, result := range results {
+			if !exactFields(result, "attempts", "result") {
+				return State{}, ErrInvalidState
+			}
 		}
 	}
 	return state, nil
+}
+
+// encoding/json сопоставляет поля структур без учета регистра. В MySQL
+// ключи result и Result различны, и при перезаписи один из них потеряется.
+func exactFields(object map[string]json.RawMessage, names ...string) bool {
+	if len(object) != len(names) {
+		return false
+	}
+	for _, name := range names {
+		if raw := object[name]; raw == nil || string(raw) == "null" {
+			return false
+		}
+	}
+	return true
+}
+
+func validSelectionFields(raw json.RawMessage) bool {
+	var selection, search map[string]json.RawMessage
+	var envelopes []map[string]json.RawMessage
+	if json.Unmarshal(raw, &selection) != nil || !exactFields(selection, "search", "envelopes") ||
+		json.Unmarshal(selection["search"], &search) != nil ||
+		!exactFields(search, "originCityId", "dateFrom", "dateTo", "durationDays", "budgetRub", "adults",
+			"children", "maxTravelMinutes", "transport", "excludedCityIds", "visitedCityIds", "mood") ||
+		json.Unmarshal(selection["envelopes"], &envelopes) != nil {
+		return false
+	}
+	for _, envelope := range envelopes {
+		if !exactFields(envelope, "id", "catalogOfferId") {
+			return false
+		}
+	}
+	return true
 }
 
 type Session struct {
