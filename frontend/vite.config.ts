@@ -40,7 +40,7 @@ export default defineConfig({
   envPrefix: [],
   server: {
     proxy: {
-      '/api': { target: backend, changeOrigin: false },
+      '/api': { target: backend, changeOrigin: false, ws: true },
       '/health': backend,
     },
   },
