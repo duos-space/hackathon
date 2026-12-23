@@ -3,10 +3,10 @@ import { AppShell } from '@/components/AppShell'
 import { ConnectionStatus, type ConnectionState } from '@/components/ConnectionStatus'
 
 export function App() {
-  const [state, setState] = useState<ConnectionState>('loading')
+  const [state, setState] = useState<ConnectionState>({ status: 'loading' })
 
   useEffect(() => {
-    if (state !== 'loading') return
+    if (state.status !== 'loading') return
 
     const controller = new AbortController()
     const timeout = window.setTimeout(() => controller.abort(), 8_000)
@@ -16,9 +16,11 @@ export function App() {
       try {
         const response = await fetch('/health', { signal: controller.signal, cache: 'no-store' })
         const ready = response.status === 200 && (await response.json())?.status === 'ok'
-        if (active) setState(ready ? 'ready' : 'error')
-      } catch {
-        if (active) setState('error')
+        if (active) setState(ready ? { status: 'ready' } : { status: 'error', reason: 'service' })
+      } catch (error) {
+        if (!active) return
+        const reason = error instanceof SyntaxError ? 'service' : 'network'
+        setState({ status: 'error', reason })
       } finally {
         window.clearTimeout(timeout)
       }
@@ -30,11 +32,11 @@ export function App() {
       window.clearTimeout(timeout)
       controller.abort()
     }
-  }, [state])
+  }, [state.status])
 
   return (
     <AppShell>
-      <ConnectionStatus state={state} onRetry={() => setState('loading')} />
+      <ConnectionStatus state={state} onRetry={() => setState({ status: 'loading' })} />
     </AppShell>
   )
 }

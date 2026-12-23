@@ -20,17 +20,35 @@ it('проверяет готовность без создания игрово
 })
 
 it.each([
+  ['недоступность прокси', () => new Response(null, { status: 502 })],
   ['недоступность сервера', () => Response.json({ status: 'ok' }, { status: 503 })],
-  ['ошибку сети', () => Promise.reject(new TypeError('offline'))],
   ['подмену ответа страницей', () => new Response('<html>Ошибка</html>')],
   ['неизвестный статус', () => Response.json({ status: 'unavailable' })],
   ['пустое значение', () => Response.json(null)],
-])('показывает ошибку и повтор при сбое (%s)', async (_, response) => {
+])('предлагает повторить проверку при ошибке сервиса (%s)', async (_, response) => {
   vi.stubGlobal('fetch', vi.fn().mockImplementation(response))
   render(<App />)
 
-  expect(await screen.findByRole('alert')).toHaveTextContent('Не удалось подключиться')
+  expect(await screen.findByRole('alert')).toHaveTextContent('Сервис временно недоступен')
   expect(screen.getByRole('button', { name: 'Попробовать снова' })).toBeEnabled()
+})
+
+it('обновляет результат при потере и восстановлении готовности сервиса', async () => {
+  const user = userEvent.setup()
+  const request = vi.fn()
+    .mockResolvedValueOnce(ready())
+    .mockResolvedValueOnce(Response.json({ code: 'unavailable', message: 'Ошибка' }, { status: 503 }))
+    .mockResolvedValueOnce(ready())
+  vi.stubGlobal('fetch', request)
+  render(<App />)
+
+  await user.click(await screen.findByRole('button', { name: 'Проверить еще раз' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('Сервис временно недоступен')
+  expect(screen.queryByText('Все готово к поездке')).not.toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: 'Попробовать снова' }))
+  expect(await screen.findByText('Все готово к поездке')).toBeVisible()
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  expect(request).toHaveBeenCalledTimes(3)
 })
 
 it('повторяет запрос с клавиатуры один раз и сохраняет фокус', async () => {
@@ -40,6 +58,8 @@ it('повторяет запрос с клавиатуры один раз и �
   vi.stubGlobal('fetch', request)
   render(<App />)
   const retry = await screen.findByRole('button', { name: 'Попробовать снова' })
+  expect(screen.getByRole('alert')).toHaveTextContent('Не удалось подключиться')
+  expect(retry).toBeEnabled()
 
   await user.tab()
   await user.tab()
@@ -61,8 +81,11 @@ it('прерывает зависший запрос и предлагает п�
     new Promise((_, reject) => signal?.addEventListener('abort', () => reject(signal.reason))),
   ))
   render(<App />)
-  await act(() => vi.advanceTimersByTimeAsync(8_000))
-  expect(screen.getByRole('alert')).toBeVisible()
+  await act(() => vi.advanceTimersByTimeAsync(7_999))
+  expect(screen.getByRole('status')).toHaveTextContent('Проверяем связь')
+  await act(() => vi.advanceTimersByTimeAsync(1))
+  expect(screen.getByRole('alert')).toHaveTextContent('Не удалось подключиться')
+  expect(screen.getByRole('button', { name: 'Попробовать снова' })).toBeEnabled()
 })
 
 it('отменяет проверку при уходе с экрана', () => {
