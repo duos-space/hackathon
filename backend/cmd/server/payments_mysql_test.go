@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -95,6 +96,7 @@ func TestMySQLPayments(t *testing.T) {
 	for _, outcome := range []string{
 		"issue", "failed", "release", "late", "changed", "version", "unknown", "window",
 		"rejected", "retry-rejected", "expired", "superseded", "lost-hold", "lost-supplier", "different-fare", "refund-window", "unsent",
+		"unsent-lost", "unsent-unknown", "unsent-fare", "pending-lost", "pending-unknown",
 	} {
 		t.Run(outcome, func(t *testing.T) { checkCheckout(t, "payment-"+outcome) })
 	}
@@ -172,7 +174,7 @@ func checkPayment(t *testing.T, b repository.Billing, provider *testProvider, ho
 		}
 		group.Wait()
 	}
-	if outcome == "payment-unsent" {
+	if strings.HasPrefix(outcome, "payment-unsent") {
 		// Остановка после фиксации согласия, до первого запроса к магазину.
 		_, err := b.Approve(ctx, token, "pay", id, checkout.Approval{Version: 2, Total: total, Currency: "RUB"}, func(ctx context.Context, tx *sql.Tx, s checkout.Snapshot) (any, error) {
 			_, err := tx.ExecContext(ctx, `INSERT INTO payments(payment_id,order_id,quote_version,amount_kopecks,creation_attempted)
@@ -182,10 +184,62 @@ func checkPayment(t *testing.T, b repository.Billing, provider *testProvider, ho
 		if err != nil {
 			t.Fatal(err)
 		}
-		exec("UPDATE checkout_holds SET deadline=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND WHERE booking_id=?", holds.ID)
+		provider.status = "pending"
+		switch outcome {
+		case "payment-unsent-lost":
+			holds.held = false
+		case "payment-unsent-fare":
+			holds.scenario = "fee"
+		case "payment-unsent-unknown":
+			previous := holds.scenario
+			holds.scenario = "unknown"
+			advance()
+			var attempted bool
+			if err := db.QueryRowContext(ctx, "SELECT creation_attempted FROM payments WHERE order_id=?", id).Scan(&attempted); err != nil {
+				t.Fatal(err)
+			}
+			if o := read(); attempted || !holds.held || o.Status != "paying" || o.Payment.Status != "checking" ||
+				o.Payment.URL != "" || len(provider.calls) != 0 || provider.lookups != 0 {
+				t.Fatal("неизвестная бронь до первой отправки", o.Status, o.Payment.Status, attempted)
+			}
+			holds.scenario = previous
+			advance()
+			if o := read(); o.Payment.URL == "" || len(provider.calls) != 1 || provider.lookups != 0 {
+				t.Fatal("оплата не возобновилась после сверки", o.Status, o.Payment.Status, len(provider.calls), provider.lookups)
+			}
+			return
+		default:
+			exec("UPDATE checkout_holds SET deadline=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND WHERE booking_id=?", holds.ID)
+		}
 		advance()
-		if o := read(); o.Status != "draft" || o.Payment.Status != "failed" || len(provider.calls) != 0 || provider.lookups != 0 || holds.held {
-			t.Fatal("первичный запрос после истечения брони", o)
+		if o := read(); o.Status != "draft" || o.Payment.Status != "failed" || o.Payment.URL != "" ||
+			len(provider.calls) != 0 || provider.lookups != 0 || holds.held {
+			t.Fatal("первичный запрос без брони", o.Status, o.Payment.Status, len(provider.calls))
+		}
+		return
+	}
+	if outcome == "payment-pending-lost" || outcome == "payment-pending-unknown" {
+		provider.status = "pending"
+		var first, replay repository.Payment
+		request("POST", path+"/payments", body, "pay", 200, &first)
+		if first.URL == "" || first.Status != "pending" || read().Payment.URL != first.URL {
+			t.Fatal("для действующей брони нет формы")
+		}
+		if outcome == "payment-pending-lost" {
+			holds.held = false
+		} else {
+			holds.scenario = "unknown"
+		}
+		// Не сдвигаем next_check. Клиент запрашивает форму до фоновой сверки.
+		request("POST", path+"/payments", body, "pay", 200, &replay)
+		current := read().Payment
+		if first.ID != replay.ID || first.ID != current.ID || replay.URL != "" || current.URL != "" ||
+			len(provider.calls) != 1 || provider.lookups != 0 {
+			t.Fatal("устаревшая форма", replay.URL != "", current.URL != "", len(provider.calls))
+		}
+		advance()
+		if len(provider.calls) != 2 || provider.calls[1].ProviderID != "test-"+first.ID || read().Payment.URL != "" {
+			t.Fatal("не продолжена сверка по ID")
 		}
 		return
 	}
@@ -202,9 +256,25 @@ func checkPayment(t *testing.T, b repository.Billing, provider *testProvider, ho
 			t.Fatal("старый отказ в новом расчете или потеря истории", o)
 		}
 		provider.status = "pending"
-		request("POST", path+"/payments", fmt.Sprintf(`{"quoteVersion":3,"totalKopecks":%d,"currency":"RUB"}`, total), "pay-again", 200, nil)
-		if o := read(); o.Payment.Status != "pending" || o.Payment.Version != 3 || o.Payment.URL == "" || len(provider.calls) != 2 || provider.calls[0].Key == provider.calls[1].Key {
-			t.Fatal("повторная оплата", o)
+		nextBody := fmt.Sprintf(`{"quoteVersion":3,"totalKopecks":%d,"currency":"RUB"}`, total)
+		request("POST", path+"/payments", nextBody, "pay-again", 200, nil)
+		pending := read().Payment
+		if pending.Status != "pending" || pending.Version != 3 || pending.URL == "" || len(provider.calls) != 2 ||
+			provider.calls[0].Key == provider.calls[1].Key || provider.calls[1].Key != pending.ID {
+			t.Fatal("повторная оплата", pending.Status)
+		}
+		provider.status = "succeeded"
+		advance()
+		var replay repository.Payment
+		request("POST", path+"/payments", nextBody, "pay-again", 200, &replay)
+		advance()
+		if len(provider.calls) != 3 || provider.calls[2].ProviderID != "test-"+pending.ID ||
+			replay.ID != pending.ID || replay.Status != "confirmed" {
+			t.Fatal("повтор после подтверждения должен вернуть тот же платеж без нового создания")
+		}
+		if o := read(); o.Status != "issuing" || o.AcceptedVersion != 3 || o.PaidKopecks != total ||
+			o.Payment.ID != pending.ID || len(o.Notifications) != 2 {
+			t.Fatal("ожидались один отказ и одна оплата новой версии", o.Status, o.PaidKopecks, len(o.Notifications))
 		}
 		return
 	}

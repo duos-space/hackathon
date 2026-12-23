@@ -66,6 +66,9 @@ func (b Billing) Start(ctx context.Context, token [32]byte, key, id string, a ch
 		}
 		return scanPayment(p.tx.QueryRowContext(ctx, paymentFields+" WHERE payment_id=? AND order_id=?", paymentID, id), &result)
 	})
+	if err == nil {
+		err = b.addPaymentURL(ctx, token, id, &result)
+	}
 	return result, err
 }
 
@@ -74,12 +77,44 @@ const currentReservation = `NOT EXISTS(SELECT 1 FROM quotes q WHERE q.order_id=p
  WHERE v.order_id=payments.order_id AND v.quote_version=payments.quote_version
  AND h.booking_id=v.snapshot->>'$.BookingID' AND h.state='held' AND h.deadline>UTC_TIMESTAMP(6))`
 
-const paymentFields = `SELECT payment_id,quote_version,amount_kopecks,status,
- IF(status='pending' AND ` + currentReservation + `,COALESCE(checkout_url,''),'') FROM payments`
+// Снимки внутри транзакций никогда не содержат ссылку на форму.
+// Добавляем ее только после отдельной сверки поставщика перед ответом.
+const paymentFields = `SELECT payment_id,quote_version,amount_kopecks,status FROM payments`
 
 func scanPayment(row *sql.Row, p *Payment) error {
 	p.Currency = "RUB"
-	return row.Scan(&p.ID, &p.Version, &p.Amount, &p.Status, &p.URL)
+	return row.Scan(&p.ID, &p.Version, &p.Amount, &p.Status)
+}
+
+func (b Billing) addPaymentURL(ctx context.Context, token [32]byte, id string, payment *Payment) error {
+	if payment.Status != "pending" || b.Provider == nil {
+		return nil
+	}
+	approval := checkout.Approval{Version: payment.Version, Total: payment.Amount, Currency: payment.Currency}
+	// Срок фоновой сверки магазина не определяет актуальность брони.
+	o, err := b.verifyPayment(ctx, id, approval)
+	if err != nil {
+		return nil
+	}
+	return b.WithProfile(ctx, token, func(p Profile) error {
+		current, err := p.loadOrder(id)
+		if err != nil {
+			return err
+		}
+		if err := p.checkHolds(current, o, approval); err != nil {
+			if errors.Is(err, model.ErrQuoteChanged) {
+				return nil
+			}
+			return err
+		}
+		err = p.tx.QueryRowContext(ctx, `SELECT COALESCE(checkout_url,'') FROM payments
+ WHERE order_id=? AND payment_id=? AND quote_version=? AND status='pending' AND provider_id IS NOT NULL FOR SHARE`,
+			id, payment.ID, payment.Version).Scan(&payment.URL)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return err
+	})
 }
 
 type operation struct {
@@ -153,7 +188,11 @@ func (b Billing) checkReservation(ctx context.Context, op operation) error {
 	if err != nil {
 		return err
 	}
-	if current.BookingID != o.BookingID || !current.Matches(approval) {
+	return p.checkHolds(current, o, approval)
+}
+
+func (p Profile) checkHolds(current, o order, approval checkout.Approval) error {
+	if current.OrderStatus != "paying" || current.BookingID != o.BookingID || !current.Matches(approval) {
 		return model.ErrQuoteChanged
 	}
 	return p.lockHolds(current)
@@ -175,7 +214,19 @@ func (b Billing) createOrRecover(ctx context.Context, op operation) error {
 	if op.expired {
 		return b.transfer(ctx, op, "unknown_operation")
 	}
-	if !current || attempted && b.checkReservation(ctx, op) != nil {
+	var check error
+	if current {
+		check = b.checkReservation(ctx, op)
+	}
+	if !attempted && check != nil {
+		if errors.Is(check, model.ErrQuoteChanged) {
+			return b.savePayment(ctx, op, payments.Result{Status: "canceled"})
+		}
+		// Магазин еще не вызывали. Оставляем creation_attempted=FALSE и
+		// повторяем проверку после истечения текущей аренды задания.
+		return nil
+	}
+	if !current || check != nil {
 		// Повтор POST мог бы впервые создать платеж по недействительной брони.
 		// Из списка берем только ID для последующего прямого GET.
 		id, err := b.Provider.FindPayment(ctx, op.Operation, created)

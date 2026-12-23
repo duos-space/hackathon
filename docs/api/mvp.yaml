@@ -1251,7 +1251,11 @@ components:
         amountKopecks: { $ref: '#/components/schemas/OrderAmount' }
         currency: { type: string, enum: [RUB] }
         status: { type: string, enum: [pending, checking, failed, confirmed, refund_pending, partially_refunded, refunded] }
-        checkoutUrl: { type: string, format: uri, pattern: '^https://' }
+        checkoutUrl:
+          type: string
+          format: uri
+          pattern: '^https://'
+          description: Только для pending после проверки всех броней у поставщика перед выдачей ссылки. При неизвестном состоянии брони поле отсутствует.
     Refund:
       type: object
       additionalProperties: false

@@ -61,15 +61,14 @@ func (a Accounts) orderCommand(w http.ResponseWriter, r *http.Request) (any, err
 		return nil, model.ErrInvalidInput
 	}
 	token, id, ctx := accountToken(r), r.PathValue("orderId"), r.Context()
-	var result any
+	c := repository.Checkout{Accounts: a.Store, Game: a.Game, Supplier: a.Supplier}
+	billing := repository.Billing{Checkout: c, Provider: a.Provider}
 	if r.Method != "POST" {
 		if !noBody(r) {
 			return nil, model.ErrInvalidInput
 		}
-		err := a.Store.WithProfile(ctx, token, func(p repository.Profile) error {
-			var e error
-			result, e = p.Order(id)
-			return e
+		result, err := billing.ReadOrder(ctx, token, func(p repository.Profile) (map[string]any, error) {
+			return p.Order(id)
 		})
 		if err == nil {
 			a.wakeBilling()
@@ -85,14 +84,10 @@ func (a Accounts) orderCommand(w http.ResponseWriter, r *http.Request) (any, err
 		if err = decodeAccount(w, r, parameters{"routeVersion": &in.RouteVersion, "revision": &in.Revision, "mode": &in.Mode}); err != nil {
 			return nil, err
 		}
-		err = a.Store.WithProfile(ctx, token, func(p repository.Profile) error {
-			var e error
-			result, e = p.Agree(key, in)
-			return e
+		return billing.ReadOrder(ctx, token, func(p repository.Profile) (map[string]any, error) {
+			return p.Agree(key, in)
 		})
-		return result, err
 	}
-	c := repository.Checkout{Accounts: a.Store, Game: a.Game, Supplier: a.Supplier}
 	if strings.HasSuffix(r.URL.Path, "/payments") {
 		var in checkout.Approval
 		if err = decodeAccount(w, r, parameters{"quoteVersion": &in.Version, "totalKopecks": &in.Total, "currency": &in.Currency}); err != nil {
@@ -101,7 +96,7 @@ func (a Accounts) orderCommand(w http.ResponseWriter, r *http.Request) (any, err
 		if in.Version == 0 || in.Version > 1<<53-1 || in.Total <= 0 || in.Total > 1<<53-1 || in.Currency != "RUB" {
 			return nil, model.ErrInvalidInput
 		}
-		return (repository.Billing{Checkout: c, Provider: a.Provider}).Start(ctx, token, key, id, in)
+		return billing.Start(ctx, token, key, id, in)
 	}
 	in := repository.Refresh{OrderID: id}
 	if err = decodeAccount(w, r, parameters{"quoteVersion": &in.Version, "consents": &in.Consents}); err != nil {

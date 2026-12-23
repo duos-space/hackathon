@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/duos-space/hackathon/backend/internal/catalog"
 	"github.com/duos-space/hackathon/backend/internal/checkout"
@@ -130,6 +131,16 @@ func TestMySQLPrepaid(t *testing.T) {
 			var view struct {
 				OrderID, TripID, Status string
 				Quote                   checkout.Quote
+				Services                []struct {
+					ServiceID, Status string
+					Reservation       struct {
+						Status    string
+						ExpiresAt time.Time
+					}
+					Details struct {
+						Segments []struct{ Status string }
+					}
+				}
 			}
 			data, err := json.Marshal(result)
 			if err != nil {
@@ -143,6 +154,23 @@ func TestMySQLPrepaid(t *testing.T) {
 			}
 			if view.OrderID != want[trip.Session.State.RouteID] || view.TripID == trip.ID || view.Status != "issuing" {
 				t.Fatal("изменена привязка или выбран другой заказ")
+			}
+			route := trip.Session.State.Chosen.Envelopes[0].Trip
+			if len(view.Services) != len(route.Quote.Lines) {
+				t.Fatal("неполный набор услуг демозаказа")
+			}
+			for _, item := range view.Services {
+				if item.Status != "reserved" || item.Reservation.Status != "held" || !item.Reservation.ExpiresAt.Equal(route.ExpiresAt) {
+					t.Fatalf("демозаказ %s: услуга %s, резерв %s", item.ServiceID, item.Status, item.Reservation.Status)
+				}
+				if item.ServiceID != "hotel" && len(item.Details.Segments) != len(route.Segments) {
+					t.Fatal("неполный маршрут билета")
+				}
+				for _, leg := range item.Details.Segments {
+					if leg.Status != "reserved" {
+						t.Fatalf("сегмент до выписки: %s", leg.Status)
+					}
+				}
 			}
 		}
 		orderID := want[trip.Session.State.RouteID]
@@ -227,6 +255,7 @@ func prepareThree(t *testing.T, p Profile, trips []model.SavedTrip) map[string]s
 		}
 		ticket.Quote.Version++
 		snapshot.Trip = ticket
+		snapshot.BookingID = newID()
 		snapshot.Changes = []string{}
 		if err = p.saveGroup(id, snapshot); err != nil {
 			t.Fatal(err)
@@ -237,10 +266,15 @@ func prepareThree(t *testing.T, p Profile, trips []model.SavedTrip) map[string]s
 		if err = p.appendSnapshot(snapshot); err != nil {
 			t.Fatal(err)
 		}
+		// Локальная бронь использует исходный срок расчета и не обращается к поставщику.
+		exec(`INSERT INTO checkout_holds(booking_id,order_id,state,deadline)
+ VALUES (?,?,'held',?)`, snapshot.BookingID, ticket.OrderID, ticket.ExpiresAt)
+		if err = changeStatus(p.ctx, p.tx, ticket.OrderID, "reserved", ticket.ExpiresAt, ticket.Cancellation); err != nil {
+			t.Fatal(err)
+		}
 		if err := setOrderStatus(p.ctx, p.tx, ticket.OrderID, "issuing"); err != nil {
 			t.Fatal(err)
 		}
-		exec("UPDATE services SET status='issuing' WHERE order_id=?", ticket.OrderID)
 		paymentID := newID()
 		exec(`INSERT INTO payments(payment_id,provider_id,order_id,quote_version,amount_kopecks,status,verified_at,next_check)
  VALUES (?,?,?,2,?,'confirmed',UTC_TIMESTAMP(6),NULL)`, paymentID, "fixture-"+newID(), ticket.OrderID, ticket.Quote.TotalKopecks)

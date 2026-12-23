@@ -23,7 +23,7 @@ type orderRef struct {
 	OrderID string `json:"orderId"`
 }
 
-func (p Profile) Agree(key string, in Agreement) (any, error) {
+func (p Profile) Agree(key string, in Agreement) (map[string]any, error) {
 	if in.Mode != "checkout" && in.Mode != "prepaid" || in.RouteVersion == "" {
 		return nil, model.ErrInvalidInput
 	}
@@ -155,7 +155,7 @@ func latestSnapshot(ctx context.Context, tx *sql.Tx, id string, lock bool) (*che
 	return &snapshot, nil
 }
 
-func (p Profile) Order(id string) (any, error) {
+func (p Profile) Order(id string) (map[string]any, error) {
 	o, err := p.loadOrder(id)
 	if err != nil {
 		return nil, err

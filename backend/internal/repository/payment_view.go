@@ -1,6 +1,7 @@
 package repository
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -18,7 +19,29 @@ type refundView struct {
 	Status     string   `json:"status"`
 }
 
-func (p Profile) paymentView(o order, history []checkout.Event) (any, error) {
+// ReadOrder завершает транзакцию владельца до сетевой проверки формы.
+// Повтор согласования возвращает заказ по тем же правилам, что и GET.
+func (b Billing) ReadOrder(ctx context.Context, token [32]byte, read func(Profile) (map[string]any, error)) (map[string]any, error) {
+	var view map[string]any
+	err := b.WithProfile(ctx, token, func(p Profile) error {
+		var err error
+		view, err = read(p)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	if payment, ok := view["payment"].(Payment); ok {
+		id, _ := view["orderId"].(string)
+		if err := b.addPaymentURL(ctx, token, id, &payment); err != nil {
+			return nil, err
+		}
+		view["payment"] = payment
+	}
+	return view, nil
+}
+
+func (p Profile) paymentView(o order, history []checkout.Event) (map[string]any, error) {
 	var payment Payment
 	err := scanPayment(p.tx.QueryRowContext(p.ctx, paymentFields+` WHERE order_id=?
  ORDER BY active_order IS NOT NULL DESC,created_at DESC LIMIT 1 FOR SHARE`, o.OrderID), &payment)
