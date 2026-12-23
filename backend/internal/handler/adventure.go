@@ -28,6 +28,7 @@ func generation(key [32]byte) string {
 type SessionStore interface {
 	Create(context.Context, [32]byte) (model.Session, error)
 	Read(context.Context, [32]byte, [32]byte) (model.Session, error)
+	ReadTrip(context.Context, [32]byte, [32]byte) (model.SavedTrip, error)
 	Change(context.Context, [32]byte, [32]byte, uint64, model.Command) (model.Session, error)
 }
 
@@ -39,6 +40,7 @@ type Adventure struct {
 func (a Adventure) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/adventure", a.get)
+	mux.HandleFunc("GET /api/v1/adventure/itinerary", a.itinerary)
 	// Без отдельного маршрута ServeMux направит HEAD в GET и создаст сессию.
 	mux.HandleFunc("HEAD /api/v1/adventure", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

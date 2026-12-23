@@ -1,6 +1,7 @@
 package repository
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -39,6 +40,41 @@ func (p Profile) Trip(id string) (model.SavedTrip, error) {
 		return model.SavedTrip{}, model.ErrForbidden
 	}
 	return p.scanTrip(p.tx.QueryRowContext(p.ctx, tripFields+"AND id=? FOR UPDATE", p.owner, id))
+}
+
+// Подставляем условия только при чтении. Снимок раскрытия остается неизменным.
+func hydrateItinerary(ctx context.Context, tx *sql.Tx, t model.SavedTrip) (model.SavedTrip, error) {
+	if t.OrderID == "" {
+		return t, nil
+	}
+	snapshot, err := latestSnapshot(ctx, tx, t.OrderID, false)
+	if err != nil {
+		return t, err
+	}
+	c := t.Session.State.Chosen
+	if c == nil {
+		return t, model.ErrInvalidState
+	}
+	if snapshot != nil {
+		trip := snapshot.Trip
+		if trip.RouteID != t.Session.State.RouteID || trip.OfferID != c.Envelopes[0].Trip.OfferID {
+			return t, model.ErrInvalidState
+		}
+		t.CurrentTrip = &trip
+	}
+	return t, nil
+}
+
+func (p Profile) TripView(id string, game service.Adventure) (service.TripView, error) {
+	t, err := p.Trip(id)
+	if err != nil {
+		return service.TripView{}, err
+	}
+	t, err = hydrateItinerary(p.ctx, p.tx, t)
+	if err != nil {
+		return service.TripView{}, err
+	}
+	return game.TripSnapshot(t)
 }
 
 func (p Profile) Trips(period, cursor string, game service.Adventure) (model.Page[service.TripSummary], error) {
@@ -105,7 +141,7 @@ func (p Profile) SelectTrip(key string, guest [32]byte, in SelectionRequest, gam
 			return nil, err
 		}
 	}
-	return p.Once(key, in, func() (any, error) {
+	response, err := p.Once(key, in, func() (any, error) {
 		if current.Revision != in.Revision {
 			return nil, model.ErrRevisionConflict
 		}
@@ -118,15 +154,26 @@ func (p Profile) SelectTrip(key string, guest [32]byte, in SelectionRequest, gam
 		if err != nil {
 			return nil, err
 		}
-		if _, err := p.tx.ExecContext(p.ctx, "UPDATE account_sessions SET trip_id=? WHERE token_hash=? AND account_id=?", id, p.token[:], p.owner); err != nil {
+		// Перенос игры и разрешение команд в текущем входе атомарны.
+		if _, err = p.tx.ExecContext(p.ctx, "UPDATE account_sessions SET trip_id=? WHERE token_hash=? AND account_id=?", id, p.token[:], p.owner); err != nil {
 			return nil, err
 		}
-		t, err := p.Trip(id)
-		if err != nil {
-			return nil, err
-		}
-		return game.TripSnapshot(t)
+		return p.TripView(id, game)
 	})
+	if err != nil {
+		return nil, err
+	}
+	// Ответы старой версии профиля могли сохраниться без признака gameOnly.
+	// Дополняем исходный снимок, не повторяя перенос и не меняя ревизию.
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(response, &fields) != nil || fields["tripId"] == nil {
+		return nil, model.ErrInvalidState
+	}
+	if fields["itinerary"] == nil && fields["orderId"] == nil && fields["gameOnly"] == nil {
+		fields["gameOnly"] = json.RawMessage("true")
+		return json.Marshal(fields)
+	}
+	return response, nil
 }
 
 // Удаляем прежнюю игровую строку до переноса. Иначе она снова стала бы

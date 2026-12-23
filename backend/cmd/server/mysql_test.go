@@ -26,9 +26,9 @@ func TestMySQLHealth(t *testing.T) {
 	switch phase {
 	case "":
 		t.Skip("нужна изолированная MySQL")
-	case "absent", "missing-key", "required-column", "read-only", "schema-read-only", "generated-column", "ready":
+	case "absent", "missing-order-table", "missing-key", "required-column", "read-only", "schema-read-only", "generated-column", "ready":
 	default:
-		t.Fatal("TEST_MYSQL_SCHEMA должен быть absent, missing-key, required-column, read-only, schema-read-only, generated-column или ready")
+		t.Fatal("TEST_MYSQL_SCHEMA должен быть absent, missing-order-table, missing-key, required-column, read-only, schema-read-only, generated-column или ready")
 	}
 	db, offline := testDatabase(t)
 	var zone, user string
@@ -73,6 +73,16 @@ func TestMySQLHealth(t *testing.T) {
 			t.Error("число сессий должно остаться прежним")
 		}
 	}()
+	if phase == "missing-order-table" {
+		var present int
+		err := db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM information_schema.tables
+ WHERE table_schema=DATABASE() AND table_name IN ('checkout_holds','notification_deliveries')`).Scan(&present)
+		if err != nil || present != 1 {
+			t.Fatal("ожидалось отсутствие одной из таблиц резервов или уведомлений")
+		}
+		check(503)
+		return
+	}
 	if phase == "read-only" {
 		var readOnly bool
 		if err := db.QueryRowContext(t.Context(), "SELECT @@GLOBAL.read_only").Scan(&readOnly); err != nil || !readOnly {
