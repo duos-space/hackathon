@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -133,4 +134,22 @@ func TicketNumber(route, booking, service string, version int) string {
 		number += fmt.Sprintf("-v%d", version)
 	}
 	return number
+}
+
+// TicketVersion распознает только номер той же брони и услуги.
+// Ноль означает, что сохраненный номер нельзя использовать для обмена.
+func TicketVersion(route, booking, service, number string) int {
+	base := TicketNumber(route, booking, service, 1)
+	if number == base {
+		return 1
+	}
+	suffix, ok := strings.CutPrefix(number, base+"-v")
+	if !ok {
+		return 0
+	}
+	version, err := strconv.Atoi(suffix)
+	if err != nil || version < 2 || version > 9999 || strconv.Itoa(version) != suffix {
+		return 0
+	}
+	return version
 }

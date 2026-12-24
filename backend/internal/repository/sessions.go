@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -13,11 +14,15 @@ import (
 
 const schemaVersion = 1
 
+const insertSession = `INSERT INTO adventures
+		(session_hash, schema_version, catalog_version, state) VALUES (?, ?, ?, ?)`
+
 type Sessions struct {
 	BoardingTime   func() time.Time
 	Supplier       checkout.Supplier
 	DB             *sql.DB
 	CatalogVersion string
+	SearchVersion  func(string) string
 	ValidState     func(string, model.State) bool
 }
 
@@ -30,8 +35,7 @@ func (s Sessions) Create(ctx context.Context, key [32]byte) (model.Session, erro
 	if err != nil {
 		return model.Session{}, err
 	}
-	_, err = s.DB.ExecContext(ctx, `INSERT INTO adventures
-		(session_hash, schema_version, catalog_version, state) VALUES (?, ?, ?, ?)`,
+	_, err = s.DB.ExecContext(ctx, insertSession,
 		key[:], schemaVersion, s.CatalogVersion, data)
 	return session, err
 }
@@ -98,6 +102,19 @@ func (s Sessions) scan(row *sql.Row) (model.Session, error) {
 	if err != nil || !s.ValidState(session.CatalogVersion, session.State) {
 		return model.Session{}, model.ErrInvalidState
 	}
+	// При чтении не меняем строку и ревизию. Неактуальные конверты
+	// нельзя раскрыть даже из вкладки, открытой до смены расписания.
+	if s.SearchVersion != nil && (session.State.Stage == "form" || session.State.Stage == "offers") {
+		if version := s.SearchVersion(session.CatalogVersion); version != session.CatalogVersion {
+			session.CatalogVersion = version
+			if selected := session.State.Selection; selected != nil {
+				session.State.Selection = &model.Selection{Search: selected.Search, WithQuotes: true, Envelopes: []model.Envelope{}}
+			}
+			if !s.ValidState(version, session.State) {
+				return model.Session{}, model.ErrInvalidState
+			}
+		}
+	}
 	return session, nil
 }
 
@@ -132,6 +149,10 @@ func (s Sessions) change(ctx context.Context, key, token [32]byte, revision uint
 	next, err := apply(session)
 	if err != nil {
 		return model.Session{}, err
+	}
+	// При перезапуске старая поездка остается в account_trips со своей версией.
+	if next.Stage == "form" && s.SearchVersion != nil {
+		session.CatalogVersion = s.SearchVersion(session.CatalogVersion)
 	}
 	if !s.ValidState(session.CatalogVersion, next) {
 		return model.Session{}, model.ErrInvalidState
@@ -178,11 +199,15 @@ func (s Sessions) change(ctx context.Context, key, token [32]byte, revision uint
 				return model.Session{}, err
 			}
 			if nextProbe == nil {
-				return model.Session{}, model.ErrActionUnavailable
+				check.Readiness.CanStart, err = p.fixtureReady(o)
+				if err != nil {
+					return model.Session{}, err
+				}
+			} else {
+				tx.Rollback()
+				nextProbe.lookup(ctx, s.Supplier)
+				return s.change(ctx, key, token, revision, apply, nextProbe, q != nil)
 			}
-			tx.Rollback()
-			nextProbe.lookup(ctx, s.Supplier)
-			return s.change(ctx, key, token, revision, apply, nextProbe, q != nil)
 		}
 		if !check.Readiness.CanStart {
 			if err = tx.Commit(); err != nil {
@@ -199,17 +224,8 @@ func (s Sessions) change(ctx context.Context, key, token [32]byte, revision uint
 	if err != nil {
 		return model.Session{}, err
 	}
-	result, err := tx.ExecContext(ctx, `UPDATE adventures SET state = ?, revision = revision + 1
-		WHERE session_hash = ? AND revision = ?`, data, key[:], revision)
-	if err != nil {
+	if err := updateSession(ctx, tx, key, revision, session.CatalogVersion, data); err != nil {
 		return model.Session{}, err
-	}
-	n, err := result.RowsAffected()
-	if err != nil {
-		return model.Session{}, err
-	}
-	if n != 1 {
-		return model.Session{}, model.ErrRevisionConflict
 	}
 	if tripID != "" {
 		if next.Stage == "form" {
@@ -250,4 +266,43 @@ func (s Sessions) change(ctx context.Context, key, token [32]byte, revision uint
 		session.TripID = tripID
 	}
 	return session, nil
+}
+
+func updateSession(ctx context.Context, tx *sql.Tx, key [32]byte, revision uint64, catalogVersion string, data []byte) error {
+	result, err := tx.ExecContext(ctx, `UPDATE adventures SET state = ?, catalog_version = ?, revision = revision + 1
+		WHERE session_hash = ? AND revision = ?`, data, catalogVersion, key[:], revision)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return model.ErrRevisionConflict
+	}
+	return nil
+}
+
+// CheckSessionWrites проверяет права на те же столбцы, что и игровые команды.
+// Случайный ключ и обычный INSERT исключают изменение существующей сессии.
+func CheckSessionWrites(ctx context.Context, db *sql.DB, catalogVersion string) error {
+	var key [32]byte
+	rand.Read(key[:])
+	data, err := json.Marshal(model.InitialState())
+	if err != nil {
+		return err
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, insertSession, key[:], schemaVersion, catalogVersion, data); err != nil {
+		return err
+	}
+	if err := updateSession(ctx, tx, key, 0, catalogVersion, data); err != nil {
+		return err
+	}
+	return tx.Rollback()
 }

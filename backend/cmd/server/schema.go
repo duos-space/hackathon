@@ -40,14 +40,24 @@ SELECT
         AND table_name='manager_audit' AND column_name='action' AND column_type LIKE '%''list''%')
     AND (SELECT COUNT(*) = 3 FROM information_schema.tables WHERE table_schema = DATABASE()
         AND engine = 'InnoDB' AND table_name IN ('boarding_checks','boarding_documents','boarding_cases'))
-    AND (SELECT COUNT(*) = 23 FROM information_schema.tables
+    AND (SELECT COUNT(*) = 3 FROM information_schema.tables
+        WHERE table_schema = DATABASE() AND engine = 'InnoDB'
+        AND table_name IN ('issuance_jobs','issuance_attempts','issuance_actions'))
+    AND (SELECT COUNT(*) = 27 FROM information_schema.tables
         WHERE table_schema = DATABASE() AND engine = 'InnoDB' AND table_name IN (
             'order_notifications', 'notification_deliveries',
+            'payments', 'payment_refunds', 'refund_lines', 'payment_events',
             'checkout_events', 'checkout_versions', 'checkout_holds', 'orders', 'quotes', 'passengers', 'services', 'order_slots', 'service_slots', 'tickets',
             'segments', 'flight_segments', 'rail_segments', 'ticket_segments', 'hotel_stays',
             'room_nights', 'fare_lines', 'fees', 'discounts', 'fee_allocations', 'discount_allocations'))
     AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE()
         AND table_name='room_nights' AND column_name='quote_version' AND is_nullable='NO')
+    AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE()
+        AND table_name='payments' AND column_name='creation_attempted' AND is_nullable='NO'
+        AND data_type='tinyint' AND column_default='1' AND generation_expression='')
+    AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE()
+        AND table_name='manager_case_assignments' AND column_name='refund_by_assignee' AND is_nullable='NO'
+        AND data_type='tinyint' AND column_default='0' AND generation_expression='')
     AND (SELECT COUNT(*) = 1 AND MIN(column_name) = 'session_hash' AND COUNT(sub_part) = 0
         FROM information_schema.statistics
         WHERE table_schema = DATABASE() AND table_name = 'adventures' AND index_name = 'PRIMARY')

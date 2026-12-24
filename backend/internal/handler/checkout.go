@@ -1,6 +1,8 @@
 package handler
 
 import (
+	"encoding/json"
+	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -60,11 +62,16 @@ func (a Accounts) orderCommand(w http.ResponseWriter, r *http.Request) (any, err
 	}
 	token, id, ctx := accountToken(r), r.PathValue("orderId"), r.Context()
 	c := repository.Checkout{Accounts: a.Store, Game: a.Game, Supplier: a.Supplier}
+	billing := repository.Billing{Checkout: c, Provider: a.Provider}
 	if r.Method != "POST" {
 		if !noBody(r) {
 			return nil, model.ErrInvalidInput
 		}
-		return c.CheckedOrder(ctx, token, id, "", 0)
+		result, err := billing.CheckedOrder(ctx, token, id, "", 0)
+		if err == nil {
+			a.wakeBilling()
+		}
+		return result, err
 	}
 	key, err := operationKey(r)
 	if err != nil {
@@ -75,7 +82,24 @@ func (a Accounts) orderCommand(w http.ResponseWriter, r *http.Request) (any, err
 		if err = decodeAccount(w, r, parameters{"routeVersion": &in.RouteVersion, "revision": &in.Revision, "mode": &in.Mode}); err != nil {
 			return nil, err
 		}
-		return c.Agree(ctx, token, key, in)
+		return billing.Agree(ctx, token, key, in)
+	}
+	if strings.HasSuffix(r.URL.Path, "/cancellations") {
+		in := repository.Cancellation{OrderID: id}
+		if err = decodeAccount(w, r, parameters{"quoteVersion": &in.Version, "serviceIds": &in.ServiceIDs}); err != nil {
+			return nil, err
+		}
+		if err = in.Validate(); err != nil {
+			return nil, err
+		}
+		err = a.Store.WithProfile(ctx, token, func(p repository.Profile) error {
+			return p.CancelServices(key, in)
+		})
+		if err != nil {
+			return nil, err
+		}
+		// После фиксации отмены сверяем остальные услуги вне транзакции.
+		return billing.CheckedOrder(ctx, token, id, "", 0)
 	}
 	if strings.HasSuffix(r.URL.Path, "/payments") {
 		var in checkout.Approval
@@ -85,7 +109,7 @@ func (a Accounts) orderCommand(w http.ResponseWriter, r *http.Request) (any, err
 		if in.Version == 0 || in.Version > 1<<53-1 || in.Total <= 0 || in.Total > 1<<53-1 || in.Currency != "RUB" {
 			return nil, model.ErrInvalidInput
 		}
-		return c.Approve(ctx, token, key, id, in, a.Payment)
+		return billing.Start(ctx, token, key, id, in)
 	}
 	in := repository.Refresh{OrderID: id}
 	if err = decodeAccount(w, r, parameters{"quoteVersion": &in.Version, "consents": &in.Consents}); err != nil {
@@ -97,6 +121,28 @@ func (a Accounts) orderCommand(w http.ResponseWriter, r *http.Request) (any, err
 	return c.Refresh(ctx, token, key, in)
 }
 
+// Недоверенное уведомление может только разбудить обработчик уже созревших
+// операций. ID, суммы и статусы в нем никогда не используются как доказательство.
+func (a Accounts) paymentNotification(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<10))
+	var in struct{ Type, Event string }
+	if err != nil || json.Unmarshal(raw, &in) != nil || in.Type != "notification" ||
+		(in.Event != "payment.succeeded" && in.Event != "payment.canceled" && in.Event != "refund.succeeded") {
+		accountError(w, model.ErrInvalidInput)
+		return
+	}
+	a.wakeBilling()
+	w.WriteHeader(http.StatusOK)
+}
+
+func (a Accounts) wakeBilling() {
+	select {
+	case a.Wake <- struct{}{}:
+	default:
+	}
+}
+
 func (a Accounts) document(w http.ResponseWriter, r *http.Request) {
 	v := r.PathValue("version")
 	version, err := strconv.Atoi(v)
@@ -105,7 +151,7 @@ func (a Accounts) document(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c := repository.Checkout{Accounts: a.Store, Supplier: a.Supplier}
-	file, err := c.CheckedOrder(r.Context(), accountToken(r), r.PathValue("orderId"), r.PathValue("documentId"), version)
+	file, err := repository.Billing{Checkout: c}.CheckedOrder(r.Context(), accountToken(r), r.PathValue("orderId"), r.PathValue("documentId"), version)
 	if err != nil {
 		accountError(w, err)
 		return
@@ -114,18 +160,4 @@ func (a Accounts) document(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Disposition", `attachment; filename="document.txt"`)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Write([]byte(file.(string)))
-}
-
-func (a Accounts) boardingCases(w http.ResponseWriter, r *http.Request) {
-	q, err := url.ParseQuery(r.URL.RawQuery)
-	if err != nil || !noBody(r) || len(q) > 0 && (len(q) != 1 || len(q["cursor"]) != 1 || q.Get("cursor") == "") {
-		accountError(w, model.ErrInvalidInput)
-		return
-	}
-	cases, err := a.Store.BoardingCases(r.Context(), accountToken(r), q.Get("cursor"))
-	if err != nil {
-		accountError(w, err)
-		return
-	}
-	writeJSON(w, 200, cases)
 }

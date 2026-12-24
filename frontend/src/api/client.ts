@@ -1,3 +1,4 @@
+import { createCheckoutDraft } from '@/features/checkout/checkoutDraft'
 import { canSend, isText, parseAdventure, resultStage, type Adventure, type CheckoutTrip, type Command, type OwnerBinding } from './adventure'
 import { atDeadline, generationKey, readAdventure, sessionMarker, WebLocksUnavailable, withSessionLock } from './session'
 import type { Errors } from './search'
@@ -123,7 +124,8 @@ async function reportDenial(access: OwnerBinding, tripId?: string) {
     const saved = await readCopy().catch(() => undefined)
     if (saved?.trip.tripId !== tripId || copyRevision() !== revision) return
   }
-  window.dispatchEvent(new Event('account-expired'))
+  // Отказ по одной поездке закрывает ее копию, сохраняя вход в профиль.
+  window.dispatchEvent(new Event(tripId ? 'offline-owner-changed' : 'account-expired'))
 }
 
 // Закрытие канала с кодом 1008 или смена игровой cookie сами по себе не означают выход.
@@ -142,6 +144,7 @@ function checkSavedSession(access: OwnerBinding) {
 }
 
 export function createAdventureClient() {
+  const checkoutDraft = createCheckoutDraft()
   let channel: BroadcastChannel | undefined
   let readingGeneration: string | undefined
   let state: Snapshot = { pending: null, warning: '', sessionVersion: 0, tripVersion: 0, readVersion: 0, paused: true }
@@ -161,6 +164,7 @@ export function createAdventureClient() {
   }
 
   function publish(change: Partial<Snapshot>) {
+    if (change.warning || (change.adventure && change.adventure.stage !== 'revealed')) checkoutDraft.clear()
     state = { ...state, ...change }
     state.paused = !!state.pending || !!state.warning || !state.adventure ||
       !canSend(state.adventure, { action: 'advance' })
@@ -572,7 +576,25 @@ export function createAdventureClient() {
   }
 
   return {
-    load, send, disconnect, reconnect,
+    load, send, disconnect, reconnect, checkoutDraft,
+    version() {
+      const { generation } = state
+      if (active || state.warning || !state.adventure || !generation) return
+      return { generation, revision: state.adventure.revision, stage: state.adventure.stage }
+    },
+    forget(keepDraft = false) {
+      // При уходе в кеш браузер может закрыть экран раньше его обработчика pagehide.
+      if (keepDraft) checkoutDraft.save()
+      else checkoutDraft.clear()
+      closeStream()
+      setOwner()
+      starting = undefined
+      readingGeneration = undefined
+      active?.abort()
+      active = undefined
+      publish({ adventure: undefined, generation: undefined, tracking: undefined, positionTime: undefined,
+        envelopeNumber: undefined, sessionVersion: state.sessionVersion + 1, pending: null, warning: '' })
+    },
     getSnapshot: () => state,
     subscribe(listener: () => void) {
       listeners.add(listener)

@@ -10,7 +10,7 @@ import { ownerOf, synchronize, type Action } from './sync'
 afterEach(() => vi.restoreAllMocks())
 
 function setup() {
-  vi.setSystemTime(new Date(trip.updatedAt))
+  vi.setSystemTime(Date.parse(session.idleExpiresAt) - 3_600_000)
   const owner = ownerOf(session)
   const snapshot = project({ ...trip, adventure: parseAdventure(trip.adventure) as Journey }, ready as Order)
   vi.spyOn(storage, 'readCopy').mockResolvedValue({ owner, trip: snapshot, savedAt: Date.now(), files: [] })

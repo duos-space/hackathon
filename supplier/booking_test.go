@@ -14,6 +14,48 @@ func group(version uint64) Command {
 	return Command{Action: "reserve", Version: version, Passengers: []string{"a1", "a2", "a3"}, Hotel: true}
 }
 
+func TestDemoSchedule(t *testing.T) {
+	moscow := time.FixedZone("Europe/Moscow", 3*3600)
+	pitch := time.Date(2026, 12, 24, 14, 0, 0, 0, moscow)
+	results := time.Date(2026, 12, 25, 17, 0, 0, 0, moscow)
+	offers := demoOffers(t)
+	if len(offers) != 3 {
+		t.Fatal("нужны три демомаршрута")
+	}
+	for id, offer := range offers {
+		t.Run(id, func(t *testing.T) {
+			inv := inventory(Route{ID: id, Access: "boarding", Version: 3})
+			// Билеты предыдущего показа с теми же ID сегментов относятся к другим рейсам.
+			old, err := inv.reserve("old", group(inv.Version), pitch)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i := range old.Services {
+				for j := range old.Services[i].Segments {
+					leg := &old.Services[i].Segments[j]
+					leg.Departure = leg.Departure.AddDate(0, 0, -2)
+				}
+				old.Services[i].Nights = nil
+			}
+			inv.subtract(old)
+			b, err := inv.reserve("show", group(inv.Version), pitch)
+			if err != nil {
+				t.Fatal(err)
+			}
+			legs := b.Services[0].Segments
+			if !legs[0].Departure.After(results) || legs[0].Departure.Format(time.DateOnly) != offer.DateFrom ||
+				legs[1].Departure.Format(time.DateOnly) != offer.DateTo {
+				t.Fatal("поездка должна соответствовать каталогу и начинаться после оценки")
+			}
+			for _, s := range b.Services {
+				if err := b.apply(Command{Action: "issue", ServiceID: s.ID}, pitch, inv.Version); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
 func TestSeparateServices(t *testing.T) {
 	now := time.Now().UTC()
 	inv := inventory(Route{ID: "rail-south", Access: "boarding", Version: 1})
@@ -127,6 +169,53 @@ func TestIssueAfterFirstCancellation(t *testing.T) {
 	}
 }
 
+func TestPaidCancellation(t *testing.T) {
+	now := time.Now()
+	b, err := inventory(Route{Version: 3}).reserve("payment", group(3), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancel := Command{Action: "cancelPaid", BookingID: b.ID, ServiceID: "hotel"}
+	if cancel.valid() {
+		t.Fatal("принята отмена без версии")
+	}
+	cancel.Version = 2
+	if err := b.apply(cancel, now, b.Version); err != errChanged {
+		t.Fatal("отмена по другой версии", err)
+	}
+	cancel.Version = b.Version
+	if !cancel.valid() {
+		t.Fatal("отклонена корректная команда")
+	}
+	if err := b.apply(cancel, now, b.Version); err != nil {
+		t.Fatal(err)
+	}
+	issue := Command{Action: "issue", BookingID: b.ID, ServiceID: "ticket-a1"}
+	if err := b.apply(issue, now, b.Version+1); err != errChanged {
+		t.Fatal("первая выписка по устаревшей версии", err)
+	}
+	if err := b.apply(issue, now, b.Version); err != nil {
+		t.Fatal("заблокирован соседний билет", err)
+	}
+	if err := b.apply(Command{Action: "exchange", ServiceID: issue.ServiceID}, now, b.Version); err != nil {
+		t.Fatal("обмен до отмены", err)
+	}
+	cancel.ServiceID = issue.ServiceID
+	if err := b.apply(cancel, now, b.Version+1); err != nil {
+		t.Fatal("недоступна отмена выписанного билета", err)
+	}
+	if len(b.Services[0].Documents) != 0 || b.Services[0].Status != "cancelled" ||
+		b.Services[1].Status != "reserved" || b.Services[3].Status != "cancelled" {
+		t.Fatal("ошибка отзыва документов или отменена соседняя бронь")
+	}
+	if err := b.apply(issue, now, b.Version); err != errState {
+		t.Fatal("повторная выписка после отмены", err)
+	}
+	if err := b.apply(Command{Action: "exchange", ServiceID: issue.ServiceID}, now, b.Version); err != errState {
+		t.Fatal("обмен после отмены", err)
+	}
+}
+
 func TestExchangeKeepsUsedSegments(t *testing.T) {
 	now := time.Now().UTC()
 	b, err := inventory(Route{ID: "rail-south", Access: "boarding", Version: 1}).reserve("test", group(1), now)
@@ -169,6 +258,10 @@ func TestExchangeKeepsUsedSegments(t *testing.T) {
 	data, err := json.Marshal(snapshot)
 	if err != nil || receipt.Content != "ДЕМО\n"+string(data) {
 		t.Fatal("квитанция не соответствует обмену")
+	}
+	cancel := Command{Action: "cancelPaid", BookingID: b.ID, ServiceID: ticket.ID, Version: b.Version}
+	if err := b.apply(cancel, now, b.Version); err != errState || ticket.Segments[0] != used || len(ticket.Documents) != 2 {
+		t.Fatal("отмена частично использованного билета после обмена", err)
 	}
 	apply("use", "leg-2", errState)
 	apply("exchange", "", nil)

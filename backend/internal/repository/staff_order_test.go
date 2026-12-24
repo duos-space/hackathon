@@ -47,4 +47,23 @@ func TestMaskStaffOrder(t *testing.T) {
 	if view["payment"].(map[string]any)["status"] != "pending" || view["services"].([]map[string]any)[0]["caseId"] != "case-1" {
 		t.Fatal("Потеряны статус оплаты или обращение")
 	}
+	view["payment"] = Payment{Status: "pending", URL: "https://private-checkout"}
+	maskStaffOrder(view)
+	if payment, ok := view["payment"].(Payment); !ok || payment.Status != "pending" || payment.URL != "" {
+		t.Fatal("статус операции должен сохраниться без ссылки на оплату")
+	}
+}
+
+func TestMaskStaffOrderPayment(t *testing.T) {
+	payment := Payment{ID: "pay", Version: 2, Amount: 120000, Currency: "RUB", Status: "pending", URL: "https://payments.example.invalid/demo"}
+	view := map[string]any{
+		"passengers": []checkout.Passenger{},
+		"services":   []map[string]any{},
+		"payment":    payment,
+	}
+	maskStaffOrder(view)
+	payment.URL = ""
+	if view["payment"] != payment {
+		t.Fatal("маскирование должно убрать только ссылку на оплату")
+	}
 }

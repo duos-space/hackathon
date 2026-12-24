@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
 import { ChevronLeft, FileText, Hotel, Ticket } from 'lucide-react'
 import { readOriginal } from '@/api/original'
+import { cancellationUnavailable, price } from '@/features/checkout/rules'
 import type { Actions } from './StaffScreen'
 import { pathId, request, type Page } from './staffApi'
 import {
-  cases, findCase, orders, readCard, search, stages, statuses,
-  type Card, type Original, type Service, type Summary, type SupportCase,
+  cases, findCase, orders, readCard, readCases, search, stages, statuses,
+  type Card, type Original, type QueueItem, type Service, type Summary, type SupportCase,
 } from './tripData'
 
 function DocumentPreview({ file, close }: { file: Blob | string; close: () => void }) {
@@ -86,6 +87,7 @@ function CardView({ card, actions, replace }: { card: Card; actions: Actions; re
     {!order ? <p>Заказ пока не создан.</p> : <>
       <h3>Заказ {order.orderId} · {orders[order.status]}</h3>
       <p>Расчет №{order.quote.version} · {(order.quote.totalKopecks / 100).toLocaleString('ru-RU')} ₽</p>
+      {order.canCancel === false && <p>{cancellationUnavailable}</p>}
       {showPrivate && order.documents.length > 0 &&
         <p id="document-warning">Оригинал может раскрыть направление поездки. Открывайте его только для проверки.</p>}
       {editable && <p>Оставьте нужные услуги. Билет игрового маршрута обязателен.</p>}
@@ -106,7 +108,7 @@ function CardView({ card, actions, replace }: { card: Card; actions: Actions; re
               <strong>{!hotel && <span className="block">{order.labels.get(details.passengerId)}</span>}
                 {title} · {serviceId}</strong>
             </label>
-            <p>{statuses[service.status]} · {service.tariff} · {service.cancellationTerms}</p>
+            <p>{statuses[service.status]} · {service.tariff}{order.canCancel !== false && ' · ' + service.cancellationTerms}</p>
             {showPrivate && number && <p>{hotel ? 'Бронь' : 'Билет'} №{number}</p>}
           </div>
           <div>
@@ -126,10 +128,35 @@ function CardView({ card, actions, replace }: { card: Card; actions: Actions; re
   </section>
 }
 
+const refundStatuses = { pending: 'В обработке', checking: 'Проверяем', failed: 'Ошибка возврата', confirmed: 'Возвращен' }
+const paymentReasons = {
+  release_unknown: 'Снятие брони не подтверждено',
+  unknown_operation: 'Срок повтора истек без идентификатора платежа у провайдера',
+  payment_unconfirmed: 'Провайдер не подтвердил оплату',
+}
+
+function CaseDetails({ item }: { item: QueueItem }) {
+  if ('serviceId' in item) return <>
+    <p>Услуга {item.serviceId} · До {new Date(item.deadline).toLocaleString('ru-RU')} по местному времени</p>
+    <p>Попыток оформления {item.attempts.length}</p>
+  </>
+  if ('payment' in item) return <>
+    <p>Платеж {item.payment.paymentId}</p>
+    <p>{paymentReasons[item.payment.reason]}</p>
+  </>
+  const { refund } = item
+  return <>
+    <p>Платеж {refund.paymentId} · Возврат {refund.refundId}</p>
+    <p>Услуги {refund.serviceIds.join(', ')}</p>
+    <strong>{price(refund.amountKopecks)} · {refundStatuses[refund.status]}</strong>
+  </>
+}
+
 export function Trips(actions: Actions) {
   const { run, access } = actions
   const [result, setResult] = useState<Page<Summary> & { filters: URLSearchParams }>()
   const [card, setCard] = useState<Card>()
+  const [queue, setQueue] = useState<Page<QueueItem>>()
   const [snapshot, setSnapshot] = useState(0)
 
   function replace(next: Card) {
@@ -144,7 +171,31 @@ export function Trips(actions: Actions) {
     })
   }
 
+  function loadCases(cursor?: string) {
+    run(async () => setQueue(await readCases(access, cursor)))
+  }
+
+  if (queue) return <section className="staff-panel">
+    <div className="staff-row">
+      <h2>Очередь обращений</h2>
+      <button className="staff-button" onClick={() => setQueue(undefined)}>К поиску поездок</button>
+    </div>
+    {!queue.items.length && <p>Обращений нет.</p>}
+    {queue.items.map(item => <article key={item.caseId}>
+      <h3>Обращение {item.caseId} · {cases[item.status]}</h3>
+      <p>Заказ {item.orderId}</p>
+      <CaseDetails item={item} />
+    </article>)}
+    <div className="staff-row">
+      <button className="staff-button" onClick={() => loadCases()}>Обновить с начала</button>
+      {queue.nextCursor && <button className="staff-button" onClick={() => loadCases(queue.nextCursor)}>
+        Следующая страница обращений
+      </button>}
+    </div>
+  </section>
+
   return <>
+    {!card && <button className="staff-button" onClick={() => loadCases()}>Открыть очередь обращений</button>}
     <form hidden={!!card} className="staff-panel staff-row" onChange={() => setResult(undefined)} onSubmit={event => {
       event.preventDefault()
       const form = new FormData(event.currentTarget)

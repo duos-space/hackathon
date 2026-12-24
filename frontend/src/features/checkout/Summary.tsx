@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import type { Itinerary, Order } from '@/api/order'
+import { editableOrder, type Itinerary, type Order } from '@/api/order'
 import { Button } from '@/components/ui/button'
 import { canPay, canStart, date, deadline, price, resumePaymentUrl } from './rules'
 
@@ -19,28 +19,29 @@ const reasons = {
   already_started: 'Поездка уже началась',
 }
 
-type Props = { order: Order; route: Itinerary; onPay: () => void; onStart: () => void; onDiscard?: () => void }
+type Props = { order: Order; route: Itinerary; onPay: () => void; onResume: () => void; onStart: () => void; onDiscard?: () => void }
 
-export function Summary({ order, route, onPay, onStart, onDiscard }: Props) {
+export function Summary({ order, route, onPay, onResume, onStart, onDiscard }: Props) {
   const { quote, payment, readiness } = order
   const [accepted, setAccepted] = useState(false)
   const [now, setNow] = useState(Date.now)
   const until = deadline(order)
+  const editable = editableOrder(order)
+  const needsRefresh = payment && (order.status === 'draft' || quote.version <= payment.quoteVersion)
   useEffect(() => {
     if (!(until > now)) return
     const timer = window.setTimeout(() => setNow(Date.now()), Math.min(until - Date.now(), 2147483647))
     return () => window.clearTimeout(timer)
   }, [until, now])
-  function resume() {
-    const url = resumePaymentUrl(order, route, Date.now())
-    if (url) window.location.assign(url)
-    else setNow(Date.now())
-  }
   return (
     <section className="order-panel" aria-live="polite">
       <p>Заказ № {order.orderId}</p>
-      <h2>{statuses[order.status]}</h2>
-      {!payment && order.status === 'reserved' && <>
+      <h2>{order.status === 'paying' && payment?.status === 'confirmed'
+        ? 'Проверяем брони перед выпиской' : statuses[order.status]}</h2>
+      {editable && needsRefresh && (
+        <p className="order-note"><strong>{payments.failed}</strong>. Для повторной оплаты обновите все брони и подтвердите новый расчет.</p>
+      )}
+      {editable && !needsRefresh && order.status === 'reserved' && <>
         {quote.changes.map((change, i) => <p className="order-note" key={i}>{change}</p>)}
         {route.totalKopecks !== quote.totalKopecks && <p>При выборе {price(route.totalKopecks)}</p>}
         {quote.validUntil && <p>Расчет действует до {date(quote.validUntil)}</p>}
@@ -54,10 +55,10 @@ export function Summary({ order, route, onPay, onStart, onDiscard }: Props) {
           <p>Форма откроется на сайте провайдера. Не вводите данные настоящей карты.</p>
         </> : <p className="order-note">Бронь истекла или состав и сумма не подтверждены. Обновите все брони.</p>}
       </>}
-      {payment && <>
+      {payment && !editable && <>
         <strong>{payments[payment.status]}</strong>
         {payment.status === 'pending' && (resumePaymentUrl(order, route, now)
-          ? <Button onClick={resume}>Продолжить тестовую оплату</Button>
+          ? <Button onClick={onResume}>Продолжить тестовую оплату</Button>
           : <p className="order-note">Не удалось подтвердить условия оплаты. Обновите заказ.</p>)}
         <dl className="order-pairs">
           <dt>Оплачено</dt><dd>{price(order.paidKopecks)}</dd>

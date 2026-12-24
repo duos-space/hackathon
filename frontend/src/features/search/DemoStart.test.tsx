@@ -1,3 +1,4 @@
+import { createAdventureClient } from '@/api/client'
 import { act, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -16,7 +17,7 @@ afterEach(() => { vi.unstubAllEnvs() })
 function open() {
   const request = vi.fn<typeof fetch>().mockResolvedValueOnce(read(revealed))
   vi.stubGlobal('fetch', guestApi(request))
-  render(<SearchScreen />)
+  render(<SearchScreen client={createAdventureClient()} aboutOpen={false} />)
   return request
 }
 

@@ -19,6 +19,18 @@ export function ownerKey({ accountId, offlineBinding }: Pick<Access, 'accountId'
   return JSON.stringify([accountId, offlineBinding]) + ':'
 }
 
+// Для адресного отзыва до завершения чтения IndexedDB. Метка не дает доступа к копии.
+export function copyOwner(revision: string | null) {
+  if (!revision) return
+  try {
+    const pair = JSON.parse(revision.slice(0, revision.lastIndexOf(']:') + 1))
+    if (!Array.isArray(pair) || pair.length !== 2 || !pair.every(value => typeof value === 'string' && value)) return
+    return { accountId: pair[0] as string, offlineBinding: pair[1] as string }
+  } catch {
+    return
+  }
+}
+
 export function binding(owner: Access) {
   return ownerKey(owner) + owner.until
 }

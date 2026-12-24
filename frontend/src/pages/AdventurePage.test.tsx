@@ -1,3 +1,4 @@
+import { guestFetch } from '@/test/guest'
 import { StrictMode } from 'react'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -19,7 +20,8 @@ function open(state: object) {
     throw new Error('Неожиданный запрос ' + url)
   }).mockResolvedValueOnce(readResponse(state))
   const guestTrip = 'stage' in state && (state.stage === 'travelling' || state.stage === 'finished')
-  vi.stubGlobal('fetch', guestTrip ? guestApi(request) : request)
+  if (guestTrip) vi.stubGlobal('fetch', guestApi(request))
+  else guestFetch(request)
   render(<StrictMode><App /></StrictMode>)
   return request
 }

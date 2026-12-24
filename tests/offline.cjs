@@ -39,6 +39,12 @@ async function check(width, scenario) {
       res.setHeader('Content-Type', 'application/json')
       res.end(JSON.stringify(value))
     }
+    // Продление входа по клику учитывается отдельно от команд игры и заказа.
+    if (path === '/api/v1/session/activity' && req.method === 'POST') {
+      if (signedOut || checkout?.expired) return res.writeHead(401).end()
+      return send({ ...session, accountId: owner, ...checkout?.identity, tripId: checkout ? checkout.tripId : session.tripId,
+        expiresAt: new Date(expires + 10000), idleExpiresAt: new Date(expires) })
+    }
     if (path.startsWith('/api/')) calls.push(req.method + ' ' + path)
     if (game) {
       if (path === '/api/v1/adventure') {
@@ -48,6 +54,7 @@ async function check(width, scenario) {
           return
         }
         res.setHeader('X-Adventure-Generation', 'a'.repeat(43))
+        res.setHeader('X-Adventure-Trip', trip.tripId)
         return send(game)
       }
       if (path === '/api/v1/adventure/advance') {
@@ -236,6 +243,8 @@ async function check(width, scenario) {
     await viewer.close()
     await context.setOffline(true)
     await page.getByText('Справка и поддержка').waitFor()
+    // При истечении сессии профиль открывает окно входа поверх копии.
+    if (await button('Закрыть аккаунт').isVisible()) await button('Закрыть аккаунт').click()
     await button('Проверить связь').waitFor()
     assert.doesNotMatch(await page.locator('main').innerText(), /Ярославль|Выполнено заданий|Разблокировать/)
     assert.equal(await page.locator('input, iframe, summary').count(), 0)
@@ -699,7 +708,7 @@ async function check(width, scenario) {
       const response = viewer.waitForResponse(base + '/api/v1/session')
       await viewer.reload()
       assert.equal((await response).status(), 401)
-      await viewer.getByText(/Для доступа войдите в свой аккаунт/).waitFor()
+      await viewer.getByText(/Для доступа войдите в свой аккаунт|Доступ закрыт/).waitFor()
       await page.waitForFunction(() => !localStorage.getItem('tutu:offline:v1'))
       await page.getByText('Заказ № order-01', { exact: true }).waitFor({ state: 'detached' })
       assert.equal(await button('Начать поездку').count(), 0)

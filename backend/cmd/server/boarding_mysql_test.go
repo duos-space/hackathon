@@ -25,13 +25,16 @@ import (
 
 // Продолжение TestMySQLCheckout после подтверждения оплаты. Имитируем
 // только результат раздельной выписки, без внешних вызовов и списаний.
-func checkBoarding(t *testing.T, db *sql.DB, c repository.Checkout, h *testHolds, id string, request func(string, string, string, string, int, any), now *time.Time, api http.Handler) {
+func checkBoarding(t *testing.T, db *sql.DB, c repository.Checkout, h *testHolds, id string, request func(string, string, string, string, int, any), now *time.Time, api http.Handler, total int64) {
 	exec := func(query string, args ...any) {
 		t.Helper()
 		if _, err := db.ExecContext(t.Context(), query, args...); err != nil {
 			t.Fatal(err)
 		}
 	}
+	exec(`INSERT INTO payments(payment_id,order_id,quote_version,amount_kopecks,provider_id,status,verified_at,next_check)
+ VALUES(?,?,4,?,?,'confirmed',UTC_TIMESTAMP(6),NULL)`, id, id, total, "test-"+id)
+	defer exec("DELETE FROM payments WHERE order_id=?", id)
 	path := "/orders/" + id
 	start := func(code int) {
 		t.Helper()
@@ -43,27 +46,10 @@ func checkBoarding(t *testing.T, db *sql.DB, c repository.Checkout, h *testHolds
 	}
 	start(409)
 	issue := func(i, version int) {
-		s := &h.Services[i]
-		s.Number = inventory.TicketNumber(h.RouteID, h.ID, s.ID, version)
-		s.Status = "issued"
-		kind := "receipt"
-		if s.ID == "hotel" {
-			s.Status = "booked"
-			kind = "voucher"
-		}
-		for j := range s.Segments {
-			s.Segments[j].Status = "issued"
-			s.Segments[j].BoardingAt = nil
-		}
-		s.Documents = nil
-		data, err := json.Marshal(s)
-		if err != nil {
+		if err := h.issueOriginal(i, version); err != nil {
 			t.Fatal(err)
 		}
-		s.Documents = []inventory.ServiceDocument{{ID: s.Number + "-" + kind, Kind: kind, Version: version, Content: "ДЕМО\n" + string(data)}}
-		if s.Access == "boarding" {
-			s.Documents = append(s.Documents, inventory.ServiceDocument{ID: s.Number + "-admission", Kind: "admission", Version: version, Content: "ДЕМО. Допуск " + s.Number})
-		}
+		s := &h.Services[i]
 		if version == 1 {
 			if s.ID == "hotel" {
 				exec("UPDATE hotel_stays SET booking_number=? WHERE order_id=?", s.Number, id)
@@ -76,6 +62,7 @@ func checkBoarding(t *testing.T, db *sql.DB, c repository.Checkout, h *testHolds
 		issue(i, 1)
 	}
 	exec("UPDATE services SET status=IF(service_id='hotel','booked','issued') WHERE order_id=?", id)
+	exec("UPDATE issuance_jobs SET phase='done',confirmed_at=UTC_TIMESTAMP(6) WHERE order_id=?", id)
 	exec("UPDATE account_trips SET order_status='complete' WHERE order_id=?", id)
 	game := &h.Services[0]
 	dep := game.Segments[0].Departure
@@ -183,7 +170,7 @@ func checkBoarding(t *testing.T, db *sql.DB, c repository.Checkout, h *testHolds
 	fileID := strings.Split(old, "/")[4]
 	checkAccess := func(want error) {
 		t.Helper()
-		file, err := c.CheckedOrder(t.Context(), token, id, fileID, 1)
+		file, err := (repository.Billing{Checkout: c}).CheckedOrder(t.Context(), token, id, fileID, 1)
 		if !errors.Is(err, want) || want == nil && file != content || want != nil && file != nil {
 			t.Fatal("проверка прав на оригинал", err)
 		}
@@ -199,7 +186,7 @@ func checkBoarding(t *testing.T, db *sql.DB, c repository.Checkout, h *testHolds
 	exec("UPDATE accounts SET permissions=JSON_ARRAY('view') WHERE id=?", outsider)
 	checkAccess(model.ErrForbidden)
 	start(409)
-	event := *now
+	event := time.Now().UTC()
 	game.Segments[0].BoardingAt = &event
 	current := read()
 	if r := current.Readiness; !r.CanStart || r.Boarding != "event" {
@@ -251,8 +238,8 @@ func checkBoarding(t *testing.T, db *sql.DB, c repository.Checkout, h *testHolds
 	}
 	request("GET", "/staff/cases", "", "", 403, nil)
 	request("GET", "/staff/trips?period=current", "", "", 403, nil)
-	cases, err := c.BoardingCases(t.Context(), token, "")
-	if err != nil || len(cases.Items) != 1 || cases.Items[0]["caseId"] != failed.Services[0].CaseID {
+	cases, err := (repository.Issuance{Accounts: c.Accounts}).Cases(t.Context(), token, "")
+	if err != nil || len(cases.Items) != 1 || cases.Items[0].ID != failed.Services[0].CaseID {
 		t.Fatal("очередь поддержки", err)
 	}
 	h.scenario = ""
@@ -384,9 +371,9 @@ func checkBoarding(t *testing.T, db *sql.DB, c repository.Checkout, h *testHolds
 	}
 }
 
-func checkStaffCard(t *testing.T, api http.Handler, h *testHolds, cookie, path, original string, permissions func(string)) {
+func staffReader(t *testing.T, api http.Handler, cookie string) func(string, int, any) string {
 	t.Helper()
-	get := func(url string, want int, out any) string {
+	return func(url string, want int, out any) string {
 		t.Helper()
 		r := httptest.NewRequest("GET", "https://test.local/api/v1"+url, nil)
 		r.AddCookie(&http.Cookie{Name: "account_session", Value: cookie})
@@ -402,6 +389,11 @@ func checkStaffCard(t *testing.T, api http.Handler, h *testHolds, cookie, path, 
 		}
 		return w.Body.String()
 	}
+}
+
+func checkStaffCard(t *testing.T, api http.Handler, h *testHolds, cookie, path, original string, permissions func(string)) {
+	t.Helper()
+	get := staffReader(t, api, cookie)
 	search := "/staff/trips?period=current&orderId=" + strings.TrimPrefix(path, "/orders/")
 	var page model.Page[service.TripSummary]
 	get("/staff/trips?period=current&orderId=a%26b", 200, &page)
@@ -420,6 +412,7 @@ func checkStaffCard(t *testing.T, api http.Handler, h *testHolds, cookie, path, 
 		t.Fatal("не найдена карточка")
 	}
 	var card struct {
+		Payment    repository.Payment
 		Documents  []checkout.Document
 		Passengers []checkout.Passenger
 		Consents   []checkout.ConsentRecord
@@ -436,7 +429,11 @@ func checkStaffCard(t *testing.T, api http.Handler, h *testHolds, cookie, path, 
 		t.Fatal("оригинал не доступен из карточки")
 	}
 	h.beforeLookup = func() { permissions(`["view"]`) }
+	card.Payment = repository.Payment{}
 	masked := get(path, 200, &card)
+	if card.Payment.Status != "confirmed" || strings.Contains(masked, "checkoutUrl") {
+		t.Fatal("нет статуса платежа без ссылки на оплату")
+	}
 	if len(card.Documents) != 0 || len(card.Consents) != 0 || len(card.Passengers) == 0 || card.Passengers[0].DisplayName != "Пассажир №1" || strings.Contains(masked, "ticketNumber") || strings.Contains(masked, "bookingNumber") {
 		t.Fatal("нет маскирования после отзыва protected")
 	}
@@ -446,4 +443,29 @@ func checkStaffCard(t *testing.T, api http.Handler, h *testHolds, cookie, path, 
 	for _, url := range []string{search, tripURL, path, original} {
 		get(url, 403, nil)
 	}
+}
+
+func (h *testHolds) issueOriginal(i, version int) error {
+	s := &h.Services[i]
+	s.Number = inventory.TicketNumber(h.RouteID, h.ID, s.ID, version)
+	s.Status = "issued"
+	kind := "receipt"
+	if s.ID == "hotel" {
+		s.Status = "booked"
+		kind = "voucher"
+	}
+	for j := range s.Segments {
+		s.Segments[j].Status = "issued"
+		s.Segments[j].BoardingAt = nil
+	}
+	s.Documents = nil
+	data, err := json.Marshal(s)
+	if err != nil {
+		return err
+	}
+	s.Documents = []inventory.ServiceDocument{{ID: s.Number + "-" + kind, Kind: kind, Version: version, Content: "ДЕМО\n" + string(data)}}
+	if s.Access == "boarding" {
+		s.Documents = append(s.Documents, inventory.ServiceDocument{ID: s.Number + "-admission", Kind: "admission", Version: version, Content: "ДЕМО. Допуск " + s.Number})
+	}
+	return nil
 }

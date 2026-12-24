@@ -1,3 +1,4 @@
+import { z } from 'zod'
 import { isText, parseAdventure, type Journey } from '@/api/adventure'
 import type { StaffContext } from './StaffAccess'
 import { findInPages, page, pathId, request } from './staffApi'
@@ -19,15 +20,33 @@ export type Service = {
     passengerId: string; carrier: string; ticketNumber?: string; segments: { from: string; to: string }[]
   }
 }
-export type SupportCase = {
-  caseId: string; orderId: string; serviceId: string; deadline: string
-  status: keyof typeof cases; attempts: unknown[]
+const id = z.string().min(1)
+const caseFields = {
+  caseId: id, orderId: id, status: z.enum(['open', 'in_progress', 'closed']),
+  attempts: z.array(z.unknown()), replacements: z.array(z.unknown()),
 }
+const serviceCase = z.strictObject({ ...caseFields, serviceId: id, deadline: z.iso.datetime({ offset: true }) })
+const paymentCase = z.strictObject({
+  ...caseFields,
+  payment: z.strictObject({
+    paymentId: id, reason: z.enum(['release_unknown', 'unknown_operation', 'payment_unconfirmed']),
+  }),
+})
+const supportCase = z.union([serviceCase, paymentCase, z.strictObject({
+  ...caseFields,
+  refund: z.strictObject({
+    refundId: id, paymentId: id, amountKopecks: z.int().nonnegative(),
+    serviceIds: z.array(id).min(1).refine(ids => new Set(ids).size === ids.length),
+    status: z.enum(['pending', 'checking', 'failed', 'confirmed']),
+  }),
+})])
+export type SupportCase = z.infer<typeof serviceCase>
+export type QueueItem = z.infer<typeof supportCase>
 export type Original = { documentId: string; serviceId: string; version: number }
 type Order = {
   orderId: string; tripId: string; status: keyof typeof orders
   quote: { version: number; totalKopecks: number }
-  paidKopecks: number; payment?: unknown; gameServiceId: string; services: Service[]
+  canCancel?: boolean; paidKopecks: number; payment?: unknown; gameServiceId: string; services: Service[]
   passengers: { passengerId: string; displayName: string }[]; documents: Original[]
 }
 type Trip = { tripId: string; orderId?: string; adventure: Journey }
@@ -78,6 +97,7 @@ export async function readCard(access: StaffContext, tripId: string, response?: 
   if (trip.orderId === undefined) return { trip }
   const order: Order = await (await request(access, '/orders/' + pathId(trip.orderId))).json()
   if (order?.orderId !== trip.orderId || order.tripId !== tripId || !Object.hasOwn(orders, order.status) ||
+      (order.canCancel !== undefined && typeof order.canCancel !== 'boolean') ||
       !positive(order.quote?.version) || !positive(order.quote.totalKopecks) ||
       !Array.isArray(order.services) || !order.services.every(validService) ||
       !order.services.some(service => service.serviceId === order.gameServiceId) ||
@@ -97,14 +117,20 @@ export async function readCard(access: StaffContext, tripId: string, response?: 
   return { trip, order: {
     tripId, orderId: order.orderId, status: order.status, gameServiceId: order.gameServiceId, services,
     quote: { version: order.quote.version, totalKopecks: order.quote.totalKopecks },
-    paidKopecks: order.paidKopecks, paymentStarted: order.payment !== undefined,
+    canCancel: order.canCancel, paidKopecks: order.paidKopecks, paymentStarted: order.payment !== undefined,
     labels: passengerLabels(order, privateAccess), documents: privateAccess ? order.documents : [],
   } }
 }
 
-export function findCase(access: StaffContext, orderId: string, service: Service) {
-  return findInPages<SupportCase>(access, '/staff/cases', item =>
-    isText(item?.caseId) && isText(item.serviceId) && isText(item.orderId) && Array.isArray(item.attempts) &&
-    Object.hasOwn(cases, item.status) && isText(item.deadline) && Number.isFinite(Date.parse(item.deadline)),
-  item => item.caseId === service.caseId && item.orderId === orderId && item.serviceId === service.serviceId)
+const validCase = (item: QueueItem) => supportCase.safeParse(item).success
+
+export function readCases(access: StaffContext, cursor?: string) {
+  return page(access, '/staff/cases' + (cursor ? '?' + new URLSearchParams({ cursor }) : ''), validCase)
+}
+
+export async function findCase(access: StaffContext, orderId: string, service: Service) {
+  const match = await findInPages(access, '/staff/cases', validCase,
+    item => 'serviceId' in item && item.caseId === service.caseId &&
+      item.orderId === orderId && item.serviceId === service.serviceId)
+  if (match && 'serviceId' in match) return match
 }

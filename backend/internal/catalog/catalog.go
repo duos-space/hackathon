@@ -32,10 +32,11 @@ type Version struct {
 }
 
 type dataset struct {
-	Dictionaries model.Dictionaries   `json:"dictionaries"`
-	Demo         model.Search         `json:"demo"`
-	Offers       []model.CatalogOffer `json:"offers"`
-	Routes       []model.CatalogRoute `json:"routes"`
+	SearchUpgradeFrom string               `json:"searchUpgradeFrom,omitempty"`
+	Dictionaries      model.Dictionaries   `json:"dictionaries"`
+	Demo              model.Search         `json:"demo"`
+	Offers            []model.CatalogOffer `json:"offers"`
+	Routes            []model.CatalogRoute `json:"routes"`
 }
 
 type coordinateInput struct {
@@ -50,8 +51,9 @@ func (c coordinateInput) valid() bool {
 // Для обязательных полей с допустимым нулем отличаем число от пропуска и null.
 func (d *dataset) decode(raw []byte) error {
 	var input struct {
-		Dictionaries model.Dictionaries `json:"dictionaries"`
-		Routes       []struct {
+		SearchUpgradeFrom string             `json:"searchUpgradeFrom,omitempty"`
+		Dictionaries      model.Dictionaries `json:"dictionaries"`
+		Routes            []struct {
 			model.CatalogRoute
 			Origin coordinateInput `json:"origin"`
 			Points []struct {
@@ -80,6 +82,7 @@ func (d *dataset) decode(raw []byte) error {
 	if input.Demo.Children == nil {
 		return errors.New("демоанкета: укажите children")
 	}
+	d.SearchUpgradeFrom = input.SearchUpgradeFrom
 	d.Dictionaries = input.Dictionaries
 	d.Routes = make([]model.CatalogRoute, len(input.Routes))
 	for i, route := range input.Routes {
@@ -173,6 +176,15 @@ func (c *Catalog) CurrentVersion() string {
 		return ""
 	}
 	return c.current
+}
+
+// SearchVersion меняет только явно замененное расписание. Произвольные
+// обновления каталога не снимают закрепление версии за сессией.
+func (c *Catalog) SearchVersion(id string) string {
+	if c.HasVersion(id) && c.Ready() && c.versions[c.current].data.SearchUpgradeFrom == id {
+		return c.current
+	}
+	return id
 }
 
 func (c *Catalog) HasVersion(id string) bool {

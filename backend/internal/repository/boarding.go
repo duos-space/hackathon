@@ -54,12 +54,10 @@ func (p Profile) inspect(o order, q *probe) (checkout.Inspection, error) {
 	if current == nil || !q.matches(o) || current.generation != q.generation {
 		return empty, model.ErrRevisionConflict
 	}
-	clock := p.games.BoardingTime
-	if clock == nil {
-		clock = time.Now
-	}
-	now := clock().UTC().Truncate(time.Microsecond)
-	remote := q.booking.VerifiedServices(o.Trip, o.BookingID, now)
+	now := p.games.now().UTC().Truncate(time.Microsecond)
+	// Время расписания может быть зафиксировано для демо. Симулятор
+	// ставит фактическую метку посадки, проверяем ее по реальным часам.
+	remote := q.booking.VerifiedServices(o.Trip, o.BookingID, time.Now())
 	if q.unavailable || o.Session.State.RouteID != o.Trip.RouteID {
 		remote = nil
 	}
@@ -83,7 +81,10 @@ func (p Profile) inspect(o order, q *probe) (checkout.Inspection, error) {
 		switch record.status {
 		case "cancelled", "used":
 			err = p.revoke(o.OrderID, id, now)
-		case "issued", "booked", "cancelling":
+		case "cancelling":
+			// Пока отмена не подтверждена, оригинал закрыт, а сверку
+			// выполняет обработчик отмены. Не создаем второе обращение.
+		case "issued", "booked":
 			c.Verification = "invalid"
 			if q.unavailable {
 				c.Verification = "unknown"
@@ -102,7 +103,7 @@ func (p Profile) inspect(o order, q *probe) (checkout.Inspection, error) {
 				var docs []checkout.Document
 				var valid bool
 				docs, valid, err = p.saveOriginals(o, id, record, s, now)
-				if valid && record.status != "cancelling" {
+				if valid {
 					for i, leg := range s.Segments {
 						if leg.Status == "used" {
 							c.UsedSegments[i] = true
@@ -123,8 +124,6 @@ func (p Profile) inspect(o order, q *probe) (checkout.Inspection, error) {
 					c.Verification = "valid"
 					c.Remote = s
 					files = append(files, docs...)
-				} else if valid {
-					c.Verification = "pending"
 				}
 			}
 		case "waiting", "issuing", "reserved", "draft":
@@ -143,6 +142,16 @@ func (p Profile) inspect(o order, q *probe) (checkout.Inspection, error) {
 			result.Readiness.Reasons = append(result.Readiness.Reasons, "verification_failed")
 		}
 		result.FailedService = "ticket-" + o.Trip.Slots[0].ID
+	}
+	if result.Readiness.CanStart {
+		paid, err := p.issuedAndPaid(o)
+		if err != nil {
+			return empty, err
+		}
+		if !paid {
+			result.Readiness.CanStart = false
+			result.Readiness.Reasons = append(result.Readiness.Reasons, "verification_failed")
+		}
 	}
 	result.Documents = append(result.Documents, files...)
 	if err = p.recordInspection(o, result); err != nil {
@@ -207,7 +216,7 @@ func (p Profile) serviceRecords(o order) (map[string]serviceRecord, error) {
 func (r serviceRecord) matches(o order, id string, s inventory.ReservedService) bool {
 	// Поставщик подтверждает использование последнего участка или проживания.
 	used := s.Status == "used" && (id == "hotel" && r.status == "booked" || id != "hotel" && r.status == "issued")
-	if r.number == "" || r.status != "cancelling" && r.status != s.Status && !used {
+	if r.number == "" || r.status != s.Status && !used {
 		return false
 	}
 	if id == "hotel" {
@@ -270,8 +279,10 @@ func (p Profile) saveOriginals(o order, id string, r serviceRecord, s inventory.
 		return nil, false, nil
 	}
 	if r.number != s.Number {
-		// Разрешен только подтвержденный обмен того же билета.
-		if id == "hotel" || version <= max(1, latest) || r.number != inventory.TicketNumber(o.Trip.RouteID, o.BookingID, s.ID, max(1, latest)) {
+		// После восстановления выписки локальный номер уже может быть
+		// обмененным, хотя оригиналы еще ни разу не загружались.
+		previous := inventory.TicketVersion(o.Trip.RouteID, o.BookingID, s.ID, r.number)
+		if id == "hotel" || previous == 0 || version <= previous || latest != 0 && previous != latest {
 			return nil, false, nil
 		}
 		if _, err = p.tx.ExecContext(p.ctx, "UPDATE tickets SET ticket_number=? WHERE order_id=? AND service_id=?", s.Number, o.OrderID, id); err != nil {

@@ -35,7 +35,7 @@ afterEach(() => {
 
 function setup(position = 0) {
   vi.useFakeTimers()
-  vi.setSystemTime(new Date(trip.updatedAt))
+  vi.setSystemTime(Date.parse(session.idleExpiresAt) - 3_600_000)
   vi.stubGlobal('WebSocket', Socket)
   vi.stubGlobal('location', new URL('https://nomads.devs.li/?search'))
   const server = {
@@ -483,7 +483,9 @@ it.each([trip.tripId, 'trip-02'])('при отказе по поездке св�
   const owner = { ...session, until: Date.parse(session.idleExpiresAt) }
   localStorage.setItem(storage.marker, storage.binding(owner) + ':revision')
   const listener = vi.fn()
-  window.addEventListener('account-expired', listener)
+  const logout = vi.fn()
+  window.addEventListener('account-expired', logout)
+  window.addEventListener('offline-owner-changed', listener)
   vi.spyOn(storage, 'readCopy').mockResolvedValue({
     owner, files: [], savedAt: Date.now(),
     trip: { ...trip, tripId, adventure: parseAdventure(trip.adventure) as Journey },
@@ -492,9 +494,11 @@ it.each([trip.tripId, 'trip-02'])('при отказе по поездке св�
     server.positionStatus = 403
     await client.load()
     await vi.advanceTimersByTimeAsync(0)
+    expect(logout).not.toHaveBeenCalled()
     expect(listener).toHaveBeenCalledTimes(tripId === trip.tripId ? 1 : 0)
   } finally {
-    window.removeEventListener('account-expired', listener)
+    window.removeEventListener('account-expired', logout)
+    window.removeEventListener('offline-owner-changed', listener)
     localStorage.removeItem(storage.marker)
     client.dispose()
   }
@@ -844,5 +848,20 @@ it.each(['queued', 'rejected'])('при возврате во время finish 
   expect(state().adventure?.stage).toBe('travelling')
   expect(calls().slice(-4)).toEqual(reads)
   expect(calls().filter(path => path.endsWith('/finish'))).toHaveLength(mode === 'queued' ? 0 : 1)
+  client.dispose()
+})
+
+it('при смене профиля закрывает подписку и сбрасывает позицию прежней поездки', async () => {
+  const { client, state, calls } = setup(2)
+  await client.load()
+  const before = calls()
+  expect(state().tracking).toBeDefined()
+  client.forget()
+  expect(Socket.all[0]!.close).toHaveBeenCalledTimes(1)
+  expect(state()).toMatchObject({ adventure: undefined, tracking: undefined, positionTime: undefined })
+  document.dispatchEvent(new Event('visibilitychange'))
+  client.reconnect()
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(calls()).toEqual(before)
   client.dispose()
 })

@@ -1,7 +1,8 @@
+import { guestFetch } from '@/test/guest'
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 import { App } from '@/App'
-import { form, guestApi, journey, readResponse } from '@/test/adventure'
+import { form, journey, readResponse } from '@/test/adventure'
 import { WinterBackground } from './WinterBackground'
 
 function start(reduced = false) {
@@ -136,7 +137,7 @@ it('при сокращении движения загружает только
 it('сохраняет фокус, бюджет и состояние анкеты при смене фона', async () => {
   vi.useFakeTimers()
   const request = vi.fn().mockResolvedValueOnce(readResponse(form))
-  vi.stubGlobal('fetch', request)
+  guestFetch(request)
   window.history.replaceState(null, '', '/?search')
   try {
     await act(async () => { render(<App />) })
@@ -157,7 +158,9 @@ it('сохраняет фокус, бюджет и состояние анкет
 })
 
 it.each(['travelling', 'finished'] as const)('оставляет статичный фон на этапе %s', async stage => {
-  vi.stubGlobal('fetch', guestApi(vi.fn().mockResolvedValueOnce(readResponse(journey(stage, 5)))))
+  const snapshot = readResponse(journey(stage, 5))
+  snapshot.headers.set('X-Adventure-Trip', 'guest')
+  guestFetch(vi.fn().mockResolvedValueOnce(snapshot))
   window.history.replaceState(null, '', '/?search')
   try {
     await act(async () => { render(<App />) })

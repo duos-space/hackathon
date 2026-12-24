@@ -580,6 +580,25 @@ paths:
         '409': { $ref: '#/components/responses/Conflict' }
         '422': { $ref: './openapi.yaml#/components/responses/Invalid' }
         '503': { $ref: './openapi.yaml#/components/responses/Unavailable' }
+  /api/v1/payments/notifications:
+    post:
+      operationId: notifyPayment
+      summary: Запросить проверку ожидающих операций у провайдера
+      description: Принимает до 64 КиБ. Данные уведомления не подтверждают оплату и не изменяют заказ.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [type, event]
+              properties:
+                type: { type: string, enum: [notification] }
+                event: { type: string, enum: [payment.succeeded, payment.canceled, refund.succeeded] }
+      responses:
+        '200': { description: Сигнал принят без возврата данных заказа }
+        '422': { $ref: './openapi.yaml#/components/responses/Invalid' }
   /api/v1/orders/{orderId}/payments:
     post:
       operationId: startPayment
@@ -611,6 +630,7 @@ paths:
   /api/v1/orders/{orderId}/cancellations:
     post:
       operationId: cancelServices
+      description: Владелец передает версию оплаченного заказа и уникальные услуги. Ответ отражает текущий статус. Повтор не дублирует отмену. Возврат суммы строки начинается после подтверждения поставщика.
       summary: Отменить указанные услуги до использования и начать возврат
       parameters:
         - { name: orderId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
@@ -698,7 +718,7 @@ paths:
   /api/v1/staff/cases:
     get:
       operationId: listCases
-      description: Возвращать согласованные replacements для открытых обращений только при наличии view и reissue. В остальных случаях массив пуст.
+      description: Страница объединяет обращения по выписке, проверке посадки, возвратам и платежам. Для проверки посадки передаются serviceId, deadline и пустые массивы attempts и replacements. Возвращать согласованные replacements для открытых обращений только при наличии view и reissue. В остальных случаях массив пуст.
       summary: Получить очередь обращений поддержки
       parameters:
         - { $ref: '#/components/parameters/Cursor' }
@@ -717,7 +737,7 @@ paths:
   /api/v1/staff/cases/{caseId}/actions:
     post:
       operationId: handleCase
-      description: Для replace повторно проверить права, обращение, услугу, согласование и срок replacementId. Чужая или утратившая силу замена дает 409 action_unavailable без изменения заказа.
+      description: Для обращений по проверке посадки действия по выписке недоступны. В финансовом обращении refund ставит на сверку ранее отклоненный возврат с известным внешним ID. Для replace повторно проверить права, обращение, услугу, согласование и срок replacementId. Чужая или утратившая силу замена дает 409 action_unavailable без изменения заказа.
       summary: Выполнить разрешенное действие по обращению
       parameters:
         - { name: caseId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
@@ -735,6 +755,47 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Case' }
+        '401': { $ref: '#/components/responses/Authentication' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: './openapi.yaml#/components/responses/Invalid' }
+        '503': { $ref: './openapi.yaml#/components/responses/Unavailable' }
+  /api/v1/staff/payment-cases:
+    get:
+      operationId: listPaymentCases
+      description: Требуется view. До 50 обращений по возрастанию caseId.
+      summary: Получить платежные обращения
+      parameters:
+        - { $ref: '#/components/parameters/Cursor' }
+      responses:
+        '200':
+          description: Актуальное состояние
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PaymentCases' }
+        '401': { $ref: '#/components/responses/Authentication' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: './openapi.yaml#/components/responses/Invalid' }
+        '503': { $ref: './openapi.yaml#/components/responses/Unavailable' }
+  /api/v1/staff/payment-cases/{caseId}/actions:
+    post:
+      operationId: handlePaymentCase
+      description: Требуются view и edit. Взять свободное обращение или закрыть свое после подтверждения результата операции. При отзыве любого из этих прав незакрытые платежные обращения возвращаются в open с сохранением resolved.
+      summary: Взять в работу или закрыть платежное обращение
+      parameters:
+        - { name: caseId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
+        - { $ref: '#/components/parameters/Key' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PaymentCaseCommand' }
+      responses:
+        '200':
+          description: Актуальное состояние
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PaymentCase' }
         '401': { $ref: '#/components/responses/Authentication' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '409': { $ref: '#/components/responses/Conflict' }
@@ -1184,7 +1245,7 @@ components:
       required: [quoteVersion, serviceIds]
       properties:
         quoteVersion: { $ref: '#/components/schemas/Version' }
-        serviceIds: { type: array, minItems: 1, uniqueItems: true, items: { $ref: '#/components/schemas/Id' } }
+        serviceIds: { type: array, minItems: 1, uniqueItems: true, items: { type: string, minLength: 1, maxLength: 64, pattern: '^\S(.*\S)?$' } }
     Edit:
       type: object
       additionalProperties: false
@@ -1242,7 +1303,11 @@ components:
         amountKopecks: { $ref: '#/components/schemas/OrderAmount' }
         currency: { type: string, enum: [RUB] }
         status: { type: string, enum: [pending, checking, failed, confirmed, refund_pending, partially_refunded, refunded] }
-        checkoutUrl: { type: string, format: uri, pattern: '^https://' }
+        checkoutUrl:
+          type: string
+          format: uri
+          pattern: '^https://'
+          description: Только для pending после проверки всех броней у поставщика перед выдачей ссылки. При неизвестном состоянии брони поле отсутствует.
     Refund:
       type: object
       additionalProperties: false
@@ -1386,6 +1451,9 @@ components:
         documents: { type: array, uniqueItems: true, items: { $ref: '#/components/schemas/Document' } }
         payment: { $ref: '#/components/schemas/Payment' }
         refunds: { type: array, uniqueItems: true, items: { $ref: '#/components/schemas/Refund' } }
+        canCancel:
+          type: boolean
+          description: Допуск к отмене на уровне оплаченного заказа. Для синтетической оплаты всегда false. Для каждой услуги дополнительно проверяются ее статус и использование.
         paidKopecks: { $ref: '#/components/schemas/Money' }
         refundedKopecks: { $ref: '#/components/schemas/Money' }
         balanceKopecks: { $ref: '#/components/schemas/Money' }
@@ -1417,11 +1485,51 @@ components:
         replacementId: { $ref: '#/components/schemas/Id' }
         description: { $ref: '#/components/schemas/Id' }
         validUntil: { $ref: '#/components/schemas/Time' }
+    PaymentCaseCommand:
+      type: object
+      additionalProperties: false
+      required: [action]
+      properties:
+        action: { type: string, enum: [claim, close] }
+    PaymentCase:
+      type: object
+      additionalProperties: false
+      required: [caseId, orderId, reason, occurredAt, status, resolved, mine]
+      properties:
+        caseId: { $ref: '#/components/schemas/Id' }
+        orderId: { $ref: '#/components/schemas/Id' }
+        reason: { type: string, enum: [payment_unconfirmed, refund_unconfirmed, release_unknown, unknown_operation] }
+        occurredAt: { $ref: '#/components/schemas/Time' }
+        status: { type: string, enum: [open, in_progress, closed] }
+        resolved: { type: boolean, description: Подтвержден результат исходной операции }
+        mine: { type: boolean, description: Обращение назначено текущему сотруднику }
+    PaymentCases:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items: { type: array, maxItems: 50, uniqueItems: true, items: { $ref: '#/components/schemas/PaymentCase' } }
+        nextCursor: { $ref: '#/components/schemas/Id' }
     Case:
       type: object
       additionalProperties: false
-      required: [caseId, orderId, serviceId, deadline, status, attempts, replacements]
+      required: [caseId, orderId, status, attempts, replacements]
+      oneOf:
+        - required: [serviceId, deadline]
+          not: { anyOf: [{ required: [payment] }, { required: [refund] }] }
+        - required: [refund]
+          not: { anyOf: [{ required: [serviceId] }, { required: [deadline] }] }
+        - required: [payment]
+          not: { anyOf: [{ required: [serviceId] }, { required: [deadline] }] }
       properties:
+        payment:
+          type: object
+          additionalProperties: false
+          required: [paymentId, reason]
+          properties:
+            paymentId: { $ref: '#/components/schemas/Id' }
+            reason: { type: string, enum: [release_unknown, unknown_operation, payment_unconfirmed] }
+        refund: { $ref: '#/components/schemas/Refund' }
         caseId: { $ref: '#/components/schemas/Id' }
         orderId: { $ref: '#/components/schemas/Id' }
         serviceId: { $ref: '#/components/schemas/Id' }

@@ -39,7 +39,7 @@ func TestOnlyCompleteTrips(t *testing.T) {
 		"outbound time":     func(o *inventory.Option) { o.Segments[0].Arrival = o.Segments[0].Arrival.Add(time.Second) },
 		"sold room":         func(o *inventory.Option) { o.Nights[1].Available = false },
 		"missing night":     func(o *inventory.Option) { o.Nights = o.Nights[1:] },
-		"night gap":         func(o *inventory.Option) { o.Nights[1].Date = "2026-12-26" },
+		"night gap":         func(o *inventory.Option) { o.Nights[1].Date = "2026-12-28" },
 		"room capacity":     func(o *inventory.Option) { o.Nights[1].MaxChildren = 0 },
 		"missing rate":      func(o *inventory.Option) { o.NightRates = o.NightRates[:3] },
 		"one kopeck": func(o *inventory.Option) {
@@ -105,7 +105,7 @@ func TestFirstAvailableWithTransfers(t *testing.T) {
 	v, _ := a.Catalog.Version(session.CatalogVersion)
 	o := v.Offers()[0]
 	o.DateTo = "2026-12-30"
-	s.DateTo = "2026-12-28"
+	s.DateTo = "2026-12-30"
 	s.MaxTravelMinutes = 180
 	makeDay := func(day int) inventory.Option {
 		options, _ := inventory.Demo(t.Context(), o.RouteID)
@@ -129,7 +129,7 @@ func TestFirstAvailableWithTransfers(t *testing.T) {
 	early, available, late := makeDay(0), makeDay(1), makeDay(2)
 	early.Nights[0].Available = false
 	trip := firstTrip(v, s, o, []inventory.Option{late, early, available})
-	if trip == nil || trip.TravelMinutes != 180 || trip.Nights[0].Date != "2026-12-25" || trip.Quote.TotalKopecks != 900000 || len(trip.Quote.Lines) != 4 {
+	if trip == nil || trip.TravelMinutes != 180 || trip.Nights[0].Date != "2026-12-27" || trip.Quote.TotalKopecks != 900000 || len(trip.Quote.Lines) != 4 {
 		t.Fatalf("неверный выбор или повторное начисление: %+v", trip)
 	}
 	s.MaxTravelMinutes--

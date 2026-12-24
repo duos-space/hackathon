@@ -2,7 +2,7 @@ import { expect, it, vi } from 'vitest'
 import { parseAdventure } from '@/api/adventure'
 import { readTracking } from '@/api/tripEvents'
 import { layout, localGeometry } from './map'
-import { routes } from '../../../../backend/internal/catalog/data/demo-v1.json'
+import { routes } from '../../../../backend/internal/catalog/data/demo-v2.json'
 import trip from '../../../../docs/api/fixtures/mvp/trip.json'
 
 it.each(['нулевая длина', 'пропущенная точка', 'обратный порядок', 'округление'] as const)(

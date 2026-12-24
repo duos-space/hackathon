@@ -1,3 +1,4 @@
+import { guestFetch } from '@/test/guest'
 import { act, render, screen, within } from '@testing-library/react'
 import { BroadcastChannel } from 'node:worker_threads'
 import userEvent from '@testing-library/user-event'
@@ -20,7 +21,7 @@ it('смена сессии закрывает открытое подтверж
     .mockResolvedValueOnce(readResponse(empty))
     .mockResolvedValueOnce(newSessionResponse())
     .mockResolvedValueOnce(readResponse({ ...single, revision: 1 }, 'b'.repeat(43)))
-  vi.stubGlobal('fetch', request)
+  guestFetch(request)
   window.history.replaceState(null, '', '/?search')
   render(<App />)
   try {
@@ -43,7 +44,7 @@ it('на выдаче отмена не отправляет команду, п�
   const request = vi.fn<typeof fetch>()
     .mockResolvedValueOnce(readResponse(empty))
     .mockResolvedValueOnce(Response.json({ ...form, revision: empty.revision + 1 }))
-  vi.stubGlobal('fetch', request)
+  guestFetch(request)
   window.history.replaceState(null, '', '/?search')
   render(<App />)
   const reset = await screen.findByRole('button', { name: 'Начать заново' })
@@ -74,7 +75,7 @@ async function editOffers(status: number, restored: Response, budget?: string) {
       if (url === '/api/v1/adventure') return confirmed
       throw new Error('Неожиданный запрос ' + url)
     })
-  vi.stubGlobal('fetch', request)
+  guestFetch(request)
   window.history.replaceState(null, '', '/?search')
   render(<App />)
   await user.click(await screen.findByRole('button', { name: 'Изменить условия' }))
@@ -83,6 +84,8 @@ async function editOffers(status: number, restored: Response, budget?: string) {
     await user.clear(input)
     await user.type(input, budget)
   }
+  // Профиль уже проверен. Дальнейшие запросы сессии относятся к восстановлению игры.
+  vi.stubGlobal('fetch', request)
   await user.click(screen.getByRole('button', { name: 'Найти направления' }))
   await user.click(await screen.findByRole('button', { name: 'Обновить данные' }))
   return { user, request }

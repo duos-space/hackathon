@@ -3,7 +3,7 @@ import { revokeUnavailableFiles } from '@/features/offline/sync'
 import { copyRevision, ownerKey } from '@/features/offline/storage'
 import { readOriginal } from './original'
 import {
-  checkout, itinerary, order, payment, session, travellers, trip,
+  checkout, editableOrder, gameOnlySelection, itinerary, order, payment, session, travellers, trip,
   type DocumentInfo, type Itinerary, type Order, type PassengerOptions,
 } from './order'
 
@@ -15,12 +15,15 @@ export type CheckoutState = {
   order?: Order
   options?: PassengerOptions
 }
+export type CheckoutView = CheckoutState | { gameOnly: true; owner: z.infer<typeof session> }
 
 export class CheckoutError extends Error {
   status: number
-  constructor(status: number, message: string) {
+  readonly code?: string
+  constructor(status: number, message: string, code?: string) {
     super(message)
     this.status = status
+    this.code = code
   }
 }
 
@@ -57,7 +60,7 @@ async function request(url: string, signal: AbortSignal, body?: object, generati
       const message = typeof problem?.message === 'string' ? problem.message : ''
       throw new CheckoutError(422, fields.join(' ') || message || 'Проверьте состав группы и согласия.')
     }
-    throw new CheckoutError(response.status, 'Обновите данные поездки.')
+    throw new CheckoutError(response.status, 'Обновите данные поездки.', problem?.code)
   }
   return response
 }
@@ -78,19 +81,23 @@ async function choices(signal: AbortSignal): Promise<PassengerOptions> {
   return { ...conditions, people }
 }
 
-function checkTrip(bound: z.infer<typeof trip>, selection: Selection) {
+function checkTrip(bound: Pick<z.infer<typeof trip>, 'adventure'>, selection: Selection) {
   if (bound.adventure.revision !== selection.revision ||
       bound.adventure.route.destination !== selection.destination) {
     throw new CheckoutError(409, 'Изменилась активная поездка.')
   }
 }
 
-async function withOrder(
-  state: CheckoutState, signal: AbortSignal, url: string, body?: object, rechecking = false,
-): Promise<CheckoutState> {
+async function requestOrder(url: string, signal: AbortSignal, body?: object) {
   const revision = copyRevision()
   const response = await request(url, signal, body)
-  const value = order.parse(await response.json())
+  return { value: order.parse(await response.json()), revision }
+}
+
+async function withOrder(
+  state: CheckoutState, signal: AbortSignal, result: { value: Order; revision: string | null }, rechecking = false,
+): Promise<CheckoutState> {
+  const { value, revision } = result
   if (value.tripId !== state.bound?.tripId ||
       (state.bound.orderId && state.bound.orderId !== value.orderId) ||
       (state.order && value.quote.version < state.order.quote.version)) throw new Error()
@@ -98,24 +105,36 @@ async function withOrder(
     // Не повторяем команду. При еще одной гонке оставляем файлы до новой сверки.
     if (rechecking) throw new CheckoutError(409, 'Копия поездки снова изменилась.')
     return withOrder({ ...state, order: value, bound: { ...state.bound, orderId: value.orderId } },
-      signal, orderPath(value), undefined, true)
+      signal, await requestOrder(orderPath(value), signal), true)
   }
-  const editable = !value.payment && (value.status === 'draft' || value.status === 'reserved')
   return {
     ...state, bound: { ...state.bound, orderId: value.orderId }, order: value,
-    options: editable ? state.options ?? await choices(signal) : undefined,
+    options: editableOrder(value) ? state.options ?? await choices(signal) : undefined,
   }
 }
 
 async function restore(state: CheckoutState, signal: AbortSignal) {
   const id = state.bound?.orderId
   if (!id) return state
-  return withOrder(state, signal, '/orders/' + path(id))
+  return withOrder(state, signal, await requestOrder('/orders/' + path(id), signal))
 }
 
-export async function readCheckout(selection: Selection, signal: AbortSignal, previous?: CheckoutState) {
+export async function readCheckout(selection: Selection, signal: AbortSignal, previous?: CheckoutState): Promise<CheckoutView> {
   const url = '/adventure/itinerary?revision=' + selection.revision
-  const route = itinerary.parse(await (await request(url, signal, undefined, selection.generation)).json())
+  let route
+  try {
+    route = itinerary.parse(await (await request(url, signal, undefined, selection.generation)).json())
+  } catch (error) {
+    // Одного 409 недостаточно, чтобы отличить игру без расчета от устаревшего выбора.
+    if (!(error instanceof CheckoutError) || error.status !== 409 || error.code !== 'action_unavailable') throw error
+    const owner = session.parse(await (await request('/session', signal)).json())
+    if (!owner.tripId || (previous?.owner && previous.owner.accountId !== owner.accountId)) throw error
+    const snapshot = await (await request('/trips/' + path(owner.tripId), signal)).json()
+    const game = gameOnlySelection.safeParse(snapshot)
+    if (!game.success || game.data.tripId !== owner.tripId) throw error
+    checkTrip(game.data, selection)
+    return { gameOnly: true, owner }
+  }
   let owner
   try {
     owner = session.parse(await (await request('/session', signal)).json())
@@ -131,8 +150,12 @@ export async function readCheckout(selection: Selection, signal: AbortSignal, pr
     throw new CheckoutError(409, 'Изменился владелец поездки.')
   }
   const sameSession = previous?.owner && ownerKey(previous.owner) === ownerKey(owner)
-  const tripId = owner.tripId ?? (sameSession ? previous.bound?.tripId : undefined)
-  if (!tripId) return { route, owner }
+  const { tripId } = owner
+  if (!tripId) {
+    // Другая вкладка могла перезапустить игру после чтения маршрута.
+    if (sameSession && previous.bound) throw new CheckoutError(409, 'Изменилась активная поездка.')
+    return { route, owner }
+  }
   const bound = trip.parse(await (await request('/trips/' + path(tripId), signal)).json())
   checkTrip(bound, selection)
   if (bound.tripId !== tripId) throw new Error()
@@ -149,16 +172,35 @@ export async function agree(state: CheckoutState, selection: Selection, mode: 'c
   const current = { ...state, bound, route: bound.itinerary }
   if (bound.orderId) return restore(current, signal)
   if (JSON.stringify(bound.itinerary) !== JSON.stringify(state.route)) return current
-  return withOrder(current, signal, '/trips/' + path(bound.tripId) + '/orders', {
+  const result = await requestOrder('/trips/' + path(bound.tripId) + '/orders', signal, {
     revision, routeVersion: bound.routeVersion, mode,
   })
+  const { value } = result
+  if (mode === 'prepaid' && value.tripId !== bound.tripId) {
+    if (value.payment?.status !== 'confirmed' || value.acceptedVersion !== value.quote.version ||
+        value.payment.quoteVersion !== value.quote.version || value.payment.amountKopecks !== value.quote.totalKopecks ||
+        value.paidKopecks !== value.quote.totalKopecks || value.status !== 'complete') {
+      throw new CheckoutError(409, 'Демозаказ еще не готов.')
+    }
+    const resumed = trip.parse(await (await request('/trips/' + path(value.tripId) + '/resume', signal, {
+      revision, expectedAccountId: state.owner.accountId,
+    }, generation)).json())
+    if (resumed.tripId !== value.tripId || resumed.orderId !== value.orderId ||
+        resumed.routeVersion !== bound.routeVersion || resumed.adventure.revision <= revision ||
+        resumed.adventure.route.destination !== selection.destination) {
+      throw new CheckoutError(409, 'Изменилась активная поездка.')
+    }
+    return withOrder({ ...state, bound: resumed, route: resumed.itinerary }, signal, result)
+  }
+  return withOrder(current, signal, result)
 }
 
 export async function changeOrder(state: CheckoutState, action: 'refresh' | 'cancellations', data: object, signal: AbortSignal) {
   if (!state.order) throw new Error()
-  return withOrder(state, signal, orderPath(state.order) + '/' + action, {
+  const result = await requestOrder(orderPath(state.order) + '/' + action, signal, {
     quoteVersion: state.order.quote.version, ...data,
   })
+  return withOrder(state, signal, result)
 }
 
 export async function pay(value: Order, signal: AbortSignal) {

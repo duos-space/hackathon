@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { routes } from '../../../../backend/internal/catalog/data/demo-v1.json'
+import { routes } from '../../../../backend/internal/catalog/data/demo-v2.json'
 import { layout, localGeometry } from './map'
 import { trainOffset } from './trainOffset'
 

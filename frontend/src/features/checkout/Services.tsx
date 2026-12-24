@@ -27,8 +27,10 @@ export function Services({ order, onCancel, onDownload }: Props) {
   const [confirm, setConfirm] = useState(false)
   const { services, quote, passengers, documents } = order
   const name = (id: string) => passengers.find(p => p.passengerId === id)?.displayName
-  const cancellable = services.filter(s => order.paidKopecks > 0 &&
-    ['waiting', 'issued', 'booked', 'issuing', 'reserved'].includes(s.status) &&
+  const canCancel = order.canCancel !== false && order.paidKopecks > 0 &&
+    ['issuing', 'partial', 'complete'].includes(order.status)
+  const cancellable = services.filter(s => canCancel &&
+    ['waiting', 'issued', 'booked', 'issuing'].includes(s.status) &&
     !('segments' in s.details && s.details.segments.some(segment => segment.status === 'used')))
   const amount = quote.lines.reduce((sum, line) => sum + (cancel.includes(line.serviceId) ? line.totalKopecks : 0), 0)
   function choose(ids: string[]) {
@@ -62,7 +64,8 @@ export function Services({ order, onCancel, onDownload }: Props) {
               <p>{details.guestIds.map(name).filter(Boolean).join(', ')}</p>
               {details.nights.map(n => <p key={n.date + n.room}>{date(n.date)} · номер {n.room} · {price(n.rateKopecks)}</p>)}
             </>}
-            <p>Тариф «{s.tariff}» {line && price(line.baseKopecks)} · {s.cancellationTerms}</p>
+            <p>Тариф «{s.tariff}» {line && price(line.baseKopecks)}
+              {order.canCancel !== false && ' · ' + s.cancellationTerms}</p>
             {line && <b>С учетом сборов и скидок {price(line.totalKopecks)}</b>}
             {s.reservation.status === 'held' && s.reservation.expiresAt && <p>Бронь до {date(s.reservation.expiresAt)}</p>}
             {s.status !== 'cancelled' && s.status !== 'used' && <>

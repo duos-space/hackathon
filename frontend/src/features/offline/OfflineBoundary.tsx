@@ -2,7 +2,7 @@ import { useCallback, useEffect, useEffectEvent, useRef, useState, type ReactNod
 import { CloudDownload, RefreshCw, Trash2 } from 'lucide-react'
 import { atDeadline } from '@/api/session'
 import { Button } from '@/components/ui/button'
-import { accessChannel, binding, clearCopy, copyRevision, marker, ownerKey, readCopy, valid } from './storage'
+import { accessChannel, binding, clearCopy, copyOwner, copyRevision, marker, ownerKey, readCopy, valid } from './storage'
 import { synchronize, type Action, type LostAccess, type Model } from './sync'
 import { Documents } from './Documents'
 import { TripSnapshot } from './TripSnapshot'
@@ -15,13 +15,18 @@ function notifyGame(detail: LostAccess) {
   window.dispatchEvent(new CustomEvent('offline-access-lost', { detail }))
 }
 
-export function OfflineBoundary({ children, mapOpen }: { children: ReactNode; mapOpen: boolean }) {
-  const [mode, setMode] = useState<'app' | 'automatic' | 'offline'>(() =>
-    !navigator.onLine || new URLSearchParams(location.search).has('offline') ? 'offline' : 'app')
-  const open = mode !== 'app'
+export function OfflineBoundary({
+  children, offline = !navigator.onLine || new URLSearchParams(location.search).has('offline'), mapOpen = false,
+}: { children: ReactNode; offline?: boolean; mapOpen?: boolean }) {
+  const [automatic, setAutomatic] = useState(false)
+  const open = offline || automatic
   const [model, setModel] = useState<Model>()
   const pending = useRef<AbortController | null>(null)
   const revocations = useRef<BroadcastChannel | null>(null)
+  // Обновление срока сессии не должно прерывать разблокировку файла.
+  const closeDocument = useCallback(() => {
+    setModel(previous => ({ ...previous, opened: undefined }))
+  }, [])
 
   const run = useCallback((action?: Action, local = false) => {
     pending.current?.abort()
@@ -64,8 +69,8 @@ export function OfflineBoundary({ children, mapOpen }: { children: ReactNode; ma
     let hadCopy = false
     function refresh() {
       // После временного показа копии экран заново прочитает текущий заказ без повтора команд.
-      if (mode === 'automatic' && navigator.onLine) {
-        setMode('app')
+      if (automatic && navigator.onLine) {
+        setAutomatic(false)
         return
       }
       try {
@@ -75,13 +80,14 @@ export function OfflineBoundary({ children, mapOpen }: { children: ReactNode; ma
         setModel({ message: storageError })
       }
     }
-    function offline() {
+    function disconnect() {
+      // Без сохраненной копии игра сама останавливает движение и предлагает восстановление.
       if (open) run()
       else if (!keepMap()) {
         try {
-          if (hadCopy || localStorage.getItem(marker)) setMode('automatic')
+          if (hadCopy || localStorage.getItem(marker)) setAutomatic(true)
         } catch {
-          setMode('automatic')
+          setAutomatic(true)
         }
       }
     }
@@ -95,6 +101,18 @@ export function OfflineBoundary({ children, mapOpen }: { children: ReactNode; ma
       setModel({ message: expired })
     }
     function logout() { forget(expired) }
+    function accountExpired() {
+      // Профиль может получить 401 и отменить синхронизацию до того, как она оповестит соседей.
+      const previous = copyOwner(copyRevision())
+      if (previous) revocations.current?.postMessage(previous)
+      logout()
+    }
+    function revoked() {
+      if (!open) return
+      const revision = copyRevision()
+      if (revision) acceptUpdate(revision)
+      else hide()
+    }
     function resume(event: PageTransitionEvent) { if (event.persisted) refresh() }
     const account = typeof BroadcastChannel === 'function' ? new BroadcastChannel('tutu:account') : null
     if (account) {
@@ -108,8 +126,10 @@ export function OfflineBoundary({ children, mapOpen }: { children: ReactNode; ma
       }
       revocations.current = channel
     }
-    window.addEventListener('account-expired', logout)
-    window.addEventListener('offline', offline)
+    window.addEventListener('account-expired', accountExpired)
+    window.addEventListener('offline-owner-changed', logout)
+    window.addEventListener('offline-files-revoked', revoked)
+    window.addEventListener('offline', disconnect)
     window.addEventListener('online', refresh)
     window.addEventListener('storage', changed)
     window.addEventListener('pagehide', hide)
@@ -120,14 +140,16 @@ export function OfflineBoundary({ children, mapOpen }: { children: ReactNode; ma
       account?.close()
       revocations.current?.close()
       revocations.current = null
-      window.removeEventListener('account-expired', logout)
-      window.removeEventListener('offline', offline)
+      window.removeEventListener('account-expired', accountExpired)
+      window.removeEventListener('offline-owner-changed', logout)
+      window.removeEventListener('offline-files-revoked', revoked)
+      window.removeEventListener('offline', disconnect)
       window.removeEventListener('online', refresh)
       window.removeEventListener('storage', changed)
       window.removeEventListener('pagehide', hide)
       window.removeEventListener('pageshow', resume)
     }
-  }, [forget, mode, open, run])
+  }, [forget, automatic, open, run])
 
   const { copy, session, available = [], message, choices, next } = model ?? {}
   const until = copy && session ? Math.min(copy.owner.until, session.until) : copy?.owner.until ?? session?.until
@@ -205,8 +227,8 @@ export function OfflineBoundary({ children, mapOpen }: { children: ReactNode; ma
       {copy && <>
         <p className="text-sm text-blue-100">Состояние маршрута на {date(Date.parse(copy.trip.updatedAt))}. Движение поезда смоделировано.</p>
         <TripSnapshot trip={copy.trip} />
-        <Documents copy={copy} available={available} opened={model?.opened}
-          onClose={() => setModel(previous => ({ ...previous, opened: undefined }))}
+        <Documents key={copy.files.length} copy={copy} available={available} opened={model?.opened}
+          onClose={closeDocument}
           onAdd={(doc, password) => session && run({ session, add: { doc, password } })} />
       </>}
       <aside className="grid gap-1 text-sm text-blue-100">

@@ -1,0 +1,188 @@
+package inventory
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/duos-space/hackathon/backend/internal/model"
+)
+
+// ErrUnissuedReleased означает, что в проверенной версии не выписано
+// ни одной услуги и у поставщика не осталось действующих резервов.
+var ErrUnissuedReleased = errors.New("комплект снят до первой выписки")
+
+var ErrNotIssued = errors.New("поставщик не оформил услугу")
+
+// IssueService использует один ключ выписки на весь срок обработки услуги.
+// Повтор допускается только после подтверждения отсутствия операции и
+// действующего резерва. Одна граница времени действует на все запросы.
+func (c *Reservations) IssueService(ctx context.Context, t model.Trip, bookingID, serviceID, operationKey, reminderKey, mode string) (string, error) {
+	ids, err := supplierPassengers(t.Slots)
+	if err != nil || !t.ValidQuote() || t.ExpiresAt.IsZero() || len(t.Segments) < 2 ||
+		!supplierID.MatchString(bookingID) || !supplierID.MatchString(operationKey) || bookingID == operationKey {
+		return "", ErrUnavailable
+	}
+	if mode != "first" && mode != "retry" && mode != "clarify" && mode != "check" {
+		return "", ErrUnavailable
+	}
+	if (mode == "retry" || mode == "clarify") && (!supplierID.MatchString(reminderKey) || reminderKey == operationKey || reminderKey == bookingID) {
+		return "", ErrUnavailable
+	}
+	ref := issueRef{trip: t, guests: ids, service: serviceID}
+	if serviceID == "hotel" {
+		ref.remote = serviceID
+	} else {
+		for i, slot := range t.Slots {
+			if serviceID == "ticket-"+slot.ID {
+				ref.remote = "ticket-" + ids[i]
+				ref.slot = slot.ID
+			}
+		}
+		if ref.remote == "" {
+			return "", ErrUnavailable
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	send := func(key, action string) (Booking, error) {
+		post := ctx
+		if action == "issue" {
+			// Даже после долгой проверки резерва оставляем время на контрольный
+			// GET в пределах той же попытки, без повторной команды выписки.
+			deadline, _ := ctx.Deadline()
+			var stop context.CancelFunc
+			post, stop = context.WithTimeout(ctx, time.Until(deadline)/2)
+			defer stop()
+		}
+		b, err := c.operation(post, t.RouteID, key, &bookingCommand{Action: action, BookingID: bookingID, ServiceID: ref.remote})
+		if errors.Is(err, ErrNotIssued) {
+			return Booking{}, ErrNotIssued
+		}
+		if err != nil {
+			// К моменту контрольного GET поставщик мог выписать билет
+			// или снять комплект. Проверяем снимок так же, как ответ POST.
+			if action == "issue" {
+				current, lookupErr := c.operation(ctx, t.RouteID, bookingID, nil)
+				if lookupErr == nil {
+					return current, nil
+				}
+			}
+			return Booking{}, ErrUnavailable
+		}
+		return b, nil
+	}
+	if mode != "first" {
+		b, err := c.bookingOperation(ctx, t.RouteID, operationKey, bookingID, nil)
+		if err == nil {
+			return ref.inspect(b)
+		}
+		if !errors.Is(err, errMissingReservation) {
+			return "", ErrUnavailable
+		}
+		b, err = c.operation(ctx, t.RouteID, bookingID, nil)
+		if err != nil {
+			return "", ErrUnavailable
+		}
+		number, err := ref.inspect(b)
+		if mode == "check" || !errors.Is(err, ErrNotIssued) || !time.Now().Before(t.ExpiresAt) {
+			return number, err
+		}
+		b, err = send(reminderKey, "remind")
+		if err != nil {
+			return "", err
+		}
+		number, err = ref.inspect(b)
+		if mode == "clarify" || !errors.Is(err, ErrNotIssued) {
+			return number, err
+		}
+	}
+	if !time.Now().Before(t.ExpiresAt) {
+		return "", ErrNotIssued
+	}
+	b, err := send(operationKey, "issue")
+	if err != nil {
+		return "", err
+	}
+	return ref.inspect(b)
+}
+
+type issueRef struct {
+	trip                  model.Trip
+	guests                []string
+	service, remote, slot string
+}
+
+// Снимок симулятора под блокировкой маршрута охватывает и те операции,
+// чей ответ не дошел до исполнителя. При отмене выданный номер сохраняется.
+func (r issueRef) released(b Booking) bool {
+	for _, service := range b.Services {
+		if service.Status != "cancelled" && service.Status != "expired" {
+			return false
+		}
+	}
+	return b.Unissued(r.trip)
+}
+
+func (r issueRef) inspect(b Booking) (string, error) {
+	if r.released(b) {
+		return "", ErrUnissuedReleased
+	}
+	t := r.trip
+	if b.Version != t.SupplierVersion || !b.ExpiresAt.Truncate(time.Microsecond).Equal(t.ExpiresAt.Truncate(time.Microsecond)) {
+		return "", ErrUnavailable
+	}
+	var s *ReservedService
+	for i := range b.Services {
+		if b.Services[i].ID == r.remote {
+			if s != nil {
+				return "", ErrUnavailable
+			}
+			s = &b.Services[i]
+		}
+	}
+	if s == nil || s.Price == nil {
+		return "", ErrUnavailable
+	}
+	for _, line := range t.Quote.Lines {
+		if line.ServiceID == r.service && *s.Price != line.BaseKopecks {
+			return "", ErrUnavailable
+		}
+	}
+	used := 0
+	state, kind := "issued", "receipt"
+	if r.remote == "hotel" {
+		state, kind = "booked", "voucher"
+		if s.checkHotel(t, r.guests) != nil {
+			return "", ErrUnavailable
+		}
+	} else {
+		if "ticket-"+s.Passenger != r.remote {
+			return "", ErrUnavailable
+		}
+		if s.Status == "reserved" {
+			if s.checkTicket(t, r.slot) != nil {
+				return "", ErrUnavailable
+			}
+		} else if s.checkRoute(t, r.slot) != nil || !s.validLegs(time.Now()) {
+			return "", ErrUnavailable
+		}
+		var err error
+		used, err = s.usedSegments()
+		if err != nil {
+			return "", err
+		}
+	}
+	if s.Status == "reserved" && s.Number == "" && len(s.Documents) == 0 {
+		return "", ErrNotIssued
+	}
+	// После потери ответа в броне может быть уже обмененный билет.
+	// Проверяем ту же версию оригиналов, что и при посадке.
+	if s.Status != state || !s.originalsMatch(b, kind) || (kind == "voucher" && s.Documents[0].Version != 1) {
+		return "", ErrUnavailable
+	}
+	if used > 0 {
+		return "", &PartialUse{Number: s.Number, Used: used}
+	}
+	return s.Number, nil
+}
