@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { readOriginal } from '@/api/original'
 import { isText } from '@/api/adventure'
 import type { Order as CheckoutOrder } from '@/api/order'
-import { date } from '@/features/checkout/rules'
+import { cancellationUnavailable, date } from '@/features/checkout/rules'
 import { kinds as titles, permitted, type Order as OfflineOrder, type Original as FileInfo } from '@/features/offline/snapshot'
 import { copyRevision } from '@/features/offline/storage'
 import { revokeUnavailableFiles } from '@/features/offline/sync'
@@ -66,6 +66,7 @@ const time = (value: string) => isText(value) && Number.isFinite(Date.parse(valu
 
 function validOrder(data: Order) {
   return Object.hasOwn(orderStatus, data.status) &&
+    (data.canCancel === undefined || typeof data.canCancel === 'boolean') &&
     [data.paidKopecks, data.refundedKopecks, data.balanceKopecks, data.quote.totalKopecks].every(money) &&
     data.quote.totalKopecks > 0 && data.balanceKopecks === data.paidKopecks - data.refundedKopecks &&
     (data.payment === undefined || Object.hasOwn(payments, data.payment.status)) &&
@@ -88,9 +89,9 @@ function validOrder(data: Order) {
       time(d.checkedAt))
 }
 
-type Props = { owner: Owner; tripId: string; orderId: string; earlyDisclosure: boolean; children: ReactNode }
+type Props = { owner: Owner; tripId: string; orderId: string; earlyDisclosure: boolean; cancellationTerms: string; children: ReactNode }
 
-export function OrderDetails({ owner, tripId, orderId, earlyDisclosure, children }: Props) {
+export function OrderDetails({ owner, tripId, orderId, earlyDisclosure, cancellationTerms, children }: Props) {
   const { accountId, offlineBinding } = owner
   const [order, setOrder] = useState<Order>()
   const [failed, setFailed] = useState(false)
@@ -131,6 +132,7 @@ export function OrderDetails({ owner, tripId, orderId, earlyDisclosure, children
       <section className="account-card space-y-3">
         <h3 className="text-xl font-bold">Заказ {orderId} · {orderStatus[order.status]}</h3>
         <p>Стоимость {amount(order.quote.totalKopecks)} · Оплачено {amount(order.paidKopecks)}</p>
+        <p>{order.canCancel === false ? cancellationUnavailable : 'Условия отмены. ' + cancellationTerms}</p>
         {order.payment && <p>{payments[order.payment.status]}</p>}
         {order.readiness.reasons.includes('verification_failed') &&
           <p role="alert">Проверка документов не пройдена. Проверьте статус услуг перед поездкой.</p>}

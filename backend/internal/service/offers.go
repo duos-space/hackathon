@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/duos-space/hackathon/backend/internal/catalog"
 	"github.com/duos-space/hackathon/backend/internal/inventory"
@@ -41,21 +42,21 @@ func (a Adventure) Search(ctx context.Context, session model.Session, s model.Se
 		source = inventory.Demo
 	}
 	seen := map[string]bool{}
-	cache := map[string][]inventory.Option{}
-	for _, o := range ranked(v, s) {
+	cache := map[string]*routeInventory{}
+	offers := ranked(v, s)
+	for i, o := range offers {
 		city := v.DestinationID(o.RouteID)
 		if seen[city] {
 			continue
 		}
-		options, ok := cache[o.RouteID]
-		if !ok {
-			options, err = source(ctx, o.RouteID)
-			if err != nil {
-				return model.State{}, err
-			}
-			cache[o.RouteID] = options
+		if cache[o.RouteID] == nil {
+			loadRoutes(ctx, source, v, offers[i:], seen, cache, maxOffers-len(selection.Envelopes))
 		}
-		trip := firstTrip(v, s, o, options)
+		stock := cache[o.RouteID]
+		if stock.err != nil {
+			return model.State{}, stock.err
+		}
+		trip := firstTrip(v, s, o, stock.options)
 		if trip == nil {
 			continue
 		}
@@ -73,6 +74,33 @@ func (a Adventure) Search(ctx context.Context, session model.Session, s model.Se
 	count := len(selection.Envelopes)
 	selection.OfferCount = &count
 	return model.State{Stage: "offers", Selection: selection}, nil
+}
+
+type routeInventory struct {
+	options []inventory.Option
+	err     error
+}
+
+// Запрашиваем не больше числа свободных конвертов одновременно.
+// Порядок выдачи определяет ranked, независимо от времени ответа поставщика.
+func loadRoutes(ctx context.Context, source inventory.Source, v *catalog.Version, offers []model.CatalogOffer, seen map[string]bool, cache map[string]*routeInventory, limit int) {
+	var group sync.WaitGroup
+	for _, offer := range offers {
+		id := offer.RouteID
+		if cache[id] != nil || seen[v.DestinationID(id)] {
+			continue
+		}
+		stock := &routeInventory{}
+		cache[id] = stock
+		group.Go(func() {
+			stock.options, stock.err = source(ctx, id)
+		})
+		limit--
+		if limit == 0 {
+			break
+		}
+	}
+	group.Wait()
 }
 
 func ranked(v *catalog.Version, s model.Search) []model.CatalogOffer {

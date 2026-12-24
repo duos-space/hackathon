@@ -4,7 +4,7 @@ import { stopSegments } from './routeGeometry'
 export type Coordinate = { lat: number; lon: number }
 export type Geometry = { points: (Coordinate & { pointId: string })[]; line: Coordinate[]; originName?: string }
 export type Travelling = Extract<Journey, { stage: 'travelling' }>
-export type OwnerAccess = OwnerBinding & { tripId?: string; expires: number }
+export type OwnerAccess = OwnerBinding & { tripId?: string; expires: number; absoluteExpires: number }
 export type Tracking = {
   tripId: string
   sequence: number
@@ -107,17 +107,18 @@ export async function readOwner(signal: AbortSignal, previous?: OwnerBinding, co
   const session = await get('session', signal, previous ? undefined : { confirmGuest })
   if (session === undefined) return
   const { accountId, offlineBinding, expiresAt, idleExpiresAt } = session
-  const expires = Math.min(time(expiresAt), time(idleExpiresAt))
+  const absoluteExpires = time(expiresAt)
+  const expires = Math.min(absoluteExpires, time(idleExpiresAt))
   if (!isText(accountId) || !isText(offlineBinding) || !isText(session.role) || !Number.isFinite(expires)) throw new AccessLost()
   if (expires <= Date.now() || session.role !== 'user' ||
       (previous && (accountId !== previous.accountId || offlineBinding !== previous.offlineBinding))) {
     throw new AccountLost()
   }
-  return { accountId, offlineBinding, expires, tripId: session.tripId }
+  return { accountId, offlineBinding, expires, absoluteExpires, tripId: session.tripId }
 }
 
 export async function readTracking(
-  game: Travelling, signal: AbortSignal, owner: OwnerAccess, previous?: Tracking,
+  game: Travelling, signal: AbortSignal, owner: Pick<OwnerAccess, 'tripId' | 'expires'>, previous?: Tracking,
   renew: () => void = () => signal.throwIfAborted(),
 ) {
   const id = owner.tripId ?? previous?.tripId

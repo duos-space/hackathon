@@ -333,3 +333,49 @@ func TestUnissuedRequiresCompleteBooking(t *testing.T) {
 		})
 	}
 }
+
+func TestRecoverFullyUsedService(t *testing.T) {
+	for _, tc := range []struct {
+		id    string
+		index int
+	}{{"ticket-slot-3", 1}, {"hotel", 2}} {
+		t.Run(tc.id, func(t *testing.T) {
+			trip, b := demoReservation(t, "rail-south")
+			trip.ExpiresAt = b.ExpiresAt
+			issueReply(b, tc.index)
+			s := &b.Services[tc.index]
+			s.Status = "used"
+			now := time.Now().UTC()
+			for i := range s.Segments {
+				s.Segments[i].Status = "used"
+				s.Segments[i].BoardingAt = &now
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || path.Base(r.URL.Path) != "issue" {
+					t.Error("вместо сверки прежней выписки вызвана новая операция")
+					http.Error(w, "", http.StatusBadRequest)
+					return
+				}
+				json.NewEncoder(w).Encode(b)
+			}))
+			defer server.Close()
+			c, err := NewReservations(server.URL, strings.Repeat("t", 32))
+			if err != nil {
+				t.Fatal(err)
+			}
+			number, err := c.IssueService(t.Context(), trip, b.ID, tc.id, "issue", "remind", "retry")
+			full, ok := err.(*FullUse)
+			if !ok || full.Number != s.Number || number != "" {
+				t.Fatalf("сверка использованной услуги: %q, %v", number, err)
+			}
+			// Даже при подтвержденном использовании обязателен действительный оригинал.
+			ref := issueRef{trip: trip, guests: []string{"a1", "a3"}, service: tc.id, remote: s.ID, slot: "slot-3"}
+			invalid := b
+			invalid.Services = slices.Clone(b.Services)
+			invalid.Services[tc.index].Documents = nil
+			if _, err := ref.inspect(invalid); err != ErrUnavailable {
+				t.Fatalf("услуга без оригинала: %v", err)
+			}
+		})
+	}
+}

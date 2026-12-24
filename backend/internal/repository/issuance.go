@@ -199,8 +199,9 @@ func (j issueJob) mode(now time.Time) string {
 }
 
 type issuedService struct {
-	number string
-	used   int
+	number   string
+	used     int
+	consumed bool
 }
 
 func (q Issuance) contact(ctx context.Context, j issueJob, mode, reminder string) (issuedService, string) {
@@ -218,6 +219,14 @@ func (q Issuance) contact(ctx context.Context, j issueJob, mode, reminder string
 	number, err := q.Supplier.IssueService(attempt, j.snapshot.Trip, j.snapshot.BookingID, j.service, j.id, reminder, mode)
 	if err == nil && number != "" && len(number) <= 64 {
 		return issuedService{number: number}, "confirmed"
+	}
+	var full *inventory.FullUse
+	if errors.As(err, &full) && full.Number != "" && len(full.Number) <= 64 {
+		ticket := issuedService{number: full.Number, consumed: true}
+		if j.service != "hotel" {
+			ticket.used = len(j.snapshot.Trip.Segments)
+		}
+		return ticket, "confirmed"
 	}
 	var partial *inventory.PartialUse
 	if errors.As(err, &partial) && j.service != "hotel" && partial.Used > 0 && partial.Used < len(j.snapshot.Trip.Segments) &&
@@ -327,6 +336,9 @@ func (j issueJob) confirm(ctx context.Context, tx *sql.Tx, ticket issuedService)
 	if j.service == "hotel" {
 		status = "booked"
 		query = "UPDATE hotel_stays SET booking_number=? WHERE order_id=? AND service_id=?"
+	}
+	if ticket.consumed {
+		status = "used"
 	}
 	r, err := tx.ExecContext(ctx, query, ticket.number, j.order, j.service)
 	if err != nil {

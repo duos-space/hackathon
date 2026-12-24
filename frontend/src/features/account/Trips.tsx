@@ -121,7 +121,8 @@ export function Trips({ owner, tripId, period, navigate, onResume, recovery }: P
         <>
           <Route trip={trip} />
           {trip.orderId
-            ? <OrderDetails owner={owner} orderId={trip.orderId} tripId={trip.tripId} earlyDisclosure={trip.itinerary.earlyDisclosure}>
+            ? <OrderDetails owner={owner} orderId={trip.orderId} tripId={trip.tripId}
+              earlyDisclosure={trip.itinerary.earlyDisclosure} cancellationTerms={trip.itinerary.cancellationTerms}>
               {resume}
             </OrderDetails>
             : resume}
@@ -131,7 +132,7 @@ export function Trips({ owner, tripId, period, navigate, onResume, recovery }: P
   )
 }
 
-function Route({ trip: { adventure: game, itinerary } }: { trip: Trip }) {
+function Route({ trip: { adventure: game, itinerary, orderId } }: { trip: Trip }) {
   const { route } = game
   return (
     <section className="account-stack">
@@ -147,7 +148,7 @@ function Route({ trip: { adventure: game, itinerary } }: { trip: Trip }) {
           </p>
         ))}
         <p>{itinerary.hotel} · {itinerary.checkIn} - {itinerary.checkOut}</p>
-        <p>Условия отмены. {itinerary.cancellationTerms}</p>
+        {!orderId && <p>Условия отмены. {itinerary.cancellationTerms}</p>}
       </div> : <p>Игра сохранена без расчета стоимости. Для оформления нужен новый подбор.</p>}
       <ol className="list-inside list-decimal space-y-2" aria-label="Маршрут">
         {route.points.map(point => (

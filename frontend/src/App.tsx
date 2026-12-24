@@ -40,7 +40,7 @@ function AdventureApp({ search, startInCopy }: { search: boolean; startInCopy: b
       ) : (
         <OfflineBoundary offline={offline} showLink={search} mapOpen={stage === 'travelling'}>
           {search ? (
-            <SearchScreen client={client} session={account.session} onStageChange={setStage}
+            <SearchScreen client={client} session={account.session} checkingAccount={account.busy} onStageChange={setStage}
               aboutOpen={aboutOpen || !!account.path} />
           ) : <HealthCheck />}
         </OfflineBoundary>

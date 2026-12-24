@@ -14,6 +14,12 @@ var ErrUnissuedReleased = errors.New("комплект снят до перво�
 
 var ErrNotIssued = errors.New("поставщик не оформил услугу")
 
+// FullUse подтверждает выписку и использование всей услуги до сверки.
+// Номер нужен для истории, повторно выдавать документ нельзя.
+type FullUse struct{ Number string }
+
+func (e *FullUse) Error() string { return "услуга уже использована" }
+
 // IssueService использует один ключ выписки на весь срок обработки услуги.
 // Повтор допускается только после подтверждения отсутствия операции и
 // действующего резерва. Одна граница времени действует на все запросы.
@@ -178,8 +184,11 @@ func (r issueRef) inspect(b Booking) (string, error) {
 	}
 	// После потери ответа в броне может быть уже обмененный билет.
 	// Проверяем ту же версию оригиналов, что и при посадке.
-	if s.Status != state || !s.originalsMatch(b, kind) || (kind == "voucher" && s.Documents[0].Version != 1) {
+	if (s.Status != state && s.Status != "used") || !s.originalsMatch(b, kind) || (kind == "voucher" && s.Documents[0].Version != 1) {
 		return "", ErrUnavailable
+	}
+	if s.Status == "used" {
+		return "", &FullUse{Number: s.Number}
 	}
 	if used > 0 {
 		return "", &PartialUse{Number: s.Number, Used: used}

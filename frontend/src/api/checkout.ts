@@ -179,7 +179,7 @@ export async function bindTrip(selection: Selection, expectedAccountId: string, 
   const response = await request('/trips', signal, {
     revision: selection.revision, expectedAccountId,
   }, selection.generation)
-  const bound = trip.parse(await response.json())
+  const bound = trip.or(gameOnlySelection).parse(await response.json())
   checkTrip(bound, selection)
   return bound
 }
@@ -188,6 +188,7 @@ export async function agree(state: CheckoutState, selection: Selection, mode: 'c
   if (!state.owner || state.order) throw new Error()
   const { revision, generation } = selection
   const bound = state.bound ?? await bindTrip(selection, state.owner.accountId, signal)
+  if (bound.gameOnly) throw new CheckoutError(409, 'Для оформления нужен новый подбор.')
   checkTrip(bound, selection)
   const current = { ...state, bound, route: bound.itinerary }
   if (bound.orderId) return restore(current, signal)

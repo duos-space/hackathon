@@ -36,7 +36,7 @@ func (p Positions) Load(ctx context.Context, token [32]byte, id string) (model.S
 		err = model.ErrSessionRequired
 	}
 	if err == nil {
-		s.State, err = model.DecodeState(raw)
+		s.State, err = model.DecodeStateAtRevision(raw, s.Revision)
 	}
 	return s, updated, err
 }

@@ -78,10 +78,12 @@ func DecodeState(data []byte) (State, error) {
 	if len(state.Steps) > state.Position || len(state.Steps) > RoutePointCount {
 		return State{}, ErrInvalidState
 	}
+	var previous uint64
 	for _, step := range state.Steps {
-		if step.Revision == 0 || step.OccurredAt.IsZero() {
+		if step.Revision <= previous || step.Revision > MaxRevision || step.OccurredAt.IsZero() {
 			return State{}, ErrInvalidState
 		}
+		previous = step.Revision
 	}
 	// При декодировании структуры encoding/json не различает регистр ключей.
 	// Не принимаем чужое поле за результат задания даже при наличии обоих вариантов.
@@ -175,6 +177,16 @@ type Session struct {
 	CatalogVersion string
 	Revision       uint64
 	State          State
+}
+
+// DecodeStateAtRevision сверяет журнал с ревизией строки. У старых игр
+// возможен только хвост журнала, а ответы между шагами увеличивают ревизию.
+func DecodeStateAtRevision(data []byte, revision uint64) (State, error) {
+	state, err := DecodeState(data)
+	if err != nil || revision > MaxRevision || (len(state.Steps) > 0 && state.Steps[len(state.Steps)-1].Revision > revision) {
+		return State{}, ErrInvalidState
+	}
+	return state, nil
 }
 
 // Command задает переход состояния. Ошибка отменяет всю команду.
