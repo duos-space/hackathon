@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-// Снимок демостенда #53 после миграции ставок по составу гостей.
+// Снимок демостенда #53 после переноса расписания на 26-28 декабря.
 // Даты расписания фиксированы, срок действия цены отсчитывается от запроса.
 var routes = map[string]struct {
 	city, access             string
@@ -33,11 +33,11 @@ func Demo(_ context.Context, route string) ([]Option, error) {
 		return Rate{a, c, &price}
 	}
 	return []Option{{
-		RouteID: route, Access: r.access, City: r.city, Version: 2, Demo: true, Adult: &r.adult, Child: &child,
+		RouteID: route, Access: r.access, City: r.city, Version: 3, Demo: true, Adult: &r.adult, Child: &child,
 		Minutes: r.minutes, NightRate: &r.night, Tariff: "Демо", Scenario: "normal",
 		HoldSeconds: 900, Cancellation: "Без штрафа до использования",
-		Segments:   []Leg{leg("1", "Москва", r.city, 24, 8), leg("2", r.city, "Москва", 26, 12)},
-		Nights:     []Room{{"2026-12-24", true, 2, 1}, {"2026-12-25", true, 2, 1}},
+		Segments:   []Leg{leg("1", "Москва", r.city, 26, 8), leg("2", r.city, "Москва", 28, 12)},
+		Nights:     []Room{{"2026-12-26", true, 2, 1}, {"2026-12-27", true, 2, 1}},
 		NightRates: []Rate{rate(1, 0), rate(1, 1), rate(2, 0), rate(2, 1)},
 	}}, nil
 }

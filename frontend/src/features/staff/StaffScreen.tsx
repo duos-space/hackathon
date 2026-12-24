@@ -2,6 +2,7 @@ import { useRef, useState } from 'react'
 import { TrainFront } from 'lucide-react'
 import { StaffAccess, type StaffContext } from './StaffAccess'
 import { Managers } from './Managers'
+import { PaymentCases, readPaymentCases, type PaymentPage } from './PaymentCases'
 import { Trips } from './Trips'
 import { Conflict, InvalidInput, type Permission } from './staffApi'
 import './staff.css'
@@ -14,6 +15,7 @@ export type Actions = {
 
 function Workspace({ access }: { access: StaffContext }) {
   const [team, setTeam] = useState(false)
+  const [payments, setPayments] = useState<PaymentPage>()
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
   const [blocked, setBlocked] = useState(false)
@@ -56,15 +58,20 @@ function Workspace({ access }: { access: StaffContext }) {
   const actions = { access, can, run }
   return <>
     <div className="staff-row">
-      <h1>{team ? 'Менеджеры' : 'Поездки'}</h1>
+      <h1>{team ? 'Менеджеры' : payments ? 'Платежные обращения' : 'Поездки'}</h1>
       <p>{access.session.displayName} · {supervisor ? 'Супервайзер' : 'Менеджер'}</p>
-      {supervisor && <button disabled={busy} className="staff-button"
+      {!team && can('view') && <button disabled={busy} className="staff-button"
+        onClick={() => run(async () => setPayments(payments ? undefined : await readPaymentCases(access)))}>
+        {payments ? 'К поездкам' : 'Платежные обращения'}
+      </button>}
+      {supervisor && !payments && <button disabled={busy} className="staff-button"
         onClick={() => run(async () => setTeam(!team))}>{team ? 'К поездкам' : 'Управление доступом'}</button>}
     </div>
     <p role="status" className="staff-notice">{busy ? 'Проверяем данные…' : message}</p>
     <fieldset disabled={busy} aria-busy={busy}>
-      {team && supervisor ? <Managers {...actions} /> : can('view') ? <Trips {...actions} /> :
-        <p className="staff-panel">Нет права на просмотр поездок. Обратитесь к супервайзеру.</p>}
+      {team && supervisor ? <Managers {...actions} /> : !can('view') ?
+        <p className="staff-panel">Нет права на просмотр поездок. Обратитесь к супервайзеру.</p> :
+        payments ? <PaymentCases {...actions} current={payments} replace={setPayments} /> : <Trips {...actions} />}
     </fieldset>
   </>
 }

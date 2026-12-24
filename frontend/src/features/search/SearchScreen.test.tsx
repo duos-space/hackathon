@@ -1,3 +1,4 @@
+import { guestFetch } from '@/test/guest'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, expect, it, vi } from 'vitest'
@@ -19,7 +20,7 @@ const duration = () => screen.getByLabelText('Длительность, дней
 
 function mockServer(state: object = form) {
   const request = vi.fn().mockResolvedValueOnce(readResponse(state))
-  vi.stubGlobal('fetch', request)
+  guestFetch(request)
   return request
 }
 
@@ -213,7 +214,7 @@ it('после 503 сохраняет черновик при той же рев
 })
 
 it('после смены каталога в новой сессии не оставляет выбор из прежнего каталога', async () => {
-  const dictionaries = { ...form.dictionaries, catalogVersion: 'demo-v2',
+  const dictionaries = { ...form.dictionaries, catalogVersion: 'next',
     cities: [{ id: 'moscow', label: 'Москва' }] }
   mockServer().mockResolvedValueOnce(new Response(null, { status: 401 }))
     .mockResolvedValueOnce(readResponse({ ...form, dictionaries }))

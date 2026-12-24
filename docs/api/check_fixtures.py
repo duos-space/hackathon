@@ -455,8 +455,14 @@ def check_settlement(order, paid_quote):
             or order["paidKopecks"] != payment["amountKopecks"]):
         raise ValueError("Оплата не соответствует заказу")
     statuses = {s["serviceId"]: s["status"] for s in order["services"]}
-    if statuses.keys() != totals.keys():
+    if len(statuses) != len(order["services"]) or statuses.keys() != totals.keys():
         raise ValueError("Набор услуг не соответствует расчету")
+    for service in order["services"]:
+        details = service["details"]
+        if service["status"] == "cancelled" and (
+                {"bookingNumber", "ticketNumber"} & details.keys()
+                or any(leg["status"] != "cancelled" for leg in details.get("segments", []))):
+            raise ValueError("Номер или действующий участок отмененной услуги")
     for doc in order["documents"]:
         if statuses.get(doc["serviceId"]) not in ("issued", "booked"):
             raise ValueError("Документ неподтвержденной услуги")
@@ -499,12 +505,18 @@ def check_settled_status(order):
     if order["status"] != expected_status or statuses[-1:] != [expected_status]:
         raise ValueError("Статус заказа не соответствует услугам или истории")
 
-    ticket = any(s["serviceId"] == order["gameServiceId"] and s["status"] == "issued" for s in active)
+    game = next((s for s in order["services"] if s["serviceId"] == order["gameServiceId"]), None)
+    if game is None or "segments" not in game["details"]:
+        raise ValueError("Отсутствует билет на игровой поезд")
+    ticket = game["status"] == "issued"
+    if ticket and not any(leg["segmentId"] == order["gameSegmentId"] and leg["status"] == "issued"
+                          for leg in game["details"]["segments"]):
+        raise ValueError("Отсутствует действующий билет на игровой поезд")
     gate = order["readiness"]
     ready = ticket and complete and all(s["verification"] == "valid" for s in active)
     can_start = ready and gate["boarding"] in ("event", "schedule")
     if (gate["canStart"] != can_start or (not gate["reasons"]) != can_start
-            or (not ticket and "game_ticket_invalid" not in gate["reasons"])):
+            or (not ticket and (gate["boarding"] != "closed" or "game_ticket_invalid" not in gate["reasons"]))):
         raise ValueError("Готовность к старту не соответствует услугам или посадке")
 
 
@@ -781,6 +793,19 @@ class MVPContract(unittest.TestCase):
         self.assertLess(datetime.fromisoformat(before["idleExpiresAt"]), updated)
         self.assertLessEqual(updated, datetime.fromisoformat(after["expiresAt"]))
 
+    def test_payment_case_actions(self):
+        path = "/api/v1/staff/payment-cases"
+        self.assertIn("403", PATHS[path]["get"]["responses"])
+        command = PATHS[path + "/{caseId}/actions"]["post"]
+        self.assertIn({"$ref": "#/components/parameters/Key"}, command["parameters"])
+        self.assertTrue({"403", "409"}.issubset(command["responses"]))
+        schema = media(command["requestBody"])["schema"]
+        for action in ("claim", "close"):
+            check_mvp(schema, {"action": action})
+        for bad in ({"action": "refund"}, {"action": "close", "resolved": True}):
+            with self.assertRaises(ValidationError):
+                check_mvp(schema, bad)
+
     def test_refund_case(self):
         schema = media(PATHS["/api/v1/staff/cases"]["get"]["responses"]["200"])["schema"]
         issue = sample("cases")["items"][0]
@@ -897,6 +922,8 @@ class MVPContract(unittest.TestCase):
         check_mvp({"$ref": "#/components/schemas/Quote"}, paid)
         # При отмене отеля последним вся оплата возвращена уже на третьем шаге.
         totals = {line["serviceId"]: line["totalKopecks"] for line in paid["lines"]}
+        cancelled = sample("cancelled")
+        event = next(h for h in cancelled["history"] if h["status"] == "cancelled")
         for sequence, payments in [
             (("s1", "s2", "s3", "s4"), ("partially_refunded", "partially_refunded", "refunded", "refunded")),
             (("s4", "s3", "s2", "s1"), ("confirmed", "partially_refunded", "partially_refunded", "refunded")),
@@ -905,22 +932,27 @@ class MVPContract(unittest.TestCase):
             order["quote"] = deepcopy(paid)
             self.assertEqual(order["gameServiceId"], "s1")
             services = {service["serviceId"]: service for service in order["services"]}
+            for night in services["s4"]["details"]["nights"]:
+                night["rateKopecks"] = 200000
             for sid, payment in zip(sequence, payments, strict=True):
                 amount = totals[sid]
                 documents = order["documents"]
                 before = {k: deepcopy(order[k]) for k in ("balanceKopecks", "refundedKopecks", "refunds")}
                 service = services[sid]
                 service.update(status="cancelled", verification="unknown", reservation={"status": "released"})
+                number = "bookingNumber" if "nights" in service["details"] else "ticketNumber"
+                old_number = service["details"].pop(number)
                 for segment in service["details"].get("segments", []):
                     segment["status"] = "cancelled"
                 order["documents"] = [doc for doc in documents if doc["serviceId"] != sid]
                 order["payment"]["status"] = payment
                 if sid == "s1":
-                    order["readiness"].update(canStart=False, reasons=["game_ticket_invalid"])
+                    order["readiness"].update(canStart=False, boarding="closed", reasons=["game_ticket_invalid"])
+                order["history"].append(dict(event, serviceId=sid))
                 if sid == sequence[-1]:
                     order["status"] = "cancelled"
-                    order["history"].append(dict(status="cancelled", occurredAt="2026-12-24T07:41:00+03:00"))
-                refund = dict(sample("cancelled")["refunds"][0], refundId="return-" + sid,
+                    order["history"].append(dict(status="cancelled", occurredAt=event["occurredAt"]))
+                refund = dict(cancelled["refunds"][0], refundId="return-" + sid,
                               serviceIds=[sid], amountKopecks=amount)
                 if amount:
                     order["refunds"].append(refund)
@@ -930,6 +962,10 @@ class MVPContract(unittest.TestCase):
                     check_mvp({"$ref": "#/components/schemas/Order"}, order)
                     check_settlement(order, paid)
                     self.assertGreaterEqual(order["balanceKopecks"], 0)
+                    stale = deepcopy(order)
+                    next(s for s in stale["services"] if s["serviceId"] == sid)["details"][number] = old_number
+                    with self.assertRaisesRegex(ValueError, "Номер"):
+                        check_settlement(stale, paid)
                     if services["s1"]["status"] == "cancelled":
                         with self.assertRaisesRegex(ValueError, "Готовность"):
                             check_settlement(dict(order, readiness=sample("ready")["readiness"]), paid)
@@ -955,6 +991,17 @@ class MVPContract(unittest.TestCase):
             order["refunds"][-1]["refundId"] = order["refunds"][0]["refundId"]
             with self.assertRaisesRegex(ValueError, "Возврат"):
                 check_settlement(order, paid)
+
+    def test_settlement_service_identity(self):
+        order = sample("ready")
+        paid = order["quote"]
+        with self.assertRaisesRegex(ValueError, "Набор услуг"):
+            check_settlement(dict(order, services=order["services"] + [order["services"][0]]), paid)
+        game = next(s for s in order["services"] if s["serviceId"] == order["gameServiceId"])
+        leg = next(l for l in game["details"]["segments"] if l["segmentId"] == order["gameSegmentId"])
+        leg["status"] = "cancelled"
+        with self.assertRaisesRegex(ValueError, "игровой поезд"):
+            check_settlement(order, paid)
 
     def test_retry_timeline(self):
         # TC-12. В общей фикстуре каждая попытка исчерпывает тайм-аут симулятора.

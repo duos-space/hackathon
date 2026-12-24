@@ -103,6 +103,9 @@ func run() error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
+	if err := checkRelease(db, routesCatalog); err != nil {
+		return err
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	key := os.Getenv("TRIP_GATEWAY_KEY")
@@ -135,6 +138,42 @@ func run() error {
 	stop()
 	workers.Wait()
 	return err
+}
+
+// На стендах не открываем порт до проверки БД и версии каталога.
+// При локальной разработке миграции по-прежнему можно выполнить после старта.
+func checkRelease(db *sql.DB, versions *catalog.Catalog) error {
+	target, hasTarget := os.LookupEnv("RELEASE_TARGET")
+	catalogID, hasCatalog := os.LookupEnv("RELEASE_CATALOG")
+	if !hasTarget && !hasCatalog {
+		return nil
+	}
+	switch target {
+	case "northflank":
+		if os.Getenv("DB_TLS") != "true" {
+			return errors.New("на Northflank обязателен TLS для MySQL")
+		}
+	case "yandex":
+		if os.Getenv("DB_HOST") != "db" || os.Getenv("DB_PORT") != "3306" {
+			return errors.New("на ВМ требуется MySQL в сети Compose")
+		}
+	default:
+		return errors.New("неизвестный RELEASE_TARGET")
+	}
+	if versions == nil || !versions.Ready() || versions.CurrentVersion() != catalogID {
+		return errors.New("каталог не соответствует выпуску")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := checkDatabase(ctx, db); err != nil {
+		logDatabaseFailure(err)
+		return errors.New("БД не готова к запуску")
+	}
+	if err := repository.CheckSessionWrites(ctx, db, catalogID); err != nil {
+		logDatabaseFailure(err)
+		return errors.New("не удалось проверить запись сессии")
+	}
+	return nil
 }
 
 func loadCatalog() (*catalog.Catalog, error) {
@@ -181,7 +220,7 @@ func billingRoutesAt(db *sql.DB, versions *catalog.Catalog, source inventory.Sou
 	}
 	mux.Handle("GET /health", handler.Health(checkSchema, versions.Ready))
 	game := service.Adventure{Catalog: versions, Inventory: source}
-	sessions := repository.Sessions{Supplier: supplier, BoardingTime: clock, DB: db, CatalogVersion: versions.CurrentVersion(), ValidState: game.ValidState}
+	sessions := repository.Sessions{Supplier: supplier, BoardingTime: clock, DB: db, SearchVersion: versions.SearchVersion, CatalogVersion: versions.CurrentVersion(), ValidState: game.ValidState}
 	accounts := handler.Accounts{Provider: provider, Wake: wake, Supplier: supplier, Game: game, Store: repository.Accounts{DB: db, Limits: limits, Games: sessions}, Events: &handler.AccessEvents{}}
 	accounts.Register(mux)
 	adventure := handler.Adventure{Store: sessions, Game: game}

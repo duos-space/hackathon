@@ -55,6 +55,9 @@ func TestIssueService(t *testing.T) {
 		{"partial clarify", "clarify", "partial", []string{"issue"}, nil},
 		{"partial check", "check", "partial", []string{"issue"}, nil},
 		{"partial invalid document", "retry", "partial-invalid", []string{"issue"}, ErrUnavailable},
+		{"reserved after boarding", "retry", "boarded-reservation", []string{"issue", "hold-1"}, ErrUnavailable},
+		{"used without boarding", "retry", "missing-boarding", []string{"issue"}, ErrUnavailable},
+		{"future boarding", "retry", "future-boarding", []string{"issue"}, ErrUnavailable},
 		{"out of order use", "retry", "out-of-order", []string{"issue"}, ErrUnavailable},
 		{"issued by manager", "retry", "manual", []string{"issue", "hold-1"}, nil},
 		{"manual reminder", "clarify", "", []string{"issue", "hold-1", "remind"}, ErrNotIssued},
@@ -68,6 +71,7 @@ func TestIssueService(t *testing.T) {
 		{"recover issued on first attempt", "first", "recover", []string{"issue", "hold-1"}, nil},
 		{"recover partial on first attempt", "first", "partial", []string{"issue", "hold-1"}, nil},
 		{"reject invalid original on first attempt", "first", "invalid", []string{"issue", "hold-1"}, ErrUnavailable},
+		{"changed before issue", "first", "changed", []string{"issue", "hold-1"}, ErrUnissuedReleased},
 		{"first refused", "first", "refuse", []string{"issue"}, ErrNotIssued},
 		{"first", "first", "", []string{"issue"}, nil},
 		{"unknown mode", "other", "", nil, ErrUnavailable},
@@ -109,6 +113,13 @@ func TestIssueService(t *testing.T) {
 						if tc.scenario == "partial-invalid" {
 							b.Services[1].Documents[0].Content = "ДЕМО\n{}"
 						}
+					case "missing-boarding":
+						issueReply(b, 1)
+						b.Services[1].Segments[0].Status = "used"
+					case "future-boarding":
+						issueReply(b, 1)
+						future := time.Now().UTC().Add(time.Hour)
+						b.Services[1].Segments[0].BoardingAt = &future
 					case "boarding":
 						issueReply(b, 1)
 						now := time.Now().UTC()
@@ -131,6 +142,9 @@ func TestIssueService(t *testing.T) {
 					}
 				} else if r.Method == http.MethodGet && k == "hold-1" {
 					switch tc.scenario {
+					case "boarded-reservation":
+						now := time.Now().UTC()
+						b.Services[1].Segments[0].BoardingAt = &now
 					case "manual":
 						issueReply(b, 1)
 					case "cancelled":
@@ -142,6 +156,18 @@ func TestIssueService(t *testing.T) {
 					var cmd bookingCommand
 					if json.NewDecoder(r.Body).Decode(&cmd) != nil || cmd.Action != k || cmd.BookingID != b.ID || cmd.ServiceID != "ticket-a3" {
 						t.Error("команда поставщику")
+					}
+					if tc.scenario == "changed" {
+						for i := range b.Services {
+							s := &b.Services[i]
+							s.Status = "cancelled"
+							for j := range s.Segments {
+								s.Segments[j].Status = s.Status
+							}
+						}
+						w.WriteHeader(http.StatusConflict)
+						w.Write([]byte(`{"code":"quote_changed"}`))
+						return
 					}
 					if tc.scenario == "refuse" {
 						w.WriteHeader(503)
@@ -215,6 +241,12 @@ func TestReconcileUnissuedBooking(t *testing.T) {
 		want   error
 	}{
 		{"released", func(*Booking) {}, ErrUnissuedReleased},
+		{"duplicate segment", func(b *Booking) { b.Services[0].Segments[1] = b.Services[0].Segments[0] }, ErrUnavailable},
+		{"wrong passenger", func(b *Booking) { b.Services[0].Passenger = b.Services[1].Passenger }, ErrUnavailable},
+		{"missing hotel details", func(b *Booking) { b.Services[2].Nights, b.Services[2].Guests = nil, nil }, ErrUnavailable},
+		{"duplicate night", func(b *Booking) { b.Services[2].Nights[1] = b.Services[2].Nights[0] }, ErrUnavailable},
+		{"wrong guest", func(b *Booking) { b.Services[2].Guests[1] = "a1" }, ErrUnavailable},
+		{"missing price", func(b *Booking) { b.Services[2].Price = nil }, ErrUnavailable},
 		{"missing", func(b *Booking) { b.Services = b.Services[:2] }, ErrUnavailable},
 		{"different revision", func(b *Booking) { b.Version++ }, ErrUnavailable},
 		{"issued then cancelled", func(b *Booking) { b.Services[0].Number = "DEMO-1" }, ErrUnavailable},
@@ -257,6 +289,46 @@ func TestReconcileUnissuedBooking(t *testing.T) {
 			}
 			if _, err = c.IssueService(t.Context(), trip, b.ID, "ticket-slot-3", "lost", "remind", "first"); err != tc.want {
 				t.Fatalf("неверный результат сверки после обрыва POST %v", err)
+			}
+		})
+	}
+}
+
+func TestUnissuedRequiresCompleteBooking(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*Booking)
+		want   bool
+	}{
+		{"reserved", func(*Booking) {}, true},
+		{"lost reply", func(b *Booking) { issueReply(*b, 1) }, false},
+		{"missing service", func(b *Booking) { b.Services = b.Services[:2] }, false},
+		{"duplicate segment", func(b *Booking) { b.Services[0].Segments[1] = b.Services[0].Segments[0] }, false},
+		{"wrong passenger", func(b *Booking) { b.Services[0].Passenger = b.Services[1].Passenger }, false},
+		{"missing hotel details", func(b *Booking) { b.Services[2].Nights, b.Services[2].Guests = nil, nil }, false},
+		{"duplicate night", func(b *Booking) { b.Services[2].Nights[1] = b.Services[2].Nights[0] }, false},
+		{"wrong guest", func(b *Booking) { b.Services[2].Guests[1] = "a1" }, false},
+		{"inactive", func(b *Booking) {
+			for i := range b.Services {
+				s := &b.Services[i]
+				s.Status = "expired"
+				for j := range s.Segments {
+					s.Segments[j].Status = s.Status
+				}
+			}
+			b.Services[2].Status = "cancelled"
+		}, true},
+		{"missing segment", func(b *Booking) { b.Services[0].Segments = nil }, false},
+		{"issued segment", func(b *Booking) { b.Services[0].Segments[0].Status = "issued" }, false},
+		{"number", func(b *Booking) { b.Services[2].Number = "issued" }, false},
+		{"another version", func(b *Booking) { b.Version++ }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			trip, b := demoReservation(t, "rail-south")
+			trip.ExpiresAt = b.ExpiresAt
+			tc.change(&b)
+			if b.Unissued(trip) != tc.want {
+				t.Fatal("ошибка сверки перед возвратом")
 			}
 		})
 	}

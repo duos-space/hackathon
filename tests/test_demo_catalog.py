@@ -25,7 +25,7 @@ class DemoCatalogTest(unittest.TestCase):
 
     def test_current_version(self):
         current = (DATA / "current.txt").read_text().strip()
-        self.assertTrue(current)
+        self.assertEqual(current, self.form["catalogVersion"])
         self.assertEqual(read_json(DATA / f"{current}.json")["dictionaries"]["catalogVersion"], current)
 
     def test_form_and_offers(self):

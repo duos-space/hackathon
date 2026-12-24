@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { RotateCcw } from 'lucide-react'
 import type { SearchPage } from '@/api/adventure'
-import { createAdventureClient } from '@/api/client'
+import type { createAdventureClient } from '@/api/client'
 import { RestartDialog } from '@/components/RestartDialog'
 import type { Errors, Search } from '@/api/search'
 import { Button } from '@/components/ui/button'
 import { Envelopes, type EnvelopeSelection } from '@/features/envelopes/Envelopes'
 import { RoutePreview } from '@/features/envelopes/RoutePreview'
+import type { Session } from '@/features/account/client'
 import { CheckoutScreen } from '@/features/checkout/CheckoutScreen'
 import { FinishedScreen } from '@/features/trip/FinishedScreen'
 import { TripScreen } from '@/features/trip/TripScreen'
@@ -42,10 +43,12 @@ function SearchStep({ page, busy, onSearch, ...selection }: Props) {
   )
 }
 
-type SearchScreenProps = { aboutOpen?: boolean; onSearchActive?: (active: boolean) => void }
-
-export function SearchScreen({ aboutOpen = false, onSearchActive }: SearchScreenProps) {
-  const [client] = useState(createAdventureClient)
+export function SearchScreen({ client, session, aboutOpen, onSearchActive }: {
+  client: ReturnType<typeof createAdventureClient>
+  session?: Session
+  aboutOpen: boolean
+  onSearchActive?: (active: boolean) => void
+}) {
   const { adventure: page, generation, envelopeNumber, pending, paused, warning, sessionVersion, tripVersion, readVersion } = useSyncExternalStore(
     client.subscribe, client.getSnapshot,
   )
@@ -112,7 +115,7 @@ export function SearchScreen({ aboutOpen = false, onSearchActive }: SearchScreen
           </DemoRoute>
         ) : (
           generation && <CheckoutScreen key={[sessionVersion, readVersion, page.revision].join(':')}
-            page={page} generation={generation} envelopeNumber={envelopeNumber}
+            checkoutDraft={client.checkoutDraft} page={page} session={session} generation={generation} envelopeNumber={envelopeNumber}
             blocked={blocked} onReload={() => void client.load()}
             onStart={() => void client.send(page, { action: 'start' })}
             onRestart={() => client.send(page, { action: 'restart' })} />

@@ -13,7 +13,9 @@ from urllib.request import Request
 
 
 API = "/api/v1/adventure"
-SEARCH = json.loads((Path(__file__).parents[1] / "docs/api/fixtures/search.json").read_text("utf-8"))
+FIXTURES = Path(__file__).parents[1] / "docs/api/fixtures"
+SEARCH = json.loads((FIXTURES / "search.json").read_text("utf-8"))
+DICTIONARIES = json.loads((FIXTURES / "form.json").read_text("utf-8"))["dictionaries"]
 ROUTES = [("Ярославль", 9000, "p"), ("Тула", 6000, "t"), ("Владимир", 12000, "v")]
 
 
@@ -63,20 +65,24 @@ class LocalTrip(unittest.TestCase):
         offers = result["offers"]
         self.assertEqual([item["priceRub"] for item in offers], prices)
         self.assertEqual(len({item["offerId"] for item in offers}), len(prices))
-        self.assertNotIn("route", result)
-        cities = result["dictionaries"]["cities"]
-        self.assertTrue(cities, "Пустой справочник городов")
-        forbidden = {city[key].casefold() for city in cities for key in ("id", "label")}
-        for offer in offers:
-            for text in (offer["offerId"], offer["atmosphere"], *offer["hints"]):
-                folded = text.casefold()
-                self.assertFalse(any(token in folded for token in forbidden), "Код или название города в конверте")
+        self.assertEqual(set(result), {"revision", "stage", "position", "offers", "passport", "dictionaries", "search"})
+        self.assertEqual((result["stage"], result["revision"]), ("offers", query["revision"] + 1))
+        self.assertEqual(result["dictionaries"], DICTIONARIES)
+        self.assertEqual(result["search"], {k: v for k, v in query.items() if k != "revision"})
+        self.assertEqual(result["passport"], [])
+        # На демоданных меняется только непрозрачный идентификатор конверта.
+        expected = json.loads((FIXTURES / f"offers-{len(prices)}.json").read_text("utf-8"))["offers"]
+        forbidden = {city[key].casefold() for city in DICTIONARIES["cities"] for key in ("id", "label")}
+        for offer, reference in zip(offers, expected, strict=True):
+            self.assertRegex(offer["offerId"], r"^[a-zA-Z0-9_-]+$")
+            self.assertFalse(any(token in offer["offerId"].casefold() for token in forbidden), "Город в offerId")
+            self.assertEqual(offer, dict(reference, offerId=offer["offerId"]))
         self.assertEqual(self.request("GET", API), result)
         return result
 
     def reveal(self, index):
         form = self.new_session()
-        self.assertEqual(form["dictionaries"]["catalogVersion"], "demo-v1")
+        self.assertEqual(form["dictionaries"], DICTIONARIES)
         self.assertEqual((form["stage"], form["revision"]), ("form", 0))
         result = self.search(SEARCH, [price for _, price, _ in ROUTES])
         command = {"revision": result["revision"], "offerId": result["offers"][index]["offerId"]}
@@ -87,7 +93,7 @@ class LocalTrip(unittest.TestCase):
         points = trip["route"]["points"]
         self.assertEqual([p["pointId"] for p in points], [f"{prefix}{i}" for i in range(1, 6)])
         for point in points:
-            self.assertFalse({"story", "task", "postcard"} & point.keys())
+            self.assertEqual(set(point), {"pointId", "name", "x", "y"})
         self.assertEqual(trip["passport"], [])
         self.assertEqual(self.request("GET", API), trip)
         return trip

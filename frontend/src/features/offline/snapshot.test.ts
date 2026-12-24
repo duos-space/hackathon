@@ -19,6 +19,13 @@ it('сохраняет только разрешенные поля заказа
   expect(snapshot.order?.totalKopecks).toBe(900000)
 })
 
+it('сохраняет в копии ограничение отмены вместо общих условий тарифа', () => {
+  const raw = { ...trip, adventure: parseAdventure(trip.adventure) as Journey }
+  expect(project(raw, { ...ready, canCancel: false } as Order).itinerary.cancellationTerms)
+    .toBe('Отмена для этого заказа недоступна.')
+  expect(project(raw, ready as Order).itinerary.cancellationTerms).toBe(trip.itinerary.cancellationTerms)
+})
+
 it('не принимает чужой заказ, будущую историю, лишнюю награду или неполную карту', () => {
   const raw = structuredClone({ ...trip, adventure: parseAdventure(trip.adventure) as Journey })
   expect(() => project(raw, { ...ready, tripId: 'other' } as Order)).toThrow()

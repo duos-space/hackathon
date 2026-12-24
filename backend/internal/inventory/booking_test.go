@@ -18,6 +18,19 @@ func demoReservation(t *testing.T, route string) (model.Trip, Booking) {
 	t.Helper()
 	options, _ := Demo(t.Context(), route)
 	o := options[0]
+	// Для проверок клиентского протокола поезд еще не отправился.
+	years := time.Now().Year() + 1 - o.Segments[0].Departure.Year()
+	for i := range o.Segments {
+		o.Segments[i].Departure = o.Segments[i].Departure.AddDate(years, 0, 0)
+		o.Segments[i].Arrival = o.Segments[i].Arrival.AddDate(years, 0, 0)
+	}
+	for i := range o.Nights {
+		date, err := time.Parse(time.DateOnly, o.Nights[i].Date)
+		if err != nil {
+			t.Fatal(err)
+		}
+		o.Nights[i].Date = date.AddDate(years, 0, 0).Format(time.DateOnly)
+	}
 	trip := model.Trip{RouteID: route, SupplierVersion: o.Version, Access: o.Access, EarlyDisclosure: o.Access != "boarding", Hotel: "Демо-отель", Room: "101", Slots: []model.Slot{{ID: "slot-1"}, {ID: "slot-3", Child: true}}}
 	b := Booking{ID: "hold-1", RouteID: route, Demo: true, Version: o.Version, ExpiresAt: time.Now().UTC().Add(time.Minute)}
 	ids := []string{"a1", "a3"}

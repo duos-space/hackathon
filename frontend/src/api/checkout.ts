@@ -3,7 +3,7 @@ import { revokeUnavailableFiles } from '@/features/offline/sync'
 import { copyRevision, ownerKey } from '@/features/offline/storage'
 import { readOriginal } from './original'
 import {
-  checkout, itinerary, order, payment, session, travellers, trip,
+  checkout, editableOrder, gameOnlySelection, itinerary, order, payment, session, travellers, trip,
   type DocumentInfo, type Itinerary, type Order, type PassengerOptions,
 } from './order'
 
@@ -15,12 +15,15 @@ export type CheckoutState = {
   order?: Order
   options?: PassengerOptions
 }
+export type CheckoutView = CheckoutState | { gameOnly: true; owner: z.infer<typeof session> }
 
 export class CheckoutError extends Error {
   status: number
-  constructor(status: number, message: string) {
+  readonly code?: string
+  constructor(status: number, message: string, code?: string) {
     super(message)
     this.status = status
+    this.code = code
   }
 }
 
@@ -57,7 +60,7 @@ async function request(url: string, signal: AbortSignal, body?: object, generati
       const message = typeof problem?.message === 'string' ? problem.message : ''
       throw new CheckoutError(422, fields.join(' ') || message || 'Проверьте состав группы и согласия.')
     }
-    throw new CheckoutError(response.status, 'Обновите данные поездки.')
+    throw new CheckoutError(response.status, 'Обновите данные поездки.', problem?.code)
   }
   return response
 }
@@ -78,7 +81,7 @@ async function choices(signal: AbortSignal): Promise<PassengerOptions> {
   return { ...conditions, people }
 }
 
-function checkTrip(bound: z.infer<typeof trip>, selection: Selection) {
+function checkTrip(bound: Pick<z.infer<typeof trip>, 'adventure'>, selection: Selection) {
   if (bound.adventure.revision !== selection.revision ||
       bound.adventure.route.destination !== selection.destination) {
     throw new CheckoutError(409, 'Изменилась активная поездка.')
@@ -104,11 +107,9 @@ async function withOrder(
     return withOrder({ ...state, order: value, bound: { ...state.bound, orderId: value.orderId } },
       signal, await requestOrder(orderPath(value), signal), true)
   }
-  const editable = (!value.payment || value.payment.status === 'failed') &&
-    (value.status === 'draft' || value.status === 'reserved')
   return {
     ...state, bound: { ...state.bound, orderId: value.orderId }, order: value,
-    options: editable ? state.options ?? await choices(signal) : undefined,
+    options: editableOrder(value) ? state.options ?? await choices(signal) : undefined,
   }
 }
 
@@ -118,9 +119,22 @@ async function restore(state: CheckoutState, signal: AbortSignal) {
   return withOrder(state, signal, await requestOrder('/orders/' + path(id), signal))
 }
 
-export async function readCheckout(selection: Selection, signal: AbortSignal, previous?: CheckoutState) {
+export async function readCheckout(selection: Selection, signal: AbortSignal, previous?: CheckoutState): Promise<CheckoutView> {
   const url = '/adventure/itinerary?revision=' + selection.revision
-  const route = itinerary.parse(await (await request(url, signal, undefined, selection.generation)).json())
+  let route
+  try {
+    route = itinerary.parse(await (await request(url, signal, undefined, selection.generation)).json())
+  } catch (error) {
+    // Одного 409 недостаточно, чтобы отличить игру без расчета от устаревшего выбора.
+    if (!(error instanceof CheckoutError) || error.status !== 409 || error.code !== 'action_unavailable') throw error
+    const owner = session.parse(await (await request('/session', signal)).json())
+    if (!owner.tripId || (previous?.owner && previous.owner.accountId !== owner.accountId)) throw error
+    const snapshot = await (await request('/trips/' + path(owner.tripId), signal)).json()
+    const game = gameOnlySelection.safeParse(snapshot)
+    if (!game.success || game.data.tripId !== owner.tripId) throw error
+    checkTrip(game.data, selection)
+    return { gameOnly: true, owner }
+  }
   let owner
   try {
     owner = session.parse(await (await request('/session', signal)).json())
@@ -136,8 +150,12 @@ export async function readCheckout(selection: Selection, signal: AbortSignal, pr
     throw new CheckoutError(409, 'Изменился владелец поездки.')
   }
   const sameSession = previous?.owner && ownerKey(previous.owner) === ownerKey(owner)
-  const tripId = owner.tripId ?? (sameSession ? previous.bound?.tripId : undefined)
-  if (!tripId) return { route, owner }
+  const { tripId } = owner
+  if (!tripId) {
+    // Другая вкладка могла перезапустить игру после чтения маршрута.
+    if (sameSession && previous.bound) throw new CheckoutError(409, 'Изменилась активная поездка.')
+    return { route, owner }
+  }
   const bound = trip.parse(await (await request('/trips/' + path(tripId), signal)).json())
   checkTrip(bound, selection)
   if (bound.tripId !== tripId) throw new Error()
@@ -160,8 +178,9 @@ export async function agree(state: CheckoutState, selection: Selection, mode: 'c
   const { value } = result
   if (mode === 'prepaid' && value.tripId !== bound.tripId) {
     if (value.payment?.status !== 'confirmed' || value.acceptedVersion !== value.quote.version ||
-        value.payment.quoteVersion !== value.quote.version || value.paidKopecks !== value.quote.totalKopecks) {
-      throw new CheckoutError(409, 'Оплата демозаказа не подтверждена.')
+        value.payment.quoteVersion !== value.quote.version || value.payment.amountKopecks !== value.quote.totalKopecks ||
+        value.paidKopecks !== value.quote.totalKopecks || value.status !== 'complete') {
+      throw new CheckoutError(409, 'Демозаказ еще не готов.')
     }
     const resumed = trip.parse(await (await request('/trips/' + path(value.tripId) + '/resume', signal, {
       revision, expectedAccountId: state.owner.accountId,

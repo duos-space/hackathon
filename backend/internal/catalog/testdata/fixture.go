@@ -15,10 +15,11 @@ import (
 var form []byte
 
 type Dataset struct {
-	Dictionaries model.Dictionaries   `json:"dictionaries"`
-	Demo         model.Search         `json:"demo"`
-	Offers       []model.CatalogOffer `json:"offers"`
-	Routes       []model.CatalogRoute `json:"routes"`
+	SearchUpgradeFrom string               `json:"searchUpgradeFrom,omitempty"`
+	Dictionaries      model.Dictionaries   `json:"dictionaries"`
+	Demo              model.Search         `json:"demo"`
+	Offers            []model.CatalogOffer `json:"offers"`
+	Routes            []model.CatalogRoute `json:"routes"`
 }
 
 // Анкета и справочники совпадают с offers-3 из #6. Точки синтетические, без авторских данных #9.
@@ -50,7 +51,7 @@ func Fixture(t *testing.T) (Dataset, fstest.MapFS) {
 		price := []int{3600, 2400, 4800}[i]
 		d.Offers = append(d.Offers, model.CatalogOffer{
 			ID: "offer-" + dest, RouteID: r.ID, OriginCityID: "moscow", Transport: "train",
-			DateFrom: "2026-12-24", DateTo: "2026-12-26", DurationDays: 3, TravelMinutes: []int{155, 120, 240}[i],
+			DateFrom: "2026-12-26", DateTo: "2026-12-28", DurationDays: 3, TravelMinutes: []int{155, 120, 240}[i],
 			MaxAdults: 2, MaxChildren: 1, AdultPriceRub: price, ChildPriceRub: price / 2,
 			Mood: d.Dictionaries.Moods[i].ID, Atmosphere: "Зима", Hints: []string{"Парк"},
 		})

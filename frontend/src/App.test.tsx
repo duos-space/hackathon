@@ -1,3 +1,4 @@
+import { guestFetch } from '@/test/guest'
 import { act, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { expect, it, vi } from 'vitest'
@@ -5,9 +6,30 @@ import { App } from './App'
 
 const ready = () => Response.json({ status: 'ok' })
 
+it('служебный адрес не запускает игру и личный кабинет до проверки служебного доступа', async ({ onTestFinished }) => {
+  const binding = { accountId: 'staff', offlineBinding: 'staff-session' }
+  const expiresAt = new Date(Date.now() + 60_000).toISOString()
+  const request = vi.fn<typeof fetch>().mockResolvedValue(Response.json({
+    ...binding, expiresAt, idleExpiresAt: expiresAt, displayName: 'Демо', role: 'manager', permissions: [],
+  }))
+  const socket = { close: vi.fn(), onmessage: undefined as undefined | ((event: MessageEvent) => void) }
+  vi.stubGlobal('WebSocket', class { constructor() { return socket } })
+  vi.stubGlobal('fetch', request)
+  history.replaceState(null, '', '/?staff&search#/trips')
+  onTestFinished(() => history.replaceState(null, '', '/'))
+  await act(async () => { render(<App />) })
+  expect(request).not.toHaveBeenCalled()
+  await act(async () => { socket.onmessage?.(new MessageEvent('message', {
+    data: JSON.stringify({ type: 'active', ...binding }),
+  })) })
+  expect(request).toHaveBeenCalledExactlyOnceWith('/api/v1/session', expect.objectContaining({ method: 'GET' }))
+  expect(screen.getByText(/Нет права на просмотр/)).toBeVisible()
+  expect(screen.queryByRole('button', { name: 'Аккаунт' })).toBeNull()
+})
+
 it('проверяет готовность без создания игровой сессии', async () => {
   const request = vi.fn().mockResolvedValue(ready())
-  vi.stubGlobal('fetch', request)
+  guestFetch(request)
   render(<App />)
 
   expect(screen.getByRole('status')).toHaveTextContent('Проверяем связь')
@@ -27,7 +49,7 @@ it.each([
   ['неизвестный статус', () => Response.json({ status: 'unavailable' })],
   ['пустое значение', () => Response.json(null)],
 ])('предлагает повторить проверку при ошибке сервиса (%s)', async (_, response) => {
-  vi.stubGlobal('fetch', vi.fn().mockImplementation(response))
+  guestFetch(vi.fn().mockImplementation(response))
   render(<App />)
 
   expect(await screen.findByRole('alert')).toHaveTextContent('Сервис временно недоступен')
@@ -41,7 +63,7 @@ it('обновляет результат при потере и восстан�
     .mockResolvedValueOnce(ready())
     .mockResolvedValueOnce(Response.json({ code: 'unavailable', message: 'Ошибка' }, { status: 503 }))
     .mockResolvedValueOnce(ready())
-  vi.stubGlobal('fetch', request)
+  guestFetch(request)
   render(<App />)
 
   await user.click(await screen.findByRole('button', { name: 'Проверить еще раз' }))
@@ -57,13 +79,15 @@ it('повторяет запрос с клавиатуры один раз и �
   const user = userEvent.setup()
   const pending = Promise.withResolvers<Response>()
   const request = vi.fn().mockRejectedValueOnce(new TypeError()).mockReturnValueOnce(pending.promise)
-  vi.stubGlobal('fetch', request)
+  guestFetch(request)
   render(<App />)
   const retry = await screen.findByRole('button', { name: 'Попробовать снова' })
   expect(screen.getByRole('alert')).toHaveTextContent('Не удалось подключиться')
   expect(retry).toBeEnabled()
 
   await user.tab()
+  await user.tab()
+  expect(screen.getByRole('button', { name: 'Аккаунт' })).toHaveFocus()
   await user.tab()
   expect(retry).toHaveFocus()
   await user.keyboard('{Enter}{Enter}')
@@ -79,8 +103,8 @@ it('повторяет запрос с клавиатуры один раз и �
 
 it('прерывает зависший запрос и предлагает повтор', async () => {
   vi.useFakeTimers()
-  vi.stubGlobal('fetch', vi.fn((_, { signal }: RequestInit) =>
-    new Promise((_, reject) => signal?.addEventListener('abort', () => reject(signal.reason))),
+  guestFetch(vi.fn<typeof fetch>((_, { signal } = {}) =>
+    new Promise<Response>((_, reject) => signal?.addEventListener('abort', () => reject(signal.reason))),
   ))
   render(<App />)
   await act(() => vi.advanceTimersByTimeAsync(7_999))
@@ -92,7 +116,7 @@ it('прерывает зависший запрос и предлагает п�
 
 it('отменяет проверку при уходе с экрана', () => {
   const request = vi.fn().mockReturnValue(new Promise(() => {}))
-  vi.stubGlobal('fetch', request)
+  guestFetch(request)
   const { unmount } = render(<App />)
   unmount()
   expect(request.mock.calls[0]?.[1].signal.aborted).toBe(true)
@@ -100,7 +124,7 @@ it('отменяет проверку при уходе с экрана', () => 
 
 it('открывает правила с клавиатуры и возвращает фокус после Escape', async () => {
   const user = userEvent.setup()
-  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(ready()))
+  guestFetch(vi.fn().mockResolvedValue(ready()))
   render(<App />)
   await user.tab()
   const help = screen.getByRole('button', { name: 'Об игре' })

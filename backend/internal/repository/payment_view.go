@@ -1,6 +1,7 @@
 package repository
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -17,6 +18,18 @@ type refundView struct {
 	ServiceIDs []string `json:"serviceIds"`
 	Amount     int64    `json:"amountKopecks"`
 	Status     string   `json:"status"`
+}
+
+// Только для владельца после завершения транзакции чтения заказа.
+func (b Billing) withPaymentURL(ctx context.Context, token [32]byte, view map[string]any) (map[string]any, error) {
+	if payment, ok := view["payment"].(Payment); ok {
+		id, _ := view["orderId"].(string)
+		if err := b.addPaymentURL(ctx, token, id, &payment); err != nil {
+			return nil, err
+		}
+		view["payment"] = payment
+	}
+	return view, nil
 }
 
 func (p Profile) paymentView(o order, history []checkout.Event) (map[string]any, error) {
@@ -45,7 +58,6 @@ func (p Profile) paymentView(o order, history []checkout.Event) (map[string]any,
 		}
 		o.Snapshot = original
 	}
-	payment.hideExpiredURL(o.Trip, p.games)
 	view, err := p.issuanceView(o, history)
 	if err != nil {
 		return nil, err
@@ -58,6 +70,9 @@ func (p Profile) paymentView(o order, history []checkout.Event) (map[string]any,
 	}
 	if payment.Status != "failed" {
 		view["acceptedVersion"] = payment.Version
+		if paid > 0 {
+			view["canCancel"] = o.BookingID != "" && payment.cancellable && (o.OrderStatus == "issuing" || o.OrderStatus == "partial" || o.OrderStatus == "complete")
+		}
 	}
 	rows, err := p.tx.QueryContext(p.ctx, `SELECT r.refund_id,r.amount_kopecks,r.status,l.service_id
  FROM payment_refunds r JOIN refund_lines l USING(payment_id,refund_id) WHERE r.payment_id=?
@@ -129,6 +144,11 @@ func (p Profile) paymentView(o order, history []checkout.Event) (map[string]any,
 		}
 		return 0
 	})
+	if ready, err := p.fixtureReady(o); err != nil {
+		return nil, err
+	} else if ready && view["gameSegmentId"] != "" {
+		view["readiness"] = checkout.Readiness{CanStart: true, Boarding: "event", Reasons: []string{}}
+	}
 	view["notifications"], view["history"] = notes, history
 	return view, nil
 }

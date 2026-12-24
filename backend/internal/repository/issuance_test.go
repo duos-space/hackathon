@@ -1,9 +1,11 @@
 package repository
 
 import (
+	"context"
 	"testing"
 	"time"
 
+	"github.com/duos-space/hackathon/backend/internal/checkout"
 	"github.com/duos-space/hackathon/backend/internal/model"
 )
 
@@ -40,5 +42,47 @@ func TestIssueDeadline(t *testing.T) {
 				t.Errorf("показ %s, время расписания %s: срок %s вместо %s", now, tc.schedule, got, tc.want)
 			}
 		}
+	}
+}
+
+func TestRecoverFirstAttempt(t *testing.T) {
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		phase   string
+		seconds int
+		want    string
+	}{
+		{"ready", 0, "check"}, {"ready", 30, "first"},
+		// Прерванная попытка и пять повторов занимают 6*5 + 31 секунду.
+		{"running", 30, "check"}, {"running", 61, "check"}, {"running", 62, "retry"},
+	} {
+		j := issueJob{phase: tc.phase, deadline: now.Add(time.Duration(tc.seconds) * time.Second)}
+		if got := j.mode(now); got != tc.want {
+			t.Errorf("%+v: %s", tc, got)
+		}
+	}
+}
+
+type deadlineIssuer struct{ deadline time.Time }
+
+func (s *deadlineIssuer) IssueService(ctx context.Context, _ model.Trip, _, _, _, _, _ string) (string, error) {
+	s.deadline, _ = ctx.Deadline()
+	return "", ctx.Err()
+}
+
+func TestContactDeadline(t *testing.T) {
+	supplier := &deadlineIssuer{}
+	q := Issuance{Supplier: supplier}
+	j := issueJob{deadline: time.Now().Add(time.Second), snapshot: &checkout.Snapshot{}}
+	for _, mode := range []string{"first", "retry", "clarify"} {
+		q.contact(t.Context(), j, mode, "remind")
+		if !supplier.deadline.Equal(j.deadline) {
+			t.Errorf("%s: срок запроса %s, срок выписки %s", mode, supplier.deadline, j.deadline)
+		}
+	}
+	j.deadline = time.Now().Add(-time.Second)
+	q.contact(t.Context(), j, "check", "")
+	if !supplier.deadline.After(time.Now()) {
+		t.Fatal("проверка прежней операции недоступна после срока выписки")
 	}
 }

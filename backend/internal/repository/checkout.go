@@ -34,77 +34,91 @@ type boardingSnapshot struct {
 	Services   []json.RawMessage
 }
 
-func (c Checkout) Agree(ctx context.Context, token [32]byte, key string, in Agreement) (any, error) {
+func (b Billing) Agree(ctx context.Context, token [32]byte, key string, in Agreement) (any, error) {
+	if in.Mode != "checkout" && in.Mode != "prepaid" || in.RouteVersion == "" {
+		return nil, model.ErrInvalidInput
+	}
+	if in.Mode == "prepaid" {
+		var id string
+		err := b.WithProfile(ctx, token, func(p Profile) error {
+			var err error
+			id, err = p.agreePrepaid(key, in)
+			return err
+		})
+		if err != nil {
+			return nil, err
+		}
+		view, err := b.CheckedOrder(ctx, token, id, "", 0)
+		if err != nil {
+			return nil, err
+		}
+		// Сверка могла выявить использованный участок. Сохраняем ее
+		// результат даже при отказе и проверяем именно выбранный заказ.
+		err = b.WithProfile(ctx, token, func(p Profile) error {
+			return p.validatePrepaid(in, id)
+		})
+		if err != nil {
+			return nil, err
+		}
+		return view, nil
+	}
 	var q *probe
 	for lookups := 0; ; lookups++ {
-		var result any
+		var result map[string]any
 		var next *probe
-		err := c.WithProfile(ctx, token, func(p Profile) error {
+		err := b.WithProfile(ctx, token, func(p Profile) error {
 			var err error
 			result, next, err = p.agree(key, in, q)
 			return err
 		})
-		if err != nil || next == nil {
-			return result, err
+		if err != nil {
+			return nil, err
+		}
+		if next == nil {
+			return b.withPaymentURL(ctx, token, result)
 		}
 		if lookups >= 2 {
 			return nil, inventory.ErrUnavailable
 		}
-		next.lookup(ctx, c.Supplier)
+		next.lookup(ctx, b.Supplier)
 		q = next
 	}
 }
 
-// Agree используется в транзакции автономного подбора без сети.
-func (p Profile) Agree(key string, in Agreement) (any, error) {
-	result, next, err := p.agree(key, in, nil)
-	if next != nil {
-		return nil, inventory.ErrUnavailable
+func (p Profile) agreementTrip(in Agreement) (model.SavedTrip, error) {
+	t, err := p.Trip(in.TripID)
+	if err != nil {
+		return t, err
 	}
-	return result, err
+	if t.Session.Revision != in.Revision {
+		return t, model.ErrRevisionConflict
+	}
+	if t.Session.CatalogVersion != in.RouteVersion {
+		if in.Mode == "prepaid" {
+			return t, ErrDemoMissing
+		}
+		return t, model.ErrQuoteChanged
+	}
+	if t.Session.State.Stage != "revealed" || t.Session.State.Chosen == nil {
+		return t, model.ErrActionUnavailable
+	}
+	return t, nil
 }
 
 // Пока нужен запрос к поставщику, не записываем ключ. После сетевого
 // вызова повторяем проверку доступа, ключа, ревизии и поколения сверки.
-func (p Profile) agree(key string, in Agreement, q *probe) (any, *probe, error) {
-	if in.Mode != "checkout" && in.Mode != "prepaid" || in.RouteVersion == "" {
-		return nil, nil, model.ErrInvalidInput
-	}
+func (p Profile) agree(key string, in Agreement, q *probe) (map[string]any, *probe, error) {
 	replay, err := p.Once(key, in, nil)
 	if err != nil {
 		return nil, nil, err
 	}
 	if replay != nil {
-		result, err := p.replayAgreement(in, replay)
+		result, err := p.replayAgreement(replay)
 		return result, nil, err
 	}
-	t, err := p.Trip(in.TripID)
+	t, err := p.agreementTrip(in)
 	if err != nil {
 		return nil, nil, err
-	}
-	if t.Session.Revision != in.Revision {
-		return nil, nil, model.ErrRevisionConflict
-	}
-	if t.Session.CatalogVersion != in.RouteVersion {
-		if in.Mode == "prepaid" {
-			return nil, nil, ErrDemoMissing
-		}
-		return nil, nil, model.ErrQuoteChanged
-	}
-	if t.Session.State.Stage != "revealed" || t.Session.State.Chosen == nil {
-		return nil, nil, model.ErrActionUnavailable
-	}
-	if in.Mode == "prepaid" {
-		raw, err := p.Once(key, in, func() (any, error) { return p.prepaid(t) })
-		if err != nil {
-			return nil, nil, err
-		}
-		var ref orderRef
-		if json.Unmarshal(raw, &ref) != nil {
-			return nil, nil, model.ErrInvalidState
-		}
-		result, err := p.Order(ref.OrderID)
-		return result, nil, err
 	}
 	if t.OrderID == "" {
 		if q != nil {
@@ -180,24 +194,11 @@ func (p Profile) agreeChecked(o order, q *probe) (map[string]any, *boardingSnaps
 	return view, &snapshot, nil
 }
 
-func (p Profile) replayAgreement(in Agreement, raw json.RawMessage) (any, error) {
+func (p Profile) replayAgreement(raw json.RawMessage) (map[string]any, error) {
 	var ref orderRef
 	// У ранее записанных команд orderId есть в полном снимке заказа.
 	if json.Unmarshal(raw, &ref) != nil || !validProfileID(ref.OrderID) {
 		return nil, model.ErrInvalidState
-	}
-	if in.Mode == "prepaid" {
-		t, err := p.Trip(in.TripID)
-		if err != nil {
-			return nil, err
-		}
-		if t.Session.State.Chosen == nil || t.Session.CatalogVersion != in.RouteVersion || t.OrderID != "" && t.OrderID != ref.OrderID {
-			return nil, ErrDemoMissing
-		}
-		t.OrderID = ref.OrderID
-		if _, err = p.prepaid(t); err != nil {
-			return nil, err
-		}
 	}
 	o, err := p.loadOrder(ref.OrderID)
 	if err != nil {
@@ -290,7 +291,7 @@ func latestSnapshot(ctx context.Context, tx *sql.Tx, id string, lock bool) (*che
 	return &snapshot, nil
 }
 
-func (p Profile) Order(id string) (any, error) {
+func (p Profile) Order(id string) (map[string]any, error) {
 	o, err := p.loadOrder(id)
 	if err != nil {
 		return nil, err
