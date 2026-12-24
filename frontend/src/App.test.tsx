@@ -37,8 +37,9 @@ it('проверяет готовность без создания игрово
     '/health',
     expect.objectContaining({ cache: 'no-store', signal: expect.any(AbortSignal) }),
   )
-  expect(await screen.findByText('Все готово к поездке')).toBeVisible()
-  expect(screen.getByRole('link', { name: 'Заполнить анкету' })).toHaveAttribute('href', '?search')
+  expect(await screen.findByRole('heading', { name: /^Поездка с\sсюрпризом$/ })).toBeVisible()
+  expect(screen.getByRole('status')).toHaveTextContent(/конверт.*открытки/)
+  expect(screen.getByRole('link', { name: 'Начать приключение' })).toHaveAttribute('href', '?search')
   expect(screen.queryByRole('alert')).not.toBeInTheDocument()
 })
 
@@ -53,7 +54,7 @@ it.each([
   render(<App />)
 
   expect(await screen.findByRole('alert')).toHaveTextContent('Сервис временно недоступен')
-  expect(screen.queryByRole('link', { name: 'Заполнить анкету' })).toBeNull()
+  expect(screen.queryByRole('link', { name: 'Начать приключение' })).toBeNull()
   expect(screen.getByRole('button', { name: 'Попробовать снова' })).toBeEnabled()
 })
 
@@ -66,11 +67,11 @@ it('обновляет результат при потере и восстан�
   guestFetch(request)
   render(<App />)
 
-  await user.click(await screen.findByRole('button', { name: 'Проверить еще раз' }))
+  await user.click(await screen.findByRole('button', { name: 'Проверить связь' }))
   expect(await screen.findByRole('alert')).toHaveTextContent('Сервис временно недоступен')
-  expect(screen.queryByText('Все готово к поездке')).not.toBeInTheDocument()
+  expect(screen.queryByText('Поездка с сюрпризом')).not.toBeInTheDocument()
   await user.click(screen.getByRole('button', { name: 'Попробовать снова' }))
-  expect(await screen.findByText('Все готово к поездке')).toBeVisible()
+  expect(await screen.findByText('Поездка с сюрпризом')).toBeVisible()
   expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   expect(request).toHaveBeenCalledTimes(3)
 })
@@ -98,7 +99,7 @@ it('повторяет запрос с клавиатуры один раз и �
   expect(screen.getByRole('status')).toHaveTextContent('Проверяем связь')
 
   pending.resolve(ready())
-  expect(await screen.findByText('Все готово к поездке')).toBeVisible()
+  expect(await screen.findByText('Поездка с сюрпризом')).toBeVisible()
   expect(retry).toHaveFocus()
   expect(screen.queryByRole('alert')).not.toBeInTheDocument()
 })

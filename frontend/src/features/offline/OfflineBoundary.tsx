@@ -15,9 +15,17 @@ function notifyGame(detail: LostAccess) {
   window.dispatchEvent(new CustomEvent('offline-access-lost', { detail }))
 }
 
+export function OfflineLink() {
+  return (
+    <a href="?offline" className="flex min-h-11 items-center justify-center gap-2 bg-blue-950 text-sm font-semibold underline-offset-4 hover:underline">
+      <CloudDownload size={18} aria-hidden="true" />Поездка без интернета
+    </a>
+  )
+}
+
 export function OfflineBoundary({
-  children, offline = !navigator.onLine || new URLSearchParams(location.search).has('offline'), mapOpen = false,
-}: { children: ReactNode; offline?: boolean; mapOpen?: boolean }) {
+  children, showLink = true, offline = !navigator.onLine || new URLSearchParams(location.search).has('offline'), mapOpen = false,
+}: { children: ReactNode; showLink?: boolean; offline?: boolean; mapOpen?: boolean }) {
   const [automatic, setAutomatic] = useState(() => !offline && !navigator.onLine)
   const open = offline || automatic
   const [model, setModel] = useState<Model>()
@@ -175,9 +183,7 @@ export function OfflineBoundary({
   if (!open) return (
     <>
       {children}
-      <a href="?offline" className="flex min-h-11 items-center justify-center gap-2 bg-blue-950 text-sm font-semibold underline-offset-4 hover:underline">
-        <CloudDownload size={18} aria-hidden="true" />Поездка без интернета
-      </a>
+      {showLink && <OfflineLink />}
     </>
   )
 

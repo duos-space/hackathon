@@ -1,5 +1,5 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
-import { BookOpen, Check, ChevronRight, FastForward, LockKeyhole, MapPin, Pause,
+import { BookOpen, ChevronRight, FastForward, LockKeyhole, MailCheck, MapPin, Pause,
   Play, SkipForward } from 'lucide-react'
 import { Dialog } from 'radix-ui'
 import type { Journey } from '@/api/adventure'
@@ -219,16 +219,24 @@ export function TripScreen({ page, geometry, positionTime, readVersion, paused, 
             {points.map(({ pointId, name }, i) => {
               const closed = i >= position
               const current = i === position - 1
+              const earned = passport.some(card => card.pointId === pointId)
               return (
                 <li key={pointId}>
                   <button className="journey-stop" disabled={closed || finishing} aria-current={current ? 'step' : undefined}
                     onClick={event => openStory(pointId, event.currentTarget)}>
-                    <span className="stop-number" aria-hidden="true">
-                      {closed || current ? i + 1 : <Check size={17} strokeWidth={3} />}
-                    </span>
+                    <span className="stop-number" aria-hidden="true">{i + 1}</span>
                     <span>
                       <strong>{name}</strong>
-                      <small>{closed ? 'Закрыта' : current ? 'Текущая остановка' : 'Пройдена'}</small>
+                      <small>
+                        {closed ? 'Закрыта' : <>
+                          <span className="sr-only">{current ? 'Текущая остановка' : 'Пройдена'}. </span>
+                          {earned
+                            ? <span className="inline-flex items-center gap-1 font-medium text-emerald-800">
+                                <MailCheck size={15} aria-hidden="true" />Открытка получена
+                              </span>
+                            : 'Открыть историю и задание'}
+                        </>}
+                      </small>
                     </span>
                     {closed ? <LockKeyhole size={17} aria-hidden="true" /> : <ChevronRight size={19} aria-hidden="true" />}
                   </button>
