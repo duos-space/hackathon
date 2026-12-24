@@ -3,6 +3,7 @@ import { act, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { SearchScreen } from './SearchScreen'
+import { guestApi } from '@/test/adventure'
 import form from '../../../../docs/api/fixtures/form.json'
 import revealed from '../../../../docs/api/fixtures/revealed.json'
 import started from '../../../../docs/api/fixtures/started.json'
@@ -15,7 +16,7 @@ afterEach(() => { vi.unstubAllEnvs() })
 
 function open() {
   const request = vi.fn<typeof fetch>().mockResolvedValueOnce(read(revealed))
-  vi.stubGlobal('fetch', request)
+  vi.stubGlobal('fetch', guestApi(request))
   render(<SearchScreen client={createAdventureClient()} aboutOpen={false} />)
   return request
 }

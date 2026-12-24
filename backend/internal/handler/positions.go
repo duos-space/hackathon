@@ -107,7 +107,7 @@ func (p Positions) authorize(w http.ResponseWriter, r *http.Request) ([32]byte, 
 		if errors.Is(err, model.ErrSessionRequired) {
 			writeJSON(w, 401, apiError{Code: "login_required", Message: "Войдите в аккаунт."})
 		} else {
-			Adventure{}.respond(w, model.Session{}, err)
+			adventureError(w, err)
 		}
 		return token, false
 	}
@@ -126,7 +126,7 @@ func (p Positions) Snapshot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		Adventure{}.respond(w, model.Session{}, err)
+		adventureError(w, err)
 		return
 	}
 	writeJSON(w, 200, s)

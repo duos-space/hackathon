@@ -659,6 +659,19 @@ class MVPContract(unittest.TestCase):
                          ["schema"]["enum"], ["true"])
         self.assertEqual(state("form")["revision"], 0)
 
+    def test_adventure_trip_header(self):
+        for paths, prefix in [(SPEC["paths"], ""), (PATHS, "./openapi.yaml")]:
+            game = paths[API]["get"]["responses"]["200"]["headers"]["X-Adventure-Trip"]
+            start = paths[API + "/start"]["post"]["responses"]["200"]["headers"]["X-Adventure-Trip"]
+            self.assertFalse(game.get("required", False))
+            self.assertTrue(start["required"])
+            self.assertEqual(game["schema"], {"$ref": prefix + "#/components/schemas/TripBinding"})
+            self.assertEqual(start["schema"], game["schema"])
+        for value in ("guest", sample("trip")["tripId"]):
+            check_mvp(game["schema"], value)
+        with self.assertRaises(ValidationError):
+            check_mvp(game["schema"], "")
+
     def test_generation(self):
         response = PATHS[API]["get"]["responses"]["200"]
         for name in GET["responses"]["200"]["content"]["application/json"]["examples"]:

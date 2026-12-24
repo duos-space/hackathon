@@ -176,7 +176,8 @@ expect_write_refusal() {
   for attempt in {1..12}; do
     if [[ $(docker inspect -f '{{.State.Status}}' "$id") == exited ]]; then
       [[ $(docker inspect -f '{{.State.ExitCode}}' "$id") == 1 ]] || exit 1
-      docker logs "$id" 2>&1 | grep -q 'недостаточно прав'
+      # Дочитать журнал до конца, чтобы раннее завершение grep не прервало docker logs при pipefail.
+      docker logs "$id" 2>&1 | grep -F 'недостаточно прав' >/dev/null
       [[ $(query <<< 'SELECT COUNT(*) FROM reserve.adventures') == 0 ]] || exit 1
       return 0
     fi

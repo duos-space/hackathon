@@ -1,6 +1,29 @@
 import { expect, it } from 'vitest'
 import { routes } from '../../../../backend/internal/catalog/data/demo-v2.json'
+import { layout, localGeometry } from './map'
 import { trainOffset } from './trainOffset'
+
+it.each(routes)('поезд не перекрывает кнопки $id на экране 1440x720', route => {
+  // Размеры карты и поезда на экране презентации.
+  const map = { left: 0, top: 0, right: 826, bottom: 320.375 }
+  const train = { width: 84.8, height: 84.8 * 65 / 102 }
+  const points = route.points.map(({ pointId, coordinates }) => ({ pointId, ...coordinates }))
+  const owner = { points, line: [route.origin, ...points] }
+  for (const geometry of [owner, localGeometry(route.points)!]) {
+    const { start, pins, stops } = layout(geometry, map.right, map.bottom)
+    const obstacles = pins.map(({ x, y }) => ({ left: x - 22, top: y - 22, right: x + 22, bottom: y + 22 }))
+    obstacles.push({ left: 16, top: 16, right: 139, bottom: 49 }, { left: 610, top: 292, right: 826, bottom: map.bottom })
+    for (const [step, { x, y }] of [start, ...stops].entries()) {
+      const offset = trainOffset(x, y, train, map, obstacles)
+      const left = x + offset.x
+      const top = y + offset.y
+      expect(left >= 0 && top >= 0 && left + train.width <= map.right && top + train.height <= map.bottom).toBe(true)
+      const blocked = obstacles.filter(box => left < box.right && left + train.width > box.left &&
+        top < box.bottom && top + train.height > box.top)
+      expect(blocked, 'Шаг ' + step).toEqual([])
+    }
+  }
+})
 
 it.each([320, 360, 390])('оставляет открытыми все кнопки на маршрутах демокаталога при ширине %i', viewport => {
   const width = viewport - 22

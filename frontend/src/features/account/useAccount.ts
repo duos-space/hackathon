@@ -100,6 +100,7 @@ export function useAccount(game: Game, search: boolean, leaveCopy?: () => void) 
     if (verification.current) return verification.current
     const id = operation.current
     const atRequest = owner.current
+    const savedAtRequest = copyRevision()
     const leaving = pendingLogout()
     setChecking(true)
     if (!owner.current) setError('')
@@ -129,7 +130,11 @@ export function useAccount(game: Game, search: boolean, leaveCopy?: () => void) 
           markLogout(null)
           setLogoutState('idle')
         }
-        if (owner.current || copyRevision()) invalidateAccess()
+        // Запоздалый 401 не отзывает копию, записанную при новом входе в соседней вкладке.
+        const saved = copyRevision()
+        if (saved && saved !== savedAtRequest && (!atRequest || !saved.startsWith(ownerKey(atRequest)))) {
+          if (owner.current) expire()
+        } else if (owner.current || saved) invalidateAccess()
       } else if (leaving) {
         setLogoutState('failed')
       } else {
