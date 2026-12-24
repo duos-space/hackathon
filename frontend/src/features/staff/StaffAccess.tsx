@@ -1,3 +1,4 @@
+import { accountBinding, rememberBinding, watchBinding } from '@/api/accountBinding'
 import { useEffect, useState, type ReactNode } from 'react'
 import { isText } from '@/api/adventure'
 import { clearCopy, marker } from '@/features/offline/storage'
@@ -81,13 +82,17 @@ function connect(controller: AbortController, publish: (state: Access) => void, 
     if (!checkDeadline()) throw new Error()
     const timeout = window.setTimeout(deny, 8000)
     try {
+      const before = accountBinding()
       const response = await fetch(previous ? '/api/v1/session/activity' : '/api/v1/session', {
         method: previous ? 'POST' : 'GET', credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal,
       })
+      signal.throwIfAborted()
+      if (response.status === 401) rememberBinding(before, '')
       if (response.status !== 200) throw new Error()
       const next: StaffSession = await response.json()
       if (!checkDeadline() || !isText(next?.displayName) || !isPermissions(next.permissions) ||
           !['manager', 'supervisor'].includes(next.role)) throw new Error()
+      if (!rememberBinding(before, next.offlineBinding)) throw new Error()
       if (!binding || !matches(binding, next)) {
         mismatch()
         throw new Error()
@@ -138,6 +143,7 @@ export function StaffAccess({ children }: { children: (access: StaffContext) => 
 
   useEffect(() => {
     let channel: AbortController | undefined
+    let currentBinding: string | undefined
     function pause() {
       channel?.abort()
       setAccess('closed')
@@ -147,12 +153,19 @@ export function StaffAccess({ children }: { children: (access: StaffContext) => 
       channel?.abort()
       channel = new AbortController()
       setAccess('checking')
-      connect(channel, setAccess, () => retry ? start(false) : pause())
+      currentBinding = undefined
+      connect(channel, value => {
+        if (typeof value !== 'string') currentBinding = value.session.offlineBinding
+        setAccess(value)
+      }, () => retry ? start(false) : pause())
     }
     function resume() { start(true) }
     function restore(event: PageTransitionEvent) {
       if (event.persisted) resume()
     }
+    const unwatch = watchBinding(value => {
+      if (!value || (currentBinding && currentBinding !== value)) pause()
+    })
     resume()
     document.addEventListener('visibilitychange', resume)
     window.addEventListener('offline', pause)
@@ -160,6 +173,7 @@ export function StaffAccess({ children }: { children: (access: StaffContext) => 
     window.addEventListener('pagehide', pause)
     window.addEventListener('pageshow', restore)
     return () => {
+      unwatch()
       channel?.abort()
       document.removeEventListener('visibilitychange', resume)
       window.removeEventListener('offline', pause)

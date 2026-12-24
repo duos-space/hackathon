@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react'
+import type { Adventure } from '@/api/adventure'
 import { AppShell } from '@/components/AppShell'
 import { ConnectionStatus, type ConnectionState } from '@/components/ConnectionStatus'
 import { SearchScreen } from '@/features/search/SearchScreen'
+import { SupportScreen } from '@/features/support/SupportScreen'
 import { createAdventureClient } from '@/api/client'
 import { AccountMenu, LogoutStatus } from '@/features/account/AccountMenu'
 import { useAccount } from '@/features/account/useAccount'
@@ -11,13 +13,21 @@ import { StaffScreen } from '@/features/staff/StaffScreen'
 export function App() {
   const query = new URLSearchParams(window.location.search)
   if (query.has('staff')) return <StaffScreen />
+  if (query.has('support') || query.has('notifications')) {
+    const staff = query.has('support')
+    const screen = <SupportScreen staff={staff} orderId={query.get('notifications')} />
+    return <AppShell showBackground={false} account={<a href="/#/account">Аккаунт</a>}>
+      {staff ? screen : <OfflineBoundary offline={false}>{screen}</OfflineBoundary>}
+    </AppShell>
+  }
   const offline = query.has('offline')
   return <AdventureApp search={query.has('search') && !offline} startInCopy={offline || !navigator.onLine} />
 }
 
 function AdventureApp({ search, startInCopy }: { search: boolean; startInCopy: boolean }) {
   const [aboutOpen, setAboutOpen] = useState(false)
-  const [showBackground, setShowBackground] = useState(!search)
+  const [stage, setStage] = useState<Adventure['stage']>()
+  const showBackground = !search || stage === 'form' || stage === 'offers'
   const [client] = useState(createAdventureClient)
   const [offline, setOffline] = useState(startInCopy)
   const account = useAccount(client, search, offline ? () => setOffline(false) : undefined)
@@ -28,9 +38,9 @@ function AdventureApp({ search, startInCopy }: { search: boolean; startInCopy: b
           <LogoutStatus account={account} />
         </div>
       ) : (
-        <OfflineBoundary offline={offline}>
+        <OfflineBoundary offline={offline} mapOpen={stage === 'travelling'}>
           {search ? (
-            <SearchScreen client={client} session={account.session} onSearchActive={setShowBackground}
+            <SearchScreen client={client} session={account.session} onStageChange={setStage}
               aboutOpen={aboutOpen || !!account.path} />
           ) : <HealthCheck />}
         </OfflineBoundary>

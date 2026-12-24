@@ -71,6 +71,7 @@ export function Documents({ copy, available, opened, onAdd, onClose }: Props) {
       <h2 className="flex items-center gap-2 text-xl font-bold"><FileLock2 />Документы · сохранено {copy.files.length}</h2>
       <p>Первое открытие требует связи. Для каждого файла задайте отдельный локальный пароль от 10 символов.
         Не используйте пароль аккаунта. Восстановить пароль нельзя.</p>
+      {!!copy.held?.length && <p>Для части документов нужна повторная проверка. Обновите копию с подключением к интернету.</p>}
       {data ? <>
         <Button size="sm" className="justify-self-start" onClick={() => { setUnlocked(undefined); onClose() }}>Закрыть документ</Button>
         {text === undefined ? <PdfViewer data={data} /> : (

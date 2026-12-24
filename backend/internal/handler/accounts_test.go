@@ -37,3 +37,18 @@ func TestAccountValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestCaseSessionHeader(t *testing.T) {
+	mux := http.NewServeMux()
+	Accounts{Events: &AccessEvents{}}.Register(mux)
+	for _, headers := range [][]string{nil, {""}, {"private", "private"}} {
+		r := httptest.NewRequest("POST", "https://site.test/api/v1/staff/cases/case-01/actions", strings.NewReader(`{"action":"issue"}`))
+		r.Header.Set("Origin", "https://site.test")
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Idempotency-Key", "manual")
+		for _, value := range headers {
+			r.Header.Add("X-Expected-Session-Binding", value)
+		}
+		send(t, mux, r, 409, "revision_conflict")
+	}
+}

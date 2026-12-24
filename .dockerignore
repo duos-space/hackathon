@@ -30,6 +30,7 @@
 !docs/api/fixtures/mvp/consents.json
 !docs/api/fixtures/mvp/payment.json
 !docs/api/fixtures/mvp/trip.json
+!docs/api/fixtures/mvp/position.json
 !docs/api/fixtures/mvp/partial.json
 !docs/api/fixtures/mvp/cases.json
 

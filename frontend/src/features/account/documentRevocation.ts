@@ -1,4 +1,4 @@
-import { permitted, type Order, type Original } from '@/features/offline/snapshot'
+import { permitted, type DocumentOrder, type Original } from '@/features/offline/snapshot'
 import type { Session } from './client'
 
 type Owner = Pick<Session, 'accountId' | 'offlineBinding'>
@@ -6,7 +6,7 @@ type Source = { denied: Original } | { revision: string | null }
 type Update = { scope: string } & ({ denied: string } | { available: string[] })
 
 const channel = 'tutu:document-access'
-const scope = (owner: Owner, order: Order) =>
+const scope = (owner: Owner, order: DocumentOrder) =>
   JSON.stringify([owner.accountId, owner.offlineBinding, order.tripId, order.orderId])
 const version = (file: Original) => JSON.stringify([file.documentId, file.version])
 
@@ -19,7 +19,7 @@ function connect() {
 }
 
 // Сообщаем только идентификаторы. Отзыв действует и без сохраненной копии.
-export function publishDocumentAccess(owner: Owner, order: Order, source: Source) {
+export function publishDocumentAccess(owner: Owner, order: DocumentOrder, source: Source) {
   const key = scope(owner, order)
   const update: Update = 'denied' in source
     ? { scope: key, denied: version(source.denied) }
@@ -44,7 +44,7 @@ export function publishDocumentAccess(owner: Owner, order: Order, source: Source
   }
 }
 
-export function watchDocument(owner: Owner, order: Order, file: Original, revoke: () => void) {
+export function watchDocument(owner: Owner, order: DocumentOrder, file: Original, revoke: () => void) {
   const key = scope(owner, order)
   const target = version(file)
   function receive(update: Update) {

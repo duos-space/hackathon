@@ -27,7 +27,7 @@ func TestSandboxCredentials(t *testing.T) {
 }
 
 func TestTwilioSandbox(t *testing.T) {
-	const action = "Ответить менеджеру в заказе до 24.12.2026 08:00:00 UTC"
+	const action = "Проверить статус в заказе до 24.12.2026 08:00:00 UTC"
 	account := "AC" + strings.Repeat("0", 32)
 	for _, test := range []struct {
 		channel      string

@@ -1,3 +1,4 @@
+import { accountBinding, rememberBinding } from '@/api/accountBinding'
 import type { z } from 'zod'
 import { revokeUnavailableFiles } from '@/features/offline/sync'
 import { copyRevision, ownerKey } from '@/features/offline/storage'
@@ -31,6 +32,7 @@ const path = encodeURIComponent
 const orderPath = (value: Order) => '/orders/' + path(value.orderId)
 
 async function request(url: string, signal: AbortSignal, body?: object, generation?: string) {
+  const before = accountBinding()
   const headers = new Headers()
   if (generation) headers.set('X-Adventure-Generation', generation)
   if (body) {
@@ -47,7 +49,7 @@ async function request(url: string, signal: AbortSignal, body?: object, generati
     if (response.status === 401) {
       const expired = !generation || (await response.json().catch(() => null))?.code === 'login_required'
       signal.throwIfAborted()
-      if (expired) window.dispatchEvent(new Event('account-expired'))
+      if (expired && rememberBinding(before, '')) window.dispatchEvent(new Event('account-expired'))
       throw new CheckoutError(401, 'Обновите данные поездки.')
     }
     const problem = response.status === 409 || response.status === 422
@@ -119,6 +121,16 @@ async function restore(state: CheckoutState, signal: AbortSignal) {
   return withOrder(state, signal, await requestOrder('/orders/' + path(id), signal))
 }
 
+async function readOwner(signal: AbortSignal) {
+  const before = accountBinding()
+  const owner = session.parse(await (await request('/session', signal)).json())
+  signal.throwIfAborted()
+  if (!rememberBinding(before, owner.offlineBinding)) throw new CheckoutError(409, 'Изменилась сессия.')
+  const saved = copyRevision()
+  if (saved && !saved.startsWith(ownerKey(owner))) window.dispatchEvent(new Event('account-expired'))
+  return owner
+}
+
 export async function readCheckout(selection: Selection, signal: AbortSignal, previous?: CheckoutState): Promise<CheckoutView> {
   const url = '/adventure/itinerary?revision=' + selection.revision
   let route
@@ -127,7 +139,7 @@ export async function readCheckout(selection: Selection, signal: AbortSignal, pr
   } catch (error) {
     // Одного 409 недостаточно, чтобы отличить игру без расчета от устаревшего выбора.
     if (!(error instanceof CheckoutError) || error.status !== 409 || error.code !== 'action_unavailable') throw error
-    const owner = session.parse(await (await request('/session', signal)).json())
+    const owner = await readOwner(signal)
     if (!owner.tripId || (previous?.owner && previous.owner.accountId !== owner.accountId)) throw error
     const snapshot = await (await request('/trips/' + path(owner.tripId), signal)).json()
     const game = gameOnlySelection.safeParse(snapshot)
@@ -137,14 +149,11 @@ export async function readCheckout(selection: Selection, signal: AbortSignal, pr
   }
   let owner
   try {
-    owner = session.parse(await (await request('/session', signal)).json())
+    owner = await readOwner(signal)
   } catch (error) {
     if (error instanceof CheckoutError && error.status === 401) return { route }
     throw error
   }
-  signal.throwIfAborted()
-  const saved = copyRevision()
-  if (saved && !saved.startsWith(ownerKey(owner))) window.dispatchEvent(new Event('account-expired'))
   if (previous?.owner && previous.owner.accountId !== owner.accountId &&
       owner.tripId && owner.tripId === previous.bound?.tripId) {
     throw new CheckoutError(409, 'Изменился владелец поездки.')

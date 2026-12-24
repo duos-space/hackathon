@@ -11,8 +11,10 @@ import (
 )
 
 type staffWatch struct {
-	id    string
-	token [32]byte
+	id         string
+	token      [32]byte
+	connection string
+	disconnect context.CancelFunc
 }
 
 // AccessEvents объединяет служебные вкладки одного процесса. После фиксации
@@ -27,6 +29,13 @@ func (e *AccessEvents) register(watch *staffWatch, cancel context.CancelFunc) fu
 	defer e.mu.Unlock()
 	if e.watches == nil {
 		e.watches = make(map[*staffWatch]context.CancelFunc)
+	}
+	if watch.connection != "" {
+		for other := range e.watches {
+			if other.connection == watch.connection {
+				return nil
+			}
+		}
 	}
 	e.watches[watch] = cancel
 	return func() {
@@ -60,46 +69,54 @@ func (a Accounts) accessEvents(w http.ResponseWriter, r *http.Request) {
 
 type sessionLookup func(context.Context, [32]byte) (model.AccountSession, error)
 
+func (watch *staffWatch) read(ctx context.Context, lookup sessionLookup) (model.AccountSession, error) {
+	check, stop := context.WithTimeout(ctx, 3*time.Second)
+	defer stop()
+	return lookup(check, watch.token)
+}
+
+func authorizeStaff(w http.ResponseWriter, r *http.Request, lookup sessionLookup) (*staffWatch, model.AccountSession) {
+	watch := &staffWatch{token: accountToken(r)}
+	if watch.token == ([32]byte{}) {
+		accountError(w, model.ErrLoginRequired)
+		return nil, model.AccountSession{}
+	}
+	initial, err := watch.read(r.Context(), lookup)
+	if err != nil {
+		accountError(w, err)
+		return nil, model.AccountSession{}
+	}
+	if initial.Role != "manager" && initial.Role != "supervisor" {
+		accountError(w, model.ErrForbidden)
+		return nil, model.AccountSession{}
+	}
+	if !initial.Active(time.Now()) {
+		accountError(w, model.ErrLoginRequired)
+		return nil, model.AccountSession{}
+	}
+	watch.id = initial.AccountID
+	return watch, initial
+}
+
 func (e *AccessEvents) serve(w http.ResponseWriter, r *http.Request, lookup sessionLookup) {
 	w.Header().Set("Cache-Control", "no-store")
 	if len(r.Header.Values("Origin")) != 1 || !sameOrigin(r) {
 		accountError(w, model.ErrForbidden)
 		return
 	}
-	token := accountToken(r)
-	if token == ([32]byte{}) {
-		accountError(w, model.ErrLoginRequired)
+	watch, initial := authorizeStaff(w, r, lookup)
+	if watch == nil {
 		return
 	}
-
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	read := func() (model.AccountSession, error) {
-		check, stop := context.WithTimeout(ctx, 3*time.Second)
-		defer stop()
-		return lookup(check, token)
-	}
-	initial, err := read()
-	if err != nil {
-		accountError(w, err)
-		return
-	}
-	if initial.Role != "manager" && initial.Role != "supervisor" {
-		accountError(w, model.ErrForbidden)
-		return
-	}
-	if !initial.Active(time.Now()) {
-		accountError(w, model.ErrLoginRequired)
-		return
-	}
-
 	upgrade := websocket.Upgrader{HandshakeTimeout: 3 * time.Second}
 	conn, err := upgrade.Upgrade(w, r, w.Header())
 	if err != nil {
 		return
 	}
 	defer conn.Close()
-	unregister := e.register(&staffWatch{id: initial.AccountID, token: token}, cancel)
+	unregister := e.register(watch, cancel)
 	defer unregister()
 
 	// Входящих команд нет. Чтение обрабатывает ping и обнаруживает уход вкладки.
@@ -109,9 +126,23 @@ func (e *AccessEvents) serve(w http.ResponseWriter, r *http.Request, lookup sess
 		cancel()
 	}()
 
-	// Между проверкой до 101 и регистрацией права могли измениться.
+	if !watch.stream(ctx, lookup, initial, func(_ context.Context, deadline time.Time, frame map[string]string) error {
+		conn.SetWriteDeadline(time.Now().Add(min(time.Until(deadline), time.Second)))
+		return conn.WriteJSON(frame)
+	}) {
+		return
+	}
+	deadline := time.Now().Add(time.Second)
+	conn.SetWriteDeadline(deadline)
+	conn.WriteJSON(map[string]string{"type": "revoked"})
+	conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.ClosePolicyViolation, ""), deadline)
+}
+
+// Перед каждым кадром проверяем права заново, в том числе после открытия.
+// При ошибке записи транспорт уже ненадежен, отправлять revoked нельзя.
+func (watch *staffWatch) stream(ctx context.Context, lookup sessionLookup, initial model.AccountSession, send func(context.Context, time.Time, map[string]string) error) bool {
 	for ctx.Err() == nil {
-		current, err := read()
+		current, err := watch.read(ctx, lookup)
 		delay := min(5*time.Second, time.Until(current.IdleExpiresAt), time.Until(current.ExpiresAt))
 		if err != nil || ctx.Err() != nil || delay <= 0 ||
 			current.AccountID != initial.AccountID || current.Role != initial.Role ||
@@ -119,19 +150,15 @@ func (e *AccessEvents) serve(w http.ResponseWriter, r *http.Request, lookup sess
 			break
 		}
 		nextCheck := time.Now().Add(delay)
-		conn.SetWriteDeadline(time.Now().Add(min(delay, time.Second)))
-		if err := conn.WriteJSON(map[string]string{
+		if err := send(ctx, time.Now().Add(min(delay, 3*time.Second)), map[string]string{
 			"type": "active", "accountId": current.AccountID, "offlineBinding": current.OfflineBinding,
 		}); err != nil {
-			return
+			return ctx.Err() != nil
 		}
 		select {
 		case <-ctx.Done():
 		case <-time.After(time.Until(nextCheck)):
 		}
 	}
-	deadline := time.Now().Add(time.Second)
-	conn.SetWriteDeadline(deadline)
-	conn.WriteJSON(map[string]string{"type": "revoked"})
-	conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.ClosePolicyViolation, ""), deadline)
+	return true
 }

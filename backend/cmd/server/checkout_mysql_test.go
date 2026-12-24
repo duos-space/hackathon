@@ -177,9 +177,10 @@ func checkCheckout(t *testing.T, outcome string) {
 	}
 	holds.schedule = demo()
 	clock := func() time.Time { return holds.schedule }
-	api, _ := billingRoutesAt(db, versions, holds.source, config.DefaultLimits(), holds, nil, nil, clock)
+	api, _, _ := billingRoutesAt(db, versions, holds.source, config.DefaultLimits(), holds, nil, nil, clock)
 	var cookies []*http.Cookie
 	var gen string
+	var active model.AccountSession
 	request := func(method, path, body, key string, want int, out any) {
 		t.Helper()
 		r := httptest.NewRequest(method, "https://test.local/api/v1"+path, strings.NewReader(body))
@@ -187,6 +188,9 @@ func checkCheckout(t *testing.T, outcome string) {
 		r.Header.Set("Content-Type", "application/json")
 		if key != "" {
 			r.Header.Set("Idempotency-Key", key)
+		}
+		if method == "POST" && strings.HasPrefix(path, "/staff/cases/") {
+			r.Header.Set("X-Expected-Session-Binding", active.OfflineBinding)
 		}
 		if gen != "" {
 			r.Header.Set("X-Adventure-Generation", gen)
@@ -270,6 +274,7 @@ func checkCheckout(t *testing.T, outcome string) {
 		var sessionCookie *http.Cookie
 		account, sessionCookie = paymentOwner(t, db, hash, repository.Sessions{DB: db, ValidState: (service.Adventure{Catalog: versions, Inventory: holds.source}).ValidState})
 		cookies = append(cookies, sessionCookie)
+		request("GET", "/session", "", "", 200, &active)
 	} else {
 		request("POST", "/accounts", fmt.Sprintf(`{"login":%q,"password":%q,"guestRevision":2}`, name, password), "", 200, &account)
 	}
@@ -425,7 +430,6 @@ func checkCheckout(t *testing.T, outcome string) {
 		defer db.Exec("DELETE FROM adventures WHERE session_hash=?", fresh[:])
 		var resumed service.TripView
 		request("POST", tripPath+"/resume", fmt.Sprintf(`{"revision":0,"expectedAccountId":%q}`, account.AccountID), "after-login", 200, &resumed)
-		var active model.AccountSession
 		request("GET", "/session", "", "", 200, &active)
 		if active.TripID != account.TripID || active.AccountID != account.AccountID {
 			t.Fatal("не восстановлена поездка текущего входа")
@@ -454,7 +458,7 @@ func checkCheckout(t *testing.T, outcome string) {
 		if strings.HasPrefix(outcome, "payment-cancel") {
 			holds.schedule = holds.Services[0].Segments[0].Departure.Add(-time.Hour)
 		}
-		api, b = billingRoutesAt(db, versions, holds.source, config.DefaultLimits(), holds, provider, make(chan struct{}, 1), clock)
+		api, b, _ = billingRoutesAt(db, versions, holds.source, config.DefaultLimits(), holds, provider, make(chan struct{}, 1), clock)
 		checkPayment(t, api, b, provider, holds, token, id, order.Quote.TotalKopecks, outcome, request, refresh, func() {
 			if outcome == "payment-retry" || outcome == "payment-rejected" {
 				refresh(2, "retry-reserve", 200)
@@ -570,7 +574,21 @@ func checkCheckout(t *testing.T, outcome string) {
 		if outcome == "boarding" {
 			checkBoarding(t, db, c, holds, id, request, &holds.schedule, api, approved.Total)
 		} else {
-			checkIssuance(t, db, holds, id, account.AccountID, request)
+			checkIssuance(t, db, holds, id, account.AccountID, request, func(path string) {
+				t.Helper()
+				// У новой cookie достаточно прав, но карточка открыта до повторного входа.
+				current := active.OfflineBinding
+				if account.OfflineBinding == "" || account.OfflineBinding == current {
+					t.Fatal("нужны разные привязки входа")
+				}
+				active.OfflineBinding = account.OfflineBinding
+				var problem struct{ Code string }
+				request("POST", path, `{"action":"issue"}`, "manual", 409, &problem)
+				active.OfflineBinding = current
+				if problem.Code != "revision_conflict" {
+					t.Fatal("не отклонена команда от прежней сессии", problem.Code)
+				}
+			})
 		}
 	} else {
 		checkJobCount(t, db, id, 0)

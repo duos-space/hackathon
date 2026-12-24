@@ -13,6 +13,7 @@ import partial from '../../../../docs/api/fixtures/mvp/partial.json'
 import ready from '../../../../docs/api/fixtures/mvp/ready.json'
 import cancelled from '../../../../docs/api/fixtures/mvp/cancelled.json'
 import account from '../../../../docs/api/fixtures/mvp/session.json'
+import movement from '../../../../docs/api/fixtures/mvp/trip.json'
 import consent from '../../../../docs/api/fixtures/mvp/consents.json'
 import operation from '../../../../docs/api/fixtures/mvp/payment.json'
 
@@ -69,6 +70,13 @@ function setup(initial?: unknown, overrides: Record<string, unknown> = {}, app =
     const reply = replies[url]
     if (reply instanceof Promise) return reply
     if (reply instanceof Error || reply === undefined) throw new Error(url)
+    if (url === '/adventure/start' && !(reply instanceof Response)) {
+      const tripId = (replies['/session'] as { tripId?: string })?.tripId ?? trip.tripId
+      const path = '/trips/' + tripId
+      const { revision, position } = reply as ReturnType<typeof journey>
+      replies[path] = { ...trip, tripId, adventure: reply, sequence: position }
+      replies[path + '/position'] = { ...movement, tripId, routeVersion: trip.routeVersion, revision, sequence: position }
+    }
     return reply instanceof Response ? reply : Response.json(reply)
   })
   vi.stubGlobal('fetch', request)
@@ -86,6 +94,50 @@ function select(label: string, index: number) {
 function cachedPage(event: 'pagehide' | 'pageshow') {
   act(() => { window.dispatchEvent(new PageTransitionEvent(event, { persisted: true })) })
 }
+
+function loseAccess(detail?: offline.LostAccess) {
+  act(() => { window.dispatchEvent(new CustomEvent('offline-access-lost', { detail })) })
+}
+
+it.each(['session', 'trip', 'logout'])('при отзыве доступа скрывает заказ и черновик (%s)', async reason => {
+  const { writes } = setup(reserved)
+  await screen.findByLabelText('Взрослый 1')
+  select('Взрослый 1', 2)
+  const { accountId, offlineBinding } = session
+  loseAccess(reason === 'logout' ? undefined : reason === 'trip' ? session : { accountId, offlineBinding })
+  expect(screen.queryByText('Заказ № order-01')).toBeNull()
+  expect(screen.queryByLabelText('Взрослый 1')).toBeNull()
+  expect(screen.queryByRole('region', { name: 'Маршрут' })).toBeNull()
+  expect(screen.getByRole('alert')).toHaveTextContent('Доступ к поездке закрыт')
+  expect(writes).toHaveLength(0)
+})
+
+it.each(['accountId', 'offlineBinding', 'tripId'])('сохраняет готовый заказ при отзыве другого %s', async field => {
+  setup(ready)
+  await screen.findByText('Заказ № order-01')
+  loseAccess({ ...session, [field]: 'other' })
+  expect(button('Начать поездку')).toBeEnabled()
+})
+
+it.each(['initial', 'refresh', 'unrelated'])('учитывает отзыв во время чтения и запоздалый ответ (%s)', async mode => {
+  const gate = Promise.withResolvers<Response>()
+  const { request, writes } = setup(ready)
+  if (mode === 'refresh') await screen.findByText('Заказ № order-01')
+  const original = request.getMockImplementation()!
+  request.mockImplementation((url, options) => url === '/api/v1' + base ? gate.promise : original(url, options))
+  if (mode === 'refresh') click('Обновить заказ')
+  await waitFor(() => expect(request.mock.calls.at(-1)?.[0]).toBe('/api/v1' + base))
+  const signal = request.mock.calls.at(-1)?.[1]?.signal
+  loseAccess(mode === 'unrelated' ? { ...session, offlineBinding: 'other' } : session)
+  if (mode === 'refresh') expect(signal?.aborted).toBe(true)
+  await act(async () => { gate.resolve(Response.json(ready)) })
+  if (mode === 'unrelated') expect(await screen.findByText('Заказ № order-01')).toBeVisible()
+  else {
+    expect(screen.queryByText('Заказ № order-01')).toBeNull()
+    expect(screen.getByRole('alert')).toHaveTextContent('Доступ к поездке закрыт')
+  }
+  expect(writes).toHaveLength(0)
+})
 
 it.each(['тот же заказ', 'другая привязка', 'другой заказ', 'сбой чтения', 'отказ в доступе', 'другой расчет'])(
   'в приложении после возврата из кеша проверяет черновик пассажиров - %s', async scenario => {
@@ -354,7 +406,14 @@ it('связывает показанный выбор, собирает сог�
 })
 
 it('сохраняет билеты при ожидании отеля, подтверждает отмену и допускает к карте после возврата', async () => {
-  const { writes } = setup(partial)
+  const send = vi.fn()
+  vi.stubGlobal('WebSocket', class {
+    send = send
+    onopen?: () => void
+    constructor() { queueMicrotask(() => this.onopen?.()) }
+    close() {}
+  })
+  const { writes, replies } = setup(partial)
   await screen.findByText('Обращение № case-01')
   expect(screen.queryByRole('button', { name: 'Начать путешествие' })).toBeNull()
   expect(button('Начать поездку')).toBeDisabled()
@@ -366,9 +425,13 @@ it('сохраняет билеты при ожидании отеля, подт
   await screen.findByText('Частичный возврат')
   expect(screen.getByText(/Возвращен$/)).toHaveTextContent('2 993,33')
   expect(writes[0]?.body).toEqual({ quoteVersion: 2, serviceIds: ['s4'] })
+  replies['/session'] = { ...session, tripId: undefined }
   click('Начать поездку')
   expect(await screen.findByRole('heading', { name: 'Поездка идет' })).toBeVisible()
   expect(writes[1]).toMatchObject({ url: '/adventure/start', body: { revision: 2 } })
+  expect(writes[1]?.headers.get('X-Adventure-Generation')).toBe(generation)
+  expect(send).toHaveBeenCalledWith(JSON.stringify({ type: 'subscribe', tripId: 'trip-01', after: 0 }))
+  expect(button('Дальше')).toBeEnabled()
 })
 
 it.each([
@@ -689,6 +752,7 @@ it('после отказа обновляет брони и разрешает 
   expect(agree).not.toBeChecked()
   expect(button('Перейти к тестовой оплате')).toBeDisabled()
   fireEvent.click(screen.getByText('История уведомлений'))
+  expect(screen.getByRole('link', { name: /Открыть историю/ })).toHaveAttribute('href', '/?notifications=order-01')
   expect(screen.getByText(/Оплата отклонена\. Проверить заказ/)).toBeVisible()
   replies[base] = { ...paying, quote, acceptedVersion: 3, payment }
   fireEvent.click(agree)
@@ -826,7 +890,14 @@ it('после отказа заново бронирует тот же зака
   expect(screen.getByText(/Оплата отклонена. Проверить заказ/)).toBeVisible()
   fireEvent.click(accept)
   replies[base] = { ...next, status: 'paying', payment: { ...operation, status: 'checking', quoteVersion: 3 } }
+  const gate = Promise.withResolvers<Response>()
+  replies[base + '/payments'] = gate.promise
+  const link = { name: /Открыть историю/ }
+  expect(screen.getByRole('link', link)).toHaveAttribute('href', '/?notifications=order-01')
   click('Перейти к тестовой оплате')
+  await waitFor(() => expect(writes).toHaveLength(2))
+  expect(screen.queryByRole('link', link)).toBeNull()
+  await act(async () => gate.resolve(Response.json({ ...operation, status: 'checking', quoteVersion: 3 })))
   expect(await screen.findByText('Проверяем оплату')).toBeVisible()
   expect(writes.map(w => w.url)).toEqual([base + '/refresh', base + '/payments'])
   expect(writes[1]?.body).toEqual({ quoteVersion: 3, totalKopecks: 900000, currency: 'RUB' })
@@ -953,6 +1024,67 @@ it.each([undefined, true])('отменяет услуги один раз и ж�
   expect(writes[0]?.body).toEqual({ quoteVersion: 2, serviceIds: ['s1', 's2', 's3', 's4'] })
 })
 
+it.each([
+  { ...session, accountId: 'owner-2', tripId: undefined },
+  { ...session, tripId: 'trip-02' },
+  Response.json({ code: 'login_required' }, { status: 401 }),
+])('при смене владельца, поездки или потере входа во время старта закрывает заказ и карту [шаг %#]', async changed => {
+  const { request, replies } = setup(ready)
+  const start = await screen.findByText('Начать поездку')
+  replies['/session'] = changed
+  request.mockClear()
+  fireEvent.click(start)
+  expect(await screen.findByRole('alert')).toHaveTextContent('Доступ к поездке завершен')
+  expect(screen.queryByText('Заказ № order-01')).toBeNull()
+  expect(screen.queryByText('Поездка идет')).toBeNull()
+  expect(request.mock.calls.map(([url]) => url)).toEqual(['/api/v1/adventure/start', '/api/v1/session'])
+})
+
+it.each([
+  ['отзыв сессии', 401, session, true],
+  ['смена привязки', 200, session, true],
+  ['копия нового входа', 401, { ...session, offlineBinding: 'new' }, false],
+  ['копия другого владельца', 401, { ...session, accountId: 'other' }, false],
+  ['временный сбой', 503, session, false],
+] as const)('после старта сверяет копию с владельцем заказа до открытия карты - %s', async (_, status, saved, revoke) => {
+  const { replies, writes } = setup(ready)
+  const start = await screen.findByText('Начать поездку')
+  const expired = vi.fn()
+  window.addEventListener('account-expired', expired)
+  localStorage.setItem(marker, ownerKey(saved) + '1:copy')
+  try {
+    replies['/session'] = status === 200 ? { ...session, offlineBinding: 'new' } : new Response(null, { status })
+    fireEvent.click(start)
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(status === 503 ? 'Не удалось подтвердить действие' : 'Доступ к поездке завершен')
+    expect(screen.queryByText('Поездка идет')).toBeNull()
+    expect(expired).toHaveBeenCalledTimes(revoke ? 1 : 0)
+    expect(writes.map(w => w.body)).toEqual([{ revision: 2 }])
+  } finally {
+    window.removeEventListener('account-expired', expired)
+    localStorage.removeItem(marker)
+  }
+})
+
+it.each([200, 401])('при отказе игровой сессии на старте сверяет доступ к копии через GET /session (%i)', async status => {
+  const { request, replies } = setup(ready, { '/adventure/start': new Response(null, { status: 401 }) })
+  const start = await screen.findByText('Начать поездку')
+  const expired = vi.fn()
+  window.addEventListener('account-expired', expired)
+  localStorage.setItem(marker, ownerKey(session) + '1:copy')
+  try {
+    if (status === 401) replies['/session'] = new Response(null, { status })
+    request.mockClear()
+    fireEvent.click(start)
+    expect(await screen.findByRole('alert')).toHaveTextContent('Доступ к поездке завершен')
+    expect(request.mock.calls.map(([url]) => url)).toEqual(['/api/v1/adventure/start', '/api/v1/session'])
+    expect(expired).toHaveBeenCalledTimes(status === 401 ? 1 : 0)
+  } finally {
+    window.removeEventListener('account-expired', expired)
+    localStorage.removeItem(marker)
+  }
+})
+
 it('разрешает начать старую игру только после подтверждения поездки без расчета', async () => {
   const { writes } = setup(undefined, {
     '/adventure/itinerary?revision=2': Response.json({ code: 'action_unavailable' }, { status: 409 }),
@@ -1035,6 +1167,22 @@ it('сохраняет старт по бесплатному билету по�
   expect(canStart(game)).toBe(true)
   game.readiness.canStart = false
   expect(canStart(game)).toBe(false)
+})
+
+it('при отзыве из другой вкладки закрывает заказ, прерывает загрузку и игнорирует поздний ответ', async () => {
+  const { request } = setup(ready)
+  await screen.findByText('Заказ № order-01')
+  const late = Promise.withResolvers<Response>()
+  request.mockImplementationOnce(() => late.promise)
+  click('Обновить заказ')
+  const signal = request.mock.calls.at(-1)?.[1]?.signal
+  const key = 'tutu:account:binding'
+  localStorage.setItem(key, '')
+  act(() => { window.dispatchEvent(new StorageEvent('storage', { key, newValue: '' })) })
+  expect(signal?.aborted).toBe(true)
+  expect(screen.queryByText('Заказ № order-01')).toBeNull()
+  await act(async () => late.resolve(Response.json(itinerary)))
+  expect(screen.queryByText('Заказ № order-01')).toBeNull()
 })
 
 it('сбрасывает старую игру только после подтверждения нового подбора', async () => {

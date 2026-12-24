@@ -3,6 +3,7 @@ import { BookOpen, Check, ChevronRight, FastForward, LockKeyhole, MapPin, Pause,
   Play, SkipForward, X } from 'lucide-react'
 import { Dialog } from 'radix-ui'
 import type { Journey } from '@/api/adventure'
+import type { Geometry } from '@/api/tripEvents'
 import type { Pending } from '@/api/client'
 import type { Errors } from '@/api/search'
 import { Button } from '@/components/ui/button'
@@ -12,6 +13,8 @@ import { PassportDialog } from './Passport'
 import './trip.css'
 
 type Props = {
+  geometry?: Geometry
+  positionTime?: string
   page: Extract<Journey, { stage: 'travelling' }>
   readVersion: number
   paused: boolean
@@ -30,7 +33,7 @@ const speeds = [
 const intervalSeconds = 15
 const doubleClickMs = 400
 
-export function TripScreen({ page, readVersion, paused, pending, recovery, recoveryRef, onAnswer, onAdvance, onFinish }: Props) {
+export function TripScreen({ page, geometry, positionTime, readVersion, paused, pending, recovery, recoveryRef, onAnswer, onAdvance, onFinish }: Props) {
   const { route, position, passport } = page
   const { points } = route
   const arrived = position === points.length
@@ -149,7 +152,11 @@ export function TripScreen({ page, readVersion, paused, pending, recovery, recov
       {!recovery && stepError?.revision === page.revision && <p className="trip-recovery" role="alert">{stepError.message}</p>}
       <div className="journey-layout">
         <div className="journey-board">
-          <RouteMap points={points} position={position} disabled={finishing} onSelect={openStory} />
+          <RouteMap points={points} geometry={geometry} position={position} disabled={finishing} onSelect={openStory} />
+          {positionTime && <p className="journey-time">
+            {recovery ? 'Последняя позиция' : 'Позиция подтверждена'}{' '}
+            <time dateTime={positionTime}>{new Date(positionTime).toLocaleString('ru-RU')}</time>
+          </p>}
           {arrived ? (
             <div className="journey-arrival">
               <p role="status" className="w-full text-sm font-normal text-blue-100">

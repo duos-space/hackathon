@@ -1,5 +1,5 @@
 # Вставить в paths до /{path+}. Данные WebSocket добавляет сам шлюз.
-  /api/v1/trip-events:
+  /api/v1/${EVENT_PATH}:
     x-yc-apigateway-websocket-connect:
       parameters:
         - {name: X-Yc-Apigateway-Websocket-Connection-Id, in: header, required: false, schema: {type: string}}
@@ -9,7 +9,7 @@
       x-yc-apigateway-integration:
         type: http
         method: POST
-        url: https://${ORIGIN_HOST}/api/internal/trip-events
+        url: https://${ORIGIN_HOST}/api/internal/${EVENT_PATH}
         headers:
           X-Yc-Apigateway-Websocket-Connection-Id: '{X-Yc-Apigateway-Websocket-Connection-Id}'
           X-Yc-Apigateway-Websocket-Event-Type: '{X-Yc-Apigateway-Websocket-Event-Type}'
@@ -19,7 +19,7 @@
           Cookie: '{Cookie}'
       responses:
         default:
-          description: CONNECT поездки
+          description: CONNECT ${EVENT_LABEL}
     x-yc-apigateway-websocket-message:
       parameters:
         - {name: X-Yc-Apigateway-Websocket-Connection-Id, in: header, required: false, schema: {type: string}}
@@ -27,7 +27,7 @@
       x-yc-apigateway-integration:
         type: http
         method: POST
-        url: https://${ORIGIN_HOST}/api/internal/trip-events
+        url: https://${ORIGIN_HOST}/api/internal/${EVENT_PATH}
         headers:
           X-Yc-Apigateway-Websocket-Connection-Id: '{X-Yc-Apigateway-Websocket-Connection-Id}'
           X-Yc-Apigateway-Websocket-Event-Type: '{X-Yc-Apigateway-Websocket-Event-Type}'
@@ -36,7 +36,7 @@
           Content-Type: application/json
       responses:
         default:
-          description: MESSAGE поездки
+          description: MESSAGE ${EVENT_LABEL}
     x-yc-apigateway-websocket-disconnect:
       parameters:
         - {name: X-Yc-Apigateway-Websocket-Connection-Id, in: header, required: false, schema: {type: string}}
@@ -44,7 +44,7 @@
       x-yc-apigateway-integration:
         type: http
         method: POST
-        url: https://${ORIGIN_HOST}/api/internal/trip-events
+        url: https://${ORIGIN_HOST}/api/internal/${EVENT_PATH}
         headers:
           X-Yc-Apigateway-Websocket-Connection-Id: '{X-Yc-Apigateway-Websocket-Connection-Id}'
           X-Yc-Apigateway-Websocket-Event-Type: '{X-Yc-Apigateway-Websocket-Event-Type}'
@@ -52,4 +52,4 @@
           X-Trip-Gateway-Key: '${TRIP_GATEWAY_KEY}'
       responses:
         default:
-          description: DISCONNECT поездки
+          description: DISCONNECT ${EVENT_LABEL}

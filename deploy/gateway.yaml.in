@@ -35,6 +35,7 @@ paths:
         - {name: Origin, in: header, required: false, schema: {type: string}}
         - {name: Sec-Fetch-Site, in: header, required: false, schema: {type: string}}
         - {name: X-Adventure-Generation, in: header, required: false, schema: {type: string, maxLength: 43}}
+        - {name: X-Expected-Session-Binding, in: header, required: false, schema: {type: string}}
         - {name: Idempotency-Key, in: header, required: false, schema: {type: string}}
       x-yc-apigateway-integration:
         type: http
@@ -46,6 +47,7 @@ paths:
           Origin: '{Origin}'
           Sec-Fetch-Site: '{Sec-Fetch-Site}'
           X-Adventure-Generation: '{X-Adventure-Generation}'
+          X-Expected-Session-Binding: '{X-Expected-Session-Binding}'
           Idempotency-Key: '{Idempotency-Key}'
         omitEmptyHeaders: true
         query:

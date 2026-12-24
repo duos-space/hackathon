@@ -43,6 +43,7 @@ jobs:
           curl -fsS -o /dev/null -w '%{content_type}' "$base$script" | grep -E '^(text|application)/javascript(;|$)'
           curl -fsS "$base/postcards/p1.svg" | grep -q '<svg'
           curl -fsS "$base/api/v1/adventure" | jq -e '.stage == "form"'
+          python3 tests/extended_mvp.py Selection
           test "$(curl -sS -o /dev/null -w '%{http_code}' "$base/api/v1/missing")" = 404
           docker compose stop db
           test "$(curl -sS -o /dev/null -w '%{http_code}' "$base/health")" = 503

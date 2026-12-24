@@ -117,7 +117,7 @@ type orderProgress struct {
 	Notifications []struct{ Kind, ServiceID string }
 }
 
-func checkIssuance(t *testing.T, db *sql.DB, h *testHolds, id, actor string, request func(string, string, string, string, int, any)) {
+func checkIssuance(t *testing.T, db *sql.DB, h *testHolds, id, actor string, request func(string, string, string, string, int, any), stale func(string)) {
 	t.Helper()
 	ctx := t.Context()
 	q := repository.Issuance{Accounts: repository.Accounts{DB: db}, Supplier: h}
@@ -252,8 +252,15 @@ func checkIssuance(t *testing.T, db *sql.DB, h *testHolds, id, actor string, req
 	}
 	command("issue", "denied", 403)
 	command("close", "early-close", 409)
-	command("call", "contact", 200)
-	command("call", "contact", 200)
+	for range 2 {
+		if item := command("call", "contact", 200); item.CallStatus != "created" {
+			t.Fatal("статус звонка", item.CallStatus)
+		}
+	}
+	request("GET", list, "", "", 200, &page)
+	if len(page.Items) != 1 || page.Items[0].CallStatus != "created" || len(page.Items[0].Attempts) != 6 {
+		t.Fatal("повторное чтение звонка и попыток")
+	}
 	var calls int
 	if err := db.QueryRow(`SELECT COUNT(*) FROM notification_deliveries d JOIN order_notifications n ON n.id=d.notification_id
     WHERE n.order_id=? AND n.active AND d.channel='call' AND d.status='created'`, id).Scan(&calls); err != nil || calls != 1 {
@@ -262,6 +269,9 @@ func checkIssuance(t *testing.T, db *sql.DB, h *testHolds, id, actor string, req
 	command("clarify", "ask", 200)
 	command("issue", "denied", 403)
 	exec("UPDATE accounts SET permissions=JSON_ARRAY('view','edit','issue') WHERE id=?", actor)
+	// Часы браузера могут спешить. Сверка не должна запускать выписку.
+	request("POST", path, `{"action":"issue","checkOnly":true}`, "early-check", 409, nil)
+	request("POST", path, `{"action":"call","checkOnly":true}`, "wrong-check", 422, nil)
 	h.duringIssue = func() {
 		var problem struct{ Code string }
 		request("POST", "/staff/cases/00000000000000000000000000000000/actions", `{"action":"issue"}`, "manual", 409, &problem)
@@ -270,7 +280,9 @@ func checkIssuance(t *testing.T, db *sql.DB, h *testHolds, id, actor string, req
 		}
 		command("issue", "concurrent", 409)
 	}
+	stale(path)
 	command("issue", "manual", 200)
+	stale(path)
 	command("issue", "manual", 200)
 	command("call", "manual", 409)
 	command("issue", "other", 409)

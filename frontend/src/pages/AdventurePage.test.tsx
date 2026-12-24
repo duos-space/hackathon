@@ -4,7 +4,7 @@ import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { App } from '@/App'
-import { empty, form, journey, newSessionResponse, readResponse } from '@/test/adventure'
+import { empty, form, guestApi, journey, newSessionResponse, readResponse } from '@/test/adventure'
 import { demoSearch } from '@/features/search/search'
 import itinerary from '../../../docs/api/fixtures/mvp/itinerary.json'
 
@@ -19,7 +19,9 @@ function open(state: object) {
     if (url === '/api/v1/session') return new Response(null, { status: 401 })
     throw new Error('Неожиданный запрос ' + url)
   }).mockResolvedValueOnce(readResponse(state))
-  guestFetch(request)
+  const guestTrip = 'stage' in state && (state.stage === 'travelling' || state.stage === 'finished')
+  if (guestTrip) vi.stubGlobal('fetch', guestApi(request))
+  else guestFetch(request)
   render(<StrictMode><App /></StrictMode>)
   return request
 }
