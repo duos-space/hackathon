@@ -69,12 +69,29 @@ func checkPreparedOrder(p Profile, trip model.SavedTrip) error {
 	if err != nil {
 		return err
 	}
-	order, err := p.Order(ref.(orderRef).OrderID)
+	o, err := p.loadOrder(ref.(orderRef).OrderID)
 	if err != nil {
 		return err
 	}
-	readiness, _ := order["readiness"].(checkout.Readiness)
-	if !readiness.CanStart {
+	if ready, err := p.fixtureReady(o); err != nil || ready {
+		return err
+	}
+	// У заказа поставщика готовность вычисляется при сверке. Время
+	// checked_at относится к расписанию, next_check - к часам стенда.
+	var fresh bool
+	err = p.tx.QueryRowContext(p.ctx, `SELECT EXISTS(
+ SELECT 1 FROM boarding_checks b JOIN payments p USING(order_id,quote_version)
+ WHERE b.order_id=? AND b.quote_version=? AND b.ready AND b.checked_at IS NOT NULL
+ AND b.next_check>UTC_TIMESTAMP(6) AND p.status='confirmed' AND p.provider_id NOT LIKE 'fixture-%')`,
+		o.OrderID, o.Trip.Quote.Version).Scan(&fresh)
+	if err != nil {
+		return err
+	}
+	issued, err := p.issuedAndPaid(o)
+	if err != nil {
+		return err
+	}
+	if !fresh || !issued {
 		return errors.New("заказ оплачен, но поездку нельзя начать")
 	}
 	return nil
@@ -165,8 +182,26 @@ func TestMySQLPrepaid(t *testing.T) {
 	exec("SAVEPOINT boarding")
 	id := want[trips[0].Session.State.RouteID]
 	exec("DELETE FROM order_notifications WHERE order_id=? AND recipient_id=? AND event_id=?", id, p.owner, id+"-boarding")
+	if err := checkPreparedOrder(p, trips[0]); !errors.Is(err, ErrDemoMissing) {
+		t.Fatalf("локальный заказ без посадки не исключен из подбора: %v", err)
+	}
+	exec("ROLLBACK TO SAVEPOINT boarding")
+	exec(`INSERT INTO boarding_checks(order_id,quote_version,ready,checked_at,next_check)
+ VALUES (?,2,TRUE,UTC_TIMESTAMP(6),UTC_TIMESTAMP(6)+INTERVAL 15 SECOND)`, id)
 	if err := checkPreparedOrder(p, trips[0]); err == nil {
-		t.Fatal("поездка без посадки прошла проверку стенда")
+		t.Fatal("для локального заказа нельзя подменить событие посадки сверкой")
+	}
+	exec("UPDATE payments SET provider_id=? WHERE order_id=?", "test-"+newID(), id)
+	if err := checkPreparedOrder(p, trips[0]); err != nil {
+		t.Fatal("отклонена свежая сверка с поставщиком", err)
+	}
+	exec("UPDATE boarding_checks SET ready=FALSE WHERE order_id=?", id)
+	if err := checkPreparedOrder(p, trips[0]); err == nil {
+		t.Fatal("неподтвержденная посадка прошла проверку стенда")
+	}
+	exec("UPDATE boarding_checks SET ready=TRUE,next_check=UTC_TIMESTAMP(6) WHERE order_id=?", id)
+	if err := checkPreparedOrder(p, trips[0]); err == nil {
+		t.Fatal("устаревшая сверка прошла проверку стенда")
 	}
 	exec("ROLLBACK TO SAVEPOINT boarding")
 	p.token = [32]byte([]byte(newID()))

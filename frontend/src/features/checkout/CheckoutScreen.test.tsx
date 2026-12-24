@@ -162,6 +162,26 @@ it.each(['accountId', 'offlineBinding'])('при смене %s без tripId з�
   }
 })
 
+it.each(['обновление заказа', 'возврат из кеша'])(
+  'при снятии привязки в том же входе не открывает сохраненный заказ повторно, действие - %s', async action => {
+    const { replies, request, writes } = setup(ready)
+    await screen.findByText('Заказ № order-01')
+    replies['/session'] = { ...session, tripId: undefined }
+    request.mockClear()
+    if (action === 'обновление заказа') click('Обновить заказ')
+    else cachedPage('pageshow')
+    expect(await screen.findByRole('alert')).toHaveTextContent('Изменилась активная поездка')
+    expect(request.mock.calls.map(([url]) => url)).toEqual(['/api/v1/adventure/itinerary?revision=2', '/api/v1/session'])
+    expect(screen.queryByText('Заказ № order-01')).toBeNull()
+    expect(screen.queryByText('Выбрать все для отмены')).toBeNull()
+    expect(screen.queryByText('Начать поездку')).toBeNull()
+    replies['/adventure'] = { ...form, revision: 3 }
+    click('Обновить заказ')
+    await screen.findByLabelText('Начало поездки')
+    expect(writes).toHaveLength(0)
+  },
+)
+
 it('не открывает прежнюю поездку при смене владельца даже при совпадении tripId', async () => {
   const { replies, request } = setup(reserved)
   await screen.findByLabelText('Взрослый 1')

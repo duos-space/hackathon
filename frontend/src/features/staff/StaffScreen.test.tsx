@@ -320,6 +320,18 @@ it('создает без прав, меняет только выбранног
   expect(JSON.parse(String(api.mock.calls[2]![1].body))).toEqual({ permissions: ['view'], permissionsVersion: 1 })
 })
 
+it('перед выдачей edit сообщает супервайзеру о доступе к платежным обращениям', async () => {
+  const { api, respond } = await setup([], true)
+  await click('Управление доступом')
+  respond({ items: [{ ...manager, permissions: ['view'] }] }, { ...manager, permissions: ['view', 'edit'], permissionsVersion: 2 })
+  await click('Все менеджеры')
+  const edit = screen.getByLabelText(/Изменение состава.*платежных обращений/)
+  expect(edit).not.toBeChecked()
+  fireEvent.click(edit)
+  await click('Сохранить права')
+  expect(JSON.parse(String(api.mock.lastCall?.[1].body))).toEqual({ permissions: ['view', 'edit'], permissionsVersion: 1 })
+})
+
 it('после конфликта прав заменяет черновик актуальным набором, при 403 закрывает экран', async () => {
   const { api, respond } = await setup([], true)
   await click('Управление доступом')

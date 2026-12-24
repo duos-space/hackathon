@@ -157,7 +157,14 @@ func (r issueRef) inspect(b Booking) (string, error) {
 			return "", ErrUnavailable
 		}
 	} else {
-		if "ticket-"+s.Passenger != r.remote || s.checkRoute(t, r.slot) != nil {
+		if "ticket-"+s.Passenger != r.remote {
+			return "", ErrUnavailable
+		}
+		if s.Status == "reserved" {
+			if s.checkTicket(t, r.slot) != nil {
+				return "", ErrUnavailable
+			}
+		} else if s.checkRoute(t, r.slot) != nil || !s.validLegs(time.Now()) {
 			return "", ErrUnavailable
 		}
 		var err error

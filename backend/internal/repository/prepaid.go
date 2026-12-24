@@ -36,11 +36,15 @@ func (p Profile) fixtureReady(o order) (bool, error) {
 func (p Profile) prepaid(t model.SavedTrip) (any, error) {
 	s := t.Session
 	choice := s.State.Chosen
+	if choice == nil || len(choice.Envelopes) != 1 {
+		return nil, ErrDemoMissing
+	}
 	search := choice.Search
+	var fixture bool
 	var id string
 	// Сначала блокируем поездки владельца. При обходе от платежей
 	// MySQL может захватить заказ другого пользователя во время его оформления.
-	err := p.tx.QueryRowContext(p.ctx, `SELECT STRAIGHT_JOIN o.order_id
+	err := p.tx.QueryRowContext(p.ctx, `SELECT STRAIGHT_JOIN o.order_id, p.provider_id LIKE 'fixture-%'
  FROM account_trips t FORCE INDEX (trip_page)
  JOIN orders o ON o.order_id=t.order_id AND o.catalog_version=t.catalog_version
  JOIN payments p ON p.order_id=o.order_id
@@ -60,12 +64,25 @@ func (p Profile) prepaid(t model.SavedTrip) (any, error) {
  AND NOT EXISTS (SELECT 1 FROM quotes newer WHERE newer.order_id=q.order_id AND newer.quote_version>q.quote_version)
  ORDER BY p.created_at DESC, o.order_id LIMIT 1 FOR SHARE`,
 		p.owner, s.CatalogVersion, s.State.RouteID, choice.Envelopes[0].CatalogOfferID, t.OrderID, t.OrderID,
-		search.OriginCityID, search.Transport, search.DateFrom, search.DateTo, search.Adults, search.Children).Scan(&id)
+		search.OriginCityID, search.Transport, search.DateFrom, search.DateTo, search.Adults, search.Children).Scan(&id, &fixture)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrDemoMissing
 	}
 	if err != nil {
 		return nil, err
+	}
+	if fixture {
+		o, err := p.loadOrder(id)
+		if err != nil {
+			return nil, err
+		}
+		ready, err := p.fixtureReady(o)
+		if err != nil {
+			return nil, err
+		}
+		if !ready {
+			return nil, ErrDemoMissing
+		}
 	}
 	return orderRef{OrderID: id}, nil
 }
@@ -89,17 +106,22 @@ func (p Profile) agreePrepaid(key string, in Agreement) (string, error) {
 		return "", model.ErrInvalidState
 	}
 	if replay {
-		t, err := p.Trip(in.TripID)
-		if err != nil {
-			return "", err
-		}
-		if t.Session.State.Chosen == nil || t.Session.CatalogVersion != in.RouteVersion || t.OrderID != "" && t.OrderID != ref.OrderID {
-			return "", ErrDemoMissing
-		}
-		t.OrderID = ref.OrderID
-		if _, err = p.prepaid(t); err != nil {
+		if err := p.validatePrepaid(in, ref.OrderID); err != nil {
 			return "", err
 		}
 	}
 	return ref.OrderID, nil
+}
+
+func (p Profile) validatePrepaid(in Agreement, id string) error {
+	t, err := p.Trip(in.TripID)
+	if err != nil {
+		return err
+	}
+	if t.Session.CatalogVersion != in.RouteVersion || t.OrderID != "" && t.OrderID != id {
+		return ErrDemoMissing
+	}
+	t.OrderID = id
+	_, err = p.prepaid(t)
+	return err
 }

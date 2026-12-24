@@ -134,8 +134,12 @@ export async function readCheckout(selection: Selection, signal: AbortSignal, pr
     throw new CheckoutError(409, 'Изменился владелец поездки.')
   }
   const sameSession = previous?.owner && ownerKey(previous.owner) === ownerKey(owner)
-  const tripId = owner.tripId ?? (sameSession ? previous.bound?.tripId : undefined)
-  if (!tripId) return { route, owner }
+  const { tripId } = owner
+  if (!tripId) {
+    // Другая вкладка могла перезапустить игру после чтения маршрута.
+    if (sameSession && previous.bound) throw new CheckoutError(409, 'Изменилась активная поездка.')
+    return { route, owner }
+  }
   const bound = trip.parse(await (await request('/trips/' + path(tripId), signal)).json())
   checkTrip(bound, selection)
   if (bound.tripId !== tripId) throw new Error()

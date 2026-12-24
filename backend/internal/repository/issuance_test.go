@@ -1,9 +1,11 @@
 package repository
 
 import (
+	"context"
 	"testing"
 	"time"
 
+	"github.com/duos-space/hackathon/backend/internal/checkout"
 	"github.com/duos-space/hackathon/backend/internal/model"
 )
 
@@ -58,5 +60,29 @@ func TestRecoverFirstAttempt(t *testing.T) {
 		if got := j.mode(now); got != tc.want {
 			t.Errorf("%+v: %s", tc, got)
 		}
+	}
+}
+
+type deadlineIssuer struct{ deadline time.Time }
+
+func (s *deadlineIssuer) IssueService(ctx context.Context, _ model.Trip, _, _, _, _, _ string) (string, error) {
+	s.deadline, _ = ctx.Deadline()
+	return "", ctx.Err()
+}
+
+func TestContactDeadline(t *testing.T) {
+	supplier := &deadlineIssuer{}
+	q := Issuance{Supplier: supplier}
+	j := issueJob{deadline: time.Now().Add(time.Second), snapshot: &checkout.Snapshot{}}
+	for _, mode := range []string{"first", "retry", "clarify"} {
+		q.contact(t.Context(), j, mode, "remind")
+		if !supplier.deadline.Equal(j.deadline) {
+			t.Errorf("%s: срок запроса %s, срок выписки %s", mode, supplier.deadline, j.deadline)
+		}
+	}
+	j.deadline = time.Now().Add(-time.Second)
+	q.contact(t.Context(), j, "check", "")
+	if !supplier.deadline.After(time.Now()) {
+		t.Fatal("проверка прежней операции недоступна после срока выписки")
 	}
 }

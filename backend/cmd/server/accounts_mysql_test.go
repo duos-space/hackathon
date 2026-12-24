@@ -436,4 +436,13 @@ func checkPrepaidResume(t *testing.T, request func(string, string, string, strin
 			t.Fatal("заказ не восстановлен после перезагрузки")
 		}
 	}
+
+	// Сведения об использовании появились у поставщика после последнего чтения заказа.
+	event := time.Now().Add(-time.Minute)
+	leg := &holds.Services[1].Segments[0]
+	leg.BoardingAt, leg.Status = &event, "used"
+	body := fmt.Sprintf(`{"revision":%d,"routeVersion":%q,"mode":"prepaid"}`, resumed.Adventure.Revision, resumed.Version)
+	for range 2 {
+		request("POST", "/trips/"+tripID+"/orders", body, "prepaid-used", 409, nil)
+	}
 }

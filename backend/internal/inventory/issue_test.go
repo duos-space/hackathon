@@ -55,6 +55,9 @@ func TestIssueService(t *testing.T) {
 		{"partial clarify", "clarify", "partial", []string{"issue"}, nil},
 		{"partial check", "check", "partial", []string{"issue"}, nil},
 		{"partial invalid document", "retry", "partial-invalid", []string{"issue"}, ErrUnavailable},
+		{"reserved after boarding", "retry", "boarded-reservation", []string{"issue", "hold-1"}, ErrUnavailable},
+		{"used without boarding", "retry", "missing-boarding", []string{"issue"}, ErrUnavailable},
+		{"future boarding", "retry", "future-boarding", []string{"issue"}, ErrUnavailable},
 		{"out of order use", "retry", "out-of-order", []string{"issue"}, ErrUnavailable},
 		{"issued by manager", "retry", "manual", []string{"issue", "hold-1"}, nil},
 		{"manual reminder", "clarify", "", []string{"issue", "hold-1", "remind"}, ErrNotIssued},
@@ -110,6 +113,13 @@ func TestIssueService(t *testing.T) {
 						if tc.scenario == "partial-invalid" {
 							b.Services[1].Documents[0].Content = "ДЕМО\n{}"
 						}
+					case "missing-boarding":
+						issueReply(b, 1)
+						b.Services[1].Segments[0].Status = "used"
+					case "future-boarding":
+						issueReply(b, 1)
+						future := time.Now().UTC().Add(time.Hour)
+						b.Services[1].Segments[0].BoardingAt = &future
 					case "boarding":
 						issueReply(b, 1)
 						now := time.Now().UTC()
@@ -132,6 +142,9 @@ func TestIssueService(t *testing.T) {
 					}
 				} else if r.Method == http.MethodGet && k == "hold-1" {
 					switch tc.scenario {
+					case "boarded-reservation":
+						now := time.Now().UTC()
+						b.Services[1].Segments[0].BoardingAt = &now
 					case "manual":
 						issueReply(b, 1)
 					case "cancelled":

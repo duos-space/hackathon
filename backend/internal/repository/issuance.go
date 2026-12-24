@@ -207,7 +207,13 @@ func (q Issuance) contact(ctx context.Context, j issueJob, mode, reminder string
 	if q.Supplier == nil {
 		return issuedService{}, "unknown"
 	}
-	attempt, cancel := context.WithTimeout(ctx, attemptTimeout)
+	// Сверять прежнюю операцию можно и после отправления. Для команд
+	// с напоминанием или выпиской ограничиваем всю цепочку запросов.
+	deadline := time.Now().Add(attemptTimeout)
+	if mode != "check" && j.deadline.Before(deadline) {
+		deadline = j.deadline
+	}
+	attempt, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	number, err := q.Supplier.IssueService(attempt, j.snapshot.Trip, j.snapshot.BookingID, j.service, j.id, reminder, mode)
 	if err == nil && number != "" && len(number) <= 64 {

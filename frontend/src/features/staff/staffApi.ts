@@ -3,7 +3,7 @@ import type { StaffContext } from './StaffAccess'
 
 export const permissions = {
   view: 'Просмотр поездок',
-  edit: 'Изменение состава',
+  edit: 'Изменение состава, взятие и закрытие платежных обращений',
   protected: 'Данные и документы',
   issue: 'Выписка',
   reissue: 'Переоформление',
