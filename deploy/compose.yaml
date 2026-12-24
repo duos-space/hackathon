@@ -21,6 +21,7 @@ services:
       TRIP_GATEWAY_KEY: ${TRIP_GATEWAY_KEY:?}
       RELEASE_CATALOG: ${RELEASE_CATALOG:?}
     networks: [database, proxy]
+    restart: unless-stopped
     read_only: true
     stop_grace_period: 15s
     security_opt: [no-new-privileges:true]

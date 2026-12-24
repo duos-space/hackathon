@@ -7,6 +7,12 @@ import (
 	"strings"
 )
 
+// Карта использует координаты в style, документы открываются в iframe через Blob.
+// Скрипты и сетевые запросы разрешены только с адреса самого приложения.
+const pagePolicy = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; " +
+	"img-src 'self' data: blob:; frame-src 'self' blob:; frame-ancestors 'none'; " +
+	"object-src 'none'; base-uri 'none'; form-action 'self'"
+
 // withFrontend оставляет обработку служебных путей, включая 404 и 405, исходному роутеру.
 func withFrontend(api http.Handler, dist fs.FS) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -34,6 +40,15 @@ func withFrontend(api http.Handler, dist fs.FS) http.Handler {
 		if err != nil || !info.Mode().IsRegular() {
 			http.NotFound(w, r)
 			return
+		}
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		if name == "index.html" || name == "offline-sw.js" {
+			w.Header().Set("Cache-Control", "no-cache")
+		}
+		if name == "index.html" {
+			w.Header().Set("Content-Security-Policy", pagePolicy)
+			w.Header().Set("X-Frame-Options", "DENY")
+			w.Header().Set("Referrer-Policy", "no-referrer")
 		}
 		http.ServeFileFS(w, r, dist, name)
 	})
