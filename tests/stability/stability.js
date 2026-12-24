@@ -4,7 +4,7 @@ import { once } from 'node:events'
 import { createServer } from 'node:net'
 import { resolve } from 'node:path'
 import { expect, test } from '@playwright/test'
-import { api, button, reveal, snapshot } from './adventure.js'
+import { api, button, catalog, reveal, snapshot } from './adventure.js'
 
 async function localStack() {
   const endpoint = execFileSync('docker', ['context', 'inspect', '--format', '{{.Endpoints.docker.Host}}'],
@@ -64,7 +64,7 @@ async function profile(browser, origin, name, viewport) {
   await page.goto(origin + '/?search')
   await expect(button(page, 'Заполнить демоанкету')).toBeVisible()
   const empty = await state(page)
-  expect(empty).toMatchObject({ stage: 'form', revision: 0, passport: [], dictionaries: { catalogVersion: 'demo-v1' } })
+  expect(empty).toMatchObject({ stage: 'form', revision: 0, passport: [], dictionaries: { catalogVersion: catalog.dictionaries.catalogVersion } })
   return { page, name, empty, defaults: await form(page) }
 }
 
@@ -79,6 +79,8 @@ async function begin(player, index, round) {
     expect(await form(page)).toEqual(defaults)
   }
   await button(page, 'Заполнить демоанкету').click()
+  await expect(page.getByLabel('Начало поездки')).toHaveValue(catalog.demo.dateFrom)
+  await expect(page.getByLabel('Конец поездки')).toHaveValue(catalog.demo.dateTo)
   const route = await reveal(page, index)
   const started = await request(page, '/start', () => button(page, 'Начать путешествие').click())
   expect(started).toMatchObject({ stage: 'travelling', position: 0, passport: [], route: { destination: route.destination } })

@@ -48,7 +48,19 @@ func (b Billing) Agree(ctx context.Context, token [32]byte, key string, in Agree
 		if err != nil {
 			return nil, err
 		}
-		return b.CheckedOrder(ctx, token, id, "", 0)
+		view, err := b.CheckedOrder(ctx, token, id, "", 0)
+		if err != nil {
+			return nil, err
+		}
+		// Сверка могла выявить использованный участок. Сохраняем ее
+		// результат даже при отказе и проверяем именно выбранный заказ.
+		err = b.WithProfile(ctx, token, func(p Profile) error {
+			return p.validatePrepaid(in, id)
+		})
+		if err != nil {
+			return nil, err
+		}
+		return view, nil
 	}
 	var q *probe
 	for lookups := 0; ; lookups++ {

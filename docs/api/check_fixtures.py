@@ -764,6 +764,19 @@ class MVPContract(unittest.TestCase):
         self.assertLess(datetime.fromisoformat(before["idleExpiresAt"]), updated)
         self.assertLessEqual(updated, datetime.fromisoformat(after["expiresAt"]))
 
+    def test_payment_case_actions(self):
+        path = "/api/v1/staff/payment-cases"
+        self.assertIn("403", PATHS[path]["get"]["responses"])
+        command = PATHS[path + "/{caseId}/actions"]["post"]
+        self.assertIn({"$ref": "#/components/parameters/Key"}, command["parameters"])
+        self.assertTrue({"403", "409"}.issubset(command["responses"]))
+        schema = media(command["requestBody"])["schema"]
+        for action in ("claim", "close"):
+            check_mvp(schema, {"action": action})
+        for bad in ({"action": "refund"}, {"action": "close", "resolved": True}):
+            with self.assertRaises(ValidationError):
+                check_mvp(schema, bad)
+
     def test_refund_case(self):
         schema = media(PATHS["/api/v1/staff/cases"]["get"]["responses"]["200"])["schema"]
         issue = sample("cases")["items"][0]

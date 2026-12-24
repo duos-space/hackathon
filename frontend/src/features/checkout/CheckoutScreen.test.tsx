@@ -237,6 +237,26 @@ it.each(['accountId', 'offlineBinding'])('при смене %s без tripId з�
   }
 })
 
+it.each(['обновление заказа', 'возврат из кеша'])(
+  'при снятии привязки в том же входе не открывает сохраненный заказ повторно, действие - %s', async action => {
+    const { replies, request, writes } = setup(ready)
+    await screen.findByText('Заказ № order-01')
+    replies['/session'] = { ...session, tripId: undefined }
+    request.mockClear()
+    if (action === 'обновление заказа') click('Обновить заказ')
+    else cachedPage('pageshow')
+    expect(await screen.findByRole('alert')).toHaveTextContent('Изменилась активная поездка')
+    expect(request.mock.calls.map(([url]) => url)).toEqual(['/api/v1/adventure/itinerary?revision=2', '/api/v1/session'])
+    expect(screen.queryByText('Заказ № order-01')).toBeNull()
+    expect(screen.queryByText('Выбрать все для отмены')).toBeNull()
+    expect(screen.queryByText('Начать поездку')).toBeNull()
+    replies['/adventure'] = { ...form, revision: 3 }
+    click('Обновить заказ')
+    await screen.findByLabelText('Начало поездки')
+    expect(writes).toHaveLength(0)
+  },
+)
+
 it('не открывает прежнюю поездку при смене владельца даже при совпадении tripId', async () => {
   const { replies, request } = setup(reserved)
   await screen.findByLabelText('Взрослый 1')
@@ -459,6 +479,25 @@ it('блокирует обновление без пригодного проф
   expect(writes).toHaveLength(0)
 })
 
+it('не дает повторить оплату отклоненного расчета, даже если бронь еще действует', async () => {
+  const { writes } = setup({ ...reserved, payment: { ...operation, status: 'failed' } })
+  await screen.findByText('Заказ № order-01')
+  expect(screen.queryByLabelText(/Подтверждаю условия/)).toBeNull()
+  expect(screen.queryByText('Продолжить тестовую оплату')).toBeNull()
+  expect(screen.getByText('Обновить все брони')).toBeVisible()
+  expect(writes).toHaveLength(0)
+})
+
+it.each(['pending', 'checking', 'confirmed', 'refund_pending', 'partially_refunded', 'refunded'])(
+  'не разрешает менять брони и создавать новый платеж при статусе %s', async status => {
+    const { writes } = setup({ ...reserved, payment: { ...operation, status }, quote: { ...reserved.quote, version: 3 } })
+    await screen.findByText('Заказ № order-01')
+    expect(screen.queryByText('Обновить все брони')).toBeNull()
+    expect(screen.queryByText('Перейти к тестовой оплате')).toBeNull()
+    expect(writes).toHaveLength(0)
+  },
+)
+
 it('после конфликта оплаты и обрыва сети не использует прежнее подтверждение', async () => {
   const { writes } = setup(reserved, { [base + '/payments']: new Response(null, { status: 409 }) })
   fireEvent.click(await screen.findByLabelText(/Подтверждаю условия/))
@@ -640,6 +679,7 @@ it('после отказа обновляет брони и разрешает 
     [base + '/payments']: payment,
   })
   expect(await screen.findByText('Оплата отклонена')).toBeVisible()
+  expect(screen.getByText(/Для повторной оплаты обновите/)).toBeVisible()
   expect(screen.queryByText('Перейти к тестовой оплате')).toBeNull()
   select('Взрослый 1', 1)
   select('Взрослый 2', 2)
@@ -804,7 +844,7 @@ it('не заменяет отсутствующий оплаченный зак
   expect(writes).toHaveLength(2)
 })
 
-const originalPrepaid = { ...ready, tripId: 'original-trip' }
+const originalPrepaid = { ...ready, tripId: 'original-trip', canCancel: false }
 const resumedTrip = { ...trip, tripId: originalPrepaid.tripId, orderId: originalPrepaid.orderId, adventure: { ...revealed, revision: 7 } }
 const originalResumePath = '/trips/original-trip/resume'
 
@@ -837,6 +877,11 @@ it('после нового раскрытия продолжает исходн
   fireEvent.click(open)
   fireEvent.click(open)
   expect(await screen.findByText('Оплата подтверждена')).toBeVisible()
+  expect(screen.getByText('Отмена для этого заказа недоступна.')).toBeVisible()
+  expect(screen.queryByLabelText(/Отменить услугу/)).toBeNull()
+  expect(screen.queryByText('Выбрать все для отмены')).toBeNull()
+  expect(screen.queryAllByText(/без штрафа|к возврату/i)).toHaveLength(0)
+  expect(button('Начать поездку')).toBeEnabled()
   expect(writes.map(w => w.url)).toEqual(['/trips', '/trips/trip-01/orders', originalResumePath])
   expect(writes[2]?.body).toEqual({ expectedAccountId: session.accountId, revision: 2 })
   expect(writes[2]?.headers.get('X-Adventure-Generation')).toBe(generation)
@@ -859,6 +904,18 @@ it.each([
   expect(writes.map(w => w.url)).toEqual(['/trips', '/trips/trip-01/orders', originalResumePath])
 })
 
+it.each([
+  { ...prepaid, status: 'issuing' },
+  { ...prepaid, status: 'partial' },
+  { ...prepaid, payment: { ...prepaid.payment, amountKopecks: prepaid.paidKopecks - 1 } },
+])('не переносит неготовый демозаказ со статусом $status', async value => {
+  const { writes } = setup(undefined, { '/trips/trip-01/orders': value })
+  fireEvent.click(await screen.findByText('Открыть оплаченный демозаказ'))
+  await screen.findByRole('alert')
+  expect(screen.queryByText('Заказ № order-01')).toBeNull()
+  expect(writes.map(w => w.url)).toEqual(['/trips', '/trips/trip-01/orders'])
+})
+
 it('при обычном согласовании не переносит заказ с другой поездки', async () => {
   const { writes } = setup(undefined, { '/trips/trip-01/orders': originalPrepaid })
   fireEvent.click(await screen.findByText('Согласовать маршрут'))
@@ -868,7 +925,7 @@ it('при обычном согласовании не переносит за�
 })
 
 it('не предлагает отмену во время сверки оплаченной брони до начала выписки', async () => {
-  const { replies, writes } = setup({ ...paying, payment: ready.payment, paidKopecks: ready.paidKopecks })
+  const { replies, writes } = setup({ ...paying, canCancel: true, payment: ready.payment, paidKopecks: ready.paidKopecks })
   expect(await screen.findByText('Оплата подтверждена')).toBeVisible()
   expect(screen.getByText('Проверяем брони перед выпиской')).toBeVisible()
   expect(screen.queryByText('Выбрать все для отмены')).toBeNull()
@@ -879,8 +936,8 @@ it('не предлагает отмену во время сверки опла
   expect(writes).toHaveLength(0)
 })
 
-it('при полной отмене отправляет все услуги один раз и ждет подтверждения возврата', async () => {
-  const { writes } = setup(ready, {
+it.each([undefined, true])('отменяет услуги один раз и ждет подтверждения возврата при canCancel=%s', async canCancel => {
+  const { writes } = setup({ ...ready, canCancel }, {
     [base + '/cancellations']: {
       ...ready, status: 'cancelled', payment: { ...ready.payment, status: 'refund_pending' },
       services: ready.services.map(s => ({ ...s, status: 'cancelled' })),

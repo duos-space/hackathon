@@ -178,17 +178,24 @@ func (q Issuance) ProcessOne(ctx context.Context) (bool, error) {
 	if err = tx.Commit(); err != nil {
 		return false, err
 	}
-	mode := "first"
-	now := time.Now().UTC()
-	if j.attempt > 0 || j.phase == "running" {
-		mode = "retry"
-	}
-	// При восстановлении даже после истечения срока проверяем возможный успех.
-	if j.attempt > 0 && j.urgent(now) || !now.Before(j.deadline) {
-		mode = "check"
-	}
+	mode := j.mode(time.Now().UTC())
 	ticket, result := q.contact(ctx, j, mode, fmt.Sprintf("remind-%s-%d", j.id, j.attempt))
 	return true, q.finish(ctx, j, ticket, result, mode == "check")
+}
+
+// После обрыва первая попытка также требует сверки. В режиме check
+// смотрим результат по ключу, без напоминания и новой выписки.
+func (j issueJob) mode(now time.Time) string {
+	if !now.Before(j.deadline) {
+		return "check"
+	}
+	if j.attempt == 0 && j.phase != "running" {
+		return "first"
+	}
+	if j.urgent(now) {
+		return "check"
+	}
+	return "retry"
 }
 
 type issuedService struct {
@@ -200,7 +207,13 @@ func (q Issuance) contact(ctx context.Context, j issueJob, mode, reminder string
 	if q.Supplier == nil {
 		return issuedService{}, "unknown"
 	}
-	attempt, cancel := context.WithTimeout(ctx, attemptTimeout)
+	// Сверять прежнюю операцию можно и после отправления. Для команд
+	// с напоминанием или выпиской ограничиваем всю цепочку запросов.
+	deadline := time.Now().Add(attemptTimeout)
+	if mode != "check" && j.deadline.Before(deadline) {
+		deadline = j.deadline
+	}
+	attempt, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	number, err := q.Supplier.IssueService(attempt, j.snapshot.Trip, j.snapshot.BookingID, j.service, j.id, reminder, mode)
 	if err == nil && number != "" && len(number) <= 64 {

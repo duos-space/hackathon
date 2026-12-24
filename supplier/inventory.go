@@ -76,10 +76,10 @@ func inventory(r Route) Inventory {
 		Route: r, Demo: true, HoldSeconds: int(hold.Seconds()),
 		Cancellation: "Без штрафа до использования", Tariff: "Демо",
 		Segments: []Availability{
-			leg("leg-1", "Москва", r.City, "Демо-1", 24, 8),
-			leg("leg-2", r.City, "Москва", "Демо-2", 26, 12),
+			leg("leg-1", "Москва", r.City, "Демо-1", 26, 8),
+			leg("leg-2", r.City, "Москва", "Демо-2", 28, 12),
 		},
-		Nights: []Room{{"2026-12-24", true, 2, 1}, {"2026-12-25", r.Scenario != "room", 2, 1}},
+		Nights: []Room{{"2026-12-26", true, 2, 1}, {"2026-12-27", r.Scenario != "room", 2, 1}},
 	}
 	// За ребенка доплата вдвое меньше, чем за второго взрослого.
 	adult, child := r.ExtraAdultNight, r.ExtraAdultNight/2
@@ -104,7 +104,7 @@ func (i *Inventory) subtract(b Booking) {
 		for _, seg := range s.Segments {
 			for j := range i.Segments {
 				a := &i.Segments[j]
-				if a.ID == seg.ID {
+				if a.ID == seg.ID && a.Departure.Equal(seg.Departure) {
 					busy := func(seat string) bool { return seat == seg.Seat }
 					a.Adult = slices.DeleteFunc(a.Adult, busy)
 					a.Child = slices.DeleteFunc(a.Child, busy)

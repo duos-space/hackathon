@@ -42,6 +42,9 @@ func (p Profile) CancelServices(key string, in Cancellation) error {
 		return err
 	}
 	_, err = p.Once(key, in, func() (any, error) {
+		if o.BookingID == "" {
+			return nil, model.ErrActionUnavailable
+		}
 		if o.Trip.Quote.Version != in.Version {
 			return nil, model.ErrQuoteChanged
 		}
@@ -69,11 +72,14 @@ func (p Profile) CancelServices(key string, in Cancellation) error {
 	return err
 }
 
+// Одно условие для карточки заказа и команды отмены под блокировкой.
+const cancellablePayment = `verified_at IS NOT NULL AND provider_id IS NOT NULL
+ AND provider_id<>'' AND provider_id NOT LIKE 'fixture-%' AND status IN ('confirmed','refund_pending','partially_refunded','refunded')`
+
 func (p Profile) cancellationPayment(o order) (string, error) {
 	var payment string
 	err := p.tx.QueryRowContext(p.ctx, `SELECT payment_id FROM payments
- WHERE order_id=? AND quote_version=? AND amount_kopecks=? AND verified_at IS NOT NULL
- AND provider_id<>'' AND status IN ('confirmed','refund_pending','partially_refunded','refunded')
+ WHERE order_id=? AND quote_version=? AND amount_kopecks=? AND `+cancellablePayment+`
  FOR UPDATE`, o.OrderID, o.Trip.Quote.Version, o.Trip.Quote.TotalKopecks).Scan(&payment)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", model.ErrActionUnavailable

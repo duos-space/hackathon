@@ -14,6 +14,48 @@ func group(version uint64) Command {
 	return Command{Action: "reserve", Version: version, Passengers: []string{"a1", "a2", "a3"}, Hotel: true}
 }
 
+func TestDemoSchedule(t *testing.T) {
+	moscow := time.FixedZone("Europe/Moscow", 3*3600)
+	pitch := time.Date(2026, 12, 24, 14, 0, 0, 0, moscow)
+	results := time.Date(2026, 12, 25, 17, 0, 0, 0, moscow)
+	offers := demoOffers(t)
+	if len(offers) != 3 {
+		t.Fatal("нужны три демомаршрута")
+	}
+	for id, offer := range offers {
+		t.Run(id, func(t *testing.T) {
+			inv := inventory(Route{ID: id, Access: "boarding", Version: 3})
+			// Билеты предыдущего показа с теми же ID сегментов относятся к другим рейсам.
+			old, err := inv.reserve("old", group(inv.Version), pitch)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i := range old.Services {
+				for j := range old.Services[i].Segments {
+					leg := &old.Services[i].Segments[j]
+					leg.Departure = leg.Departure.AddDate(0, 0, -2)
+				}
+				old.Services[i].Nights = nil
+			}
+			inv.subtract(old)
+			b, err := inv.reserve("show", group(inv.Version), pitch)
+			if err != nil {
+				t.Fatal(err)
+			}
+			legs := b.Services[0].Segments
+			if !legs[0].Departure.After(results) || legs[0].Departure.Format(time.DateOnly) != offer.DateFrom ||
+				legs[1].Departure.Format(time.DateOnly) != offer.DateTo {
+				t.Fatal("поездка должна соответствовать каталогу и начинаться после оценки")
+			}
+			for _, s := range b.Services {
+				if err := b.apply(Command{Action: "issue", ServiceID: s.ID}, pitch, inv.Version); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
 func TestSeparateServices(t *testing.T) {
 	now := time.Now().UTC()
 	inv := inventory(Route{ID: "rail-south", Access: "boarding", Version: 1})

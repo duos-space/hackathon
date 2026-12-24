@@ -4,7 +4,7 @@ COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci
 COPY docs/api/fixtures/ /src/docs/api/fixtures/
 # Проверка типов охватывает тесты размещения поезда на маршрутах демокаталога.
-COPY backend/internal/catalog/data/demo-v1.json /src/backend/internal/catalog/data/demo-v1.json
+COPY backend/internal/catalog/data/demo-v2.json /src/backend/internal/catalog/data/demo-v2.json
 COPY frontend/ ./
 # Vite копирует открытки в dist. Загрузчик каталога читает их через public.
 ARG VITE_MODE=production

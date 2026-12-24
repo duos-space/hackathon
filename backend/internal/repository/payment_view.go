@@ -70,6 +70,9 @@ func (p Profile) paymentView(o order, history []checkout.Event) (map[string]any,
 	}
 	if payment.Status != "failed" {
 		view["acceptedVersion"] = payment.Version
+		if paid > 0 {
+			view["canCancel"] = o.BookingID != "" && payment.cancellable && (o.OrderStatus == "issuing" || o.OrderStatus == "partial" || o.OrderStatus == "complete")
+		}
 	}
 	rows, err := p.tx.QueryContext(p.ctx, `SELECT r.refund_id,r.amount_kopecks,r.status,l.service_id
  FROM payment_refunds r JOIN refund_lines l USING(payment_id,refund_id) WHERE r.payment_id=?
@@ -141,6 +144,11 @@ func (p Profile) paymentView(o order, history []checkout.Event) (map[string]any,
 		}
 		return 0
 	})
+	if ready, err := p.fixtureReady(o); err != nil {
+		return nil, err
+	} else if ready && view["gameSegmentId"] != "" {
+		view["readiness"] = checkout.Readiness{CanStart: true, Boarding: "event", Reasons: []string{}}
+	}
 	view["notifications"], view["history"] = notes, history
 	return view, nil
 }

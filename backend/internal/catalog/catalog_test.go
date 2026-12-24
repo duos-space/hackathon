@@ -334,7 +334,7 @@ func TestInvalidCatalog(t *testing.T) {
 		"visited":               func(d *dataset) { d.Demo.VisitedCityIDs = []string{"tula"} },
 		"excluded":              func(d *dataset) { d.Demo.ExcludedCityIDs = []string{"tula"} },
 		"date":                  func(d *dataset) { d.Demo.DateTo = "2026-12-32" },
-		"short overlap":         func(d *dataset) { d.Offers[0].DateFrom = "2026-12-25"; d.Offers[0].DateTo = "2026-12-27" },
+		"short overlap":         func(d *dataset) { d.Offers[0].DateFrom = "2026-12-27"; d.Offers[0].DateTo = "2026-12-29" },
 		"long version":          func(d *dataset) { d.Dictionaries.CatalogVersion = strings.Repeat("x", 65) },
 	} {
 		t.Run(name, func(t *testing.T) {
