@@ -30,6 +30,11 @@ paths:
               application/json: '{"code":"revision_conflict","message":"Состояние изменилось. Обновите страницу."}'
       parameters:
         - {name: path, in: path, required: true, schema: {type: string}}
+        - {name: period, in: query, required: false, schema: {type: string}}
+        - {name: cursor, in: query, required: false, schema: {type: string}}
+        - {name: orderId, in: query, required: false, schema: {type: string}}
+        - {name: offerId, in: query, required: false, schema: {type: string}}
+        - {name: revision, in: query, required: false, schema: {type: string}}
         - {name: Cookie, in: header, required: false, schema: {type: string}}
         - {name: Content-Type, in: header, required: false, schema: {type: string}}
         - {name: Origin, in: header, required: false, schema: {type: string}}

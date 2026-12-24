@@ -1,14 +1,35 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { CheckoutError, readItinerary, type Selection } from '@/api/checkout'
+import type { Itinerary } from '@/api/order'
+import { PaymentDialog } from '@/features/checkout/PaymentDialog'
 import { Button } from '@/components/ui/button'
 
 type Props = {
+  selection: Selection
+  signedIn: boolean
   children: ReactNode
   blocked: boolean
   starting: boolean
+  onBack: () => void
   onStart: () => void
 }
 
-export function DemoRoute({ children, blocked, starting, onStart }: Props) {
+export function DemoRoute({ children, blocked, starting, onBack, onStart, selection, signedIn }: Props) {
+  const { revision, generation, destination } = selection
+  const [plan, setPlan] = useState<Itinerary | 'legacy' | 'failed'>()
+  const [attempt, setAttempt] = useState(0)
+  useEffect(() => {
+    const controller = new AbortController()
+    const { signal } = controller
+    void readItinerary({ revision, generation, destination }, signal).then(route => {
+      if (!signal.aborted) setPlan(route)
+    }).catch(error => {
+      if (signal.aborted) return
+      setPlan(error instanceof CheckoutError && error.code === 'action_unavailable' ? 'legacy' : 'failed')
+    })
+    return () => controller.abort()
+  }, [generation, revision, destination, attempt])
+
   const preview = useRef<HTMLDivElement>(null)
   const [ready, setReady] = useState(false)
 
@@ -24,17 +45,42 @@ export function DemoRoute({ children, blocked, starting, onStart }: Props) {
     return () => { mounted = false }
   }, [])
 
+  const disabled = !ready || blocked || starting
   return (
     <>
       <div ref={preview}>{children}</div>
-      <div className="mx-auto mt-5 max-w-xl rounded-3xl bg-[#0a2053]/95 p-5 text-center text-white">
-        <p id="demo-start-info" className="mb-3 text-sm text-blue-100">
-          Это демо игры. Истории и задания откроются в пути. Билеты и посадка не нужны.
+      <div className="mx-auto mt-5 max-w-xl space-y-3 rounded-3xl bg-[#0a2053]/95 p-5 text-center text-white">
+        <p className="text-sm text-blue-100">
+          {signedIn ? 'Поездка и открытки сохранятся в аккаунте.' : 'Войдите до начала поездки, чтобы сохранить открытки в аккаунте.'}
         </p>
-        <Button type="button" disabled={!ready || blocked || starting} aria-describedby="demo-start-info"
-          onClick={onStart}>
-          {starting ? 'Начинаем путешествие…' : 'Начать путешествие'}
-        </Button>
+        {plan === 'legacy' ? (
+          <Button disabled={disabled} onClick={onStart}>Начать путешествие</Button>
+        ) : plan === 'failed' ? (
+          <>
+            <p role="alert">Не удалось получить стоимость поездки.</p>
+            <Button size="sm" disabled={blocked} onClick={() => { setPlan(undefined); setAttempt(n => n + 1) }}>
+              Повторить расчет
+            </Button>
+          </>
+        ) : (
+          <PaymentDialog
+            trigger={<Button disabled={disabled || !plan} className="px-4 text-base">
+              {starting ? 'Начинаем путешествие…' : 'Перейти к тестовой оплате'}
+            </Button>}
+            description="Это демонстрация. Деньги не спишутся, билеты и брони не оформляются."
+            amount={plan?.totalKopecks} disabled={disabled || !plan} onConfirm={onStart}
+            confirmLabel="Оплатить и начать игру">
+            <strong className="text-lg">{plan?.legs[0]?.from} - {destination}</strong>
+            <p>Взрослых {plan?.adults} · детей {plan?.children}</p>
+            <p>Проживание · {plan?.hotel}</p>
+            <p className="text-sm text-blue-900">Тестовая карта · без списания</p>
+          </PaymentDialog>
+        )}
+        <div>
+          <Button variant="outline" size="sm" disabled={disabled} onClick={onBack}>
+            Назад к конвертам
+          </Button>
+        </div>
       </div>
     </>
   )

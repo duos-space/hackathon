@@ -30,6 +30,7 @@ type Props = {
   blocked: boolean
   onStart: (trip: CheckoutTrip) => void
   onRestart: () => Promise<Errors | undefined>
+  onBack?: () => void
   onReload: () => void
 }
 
@@ -43,7 +44,7 @@ function matchesAccess(view: CheckoutView | undefined, lost: LostAccess) {
     (!lost.tripId || lost.tripId === tripId)
 }
 
-export function CheckoutScreen({ page, session, checkoutDraft, generation, envelopeNumber, blocked, onStart: startTrip, onRestart, onReload }: Props) {
+export function CheckoutScreen({ page, session, checkoutDraft, generation, envelopeNumber, blocked, onStart: startTrip, onBack, onRestart, onReload }: Props) {
   const selection: Selection = { generation, revision: page.revision, destination: page.route.destination }
   const [opening, setOpening] = useState(envelopeNumber)
   const [view, setView] = useState<CheckoutView>()
@@ -371,6 +372,9 @@ export function CheckoutScreen({ page, session, checkoutDraft, generation, envel
               </> : <p>Войдите в аккаунт для оформления и обновите заказ. Маршрут уже выбран.</p>}
             </section>}
             <div className="order-panel order-actions">
+              {!order && onBack && <Button size="sm" variant="outline" disabled={disabled} onClick={onBack}>
+                Назад к конвертам
+              </Button>}
               <RestartDialog disabled={disabled} onRestart={onRestart}>
                 <Button size="sm" variant="outline" disabled={disabled}>
                   {order?.payment ? 'Начать новую игру' : 'Вернуться к подбору'}

@@ -131,11 +131,15 @@ async function readOwner(signal: AbortSignal) {
   return owner
 }
 
-export async function readCheckout(selection: Selection, signal: AbortSignal, previous?: CheckoutState): Promise<CheckoutView> {
+export async function readItinerary(selection: Selection, signal: AbortSignal) {
   const url = '/adventure/itinerary?revision=' + selection.revision
+  return itinerary.parse(await (await request(url, signal, undefined, selection.generation)).json())
+}
+
+export async function readCheckout(selection: Selection, signal: AbortSignal, previous?: CheckoutState): Promise<CheckoutView> {
   let route
   try {
-    route = itinerary.parse(await (await request(url, signal, undefined, selection.generation)).json())
+    route = await readItinerary(selection, signal)
   } catch (error) {
     // Одного 409 недостаточно, чтобы отличить игру без расчета от устаревшего выбора.
     if (!(error instanceof CheckoutError) || error.status !== 409 || error.code !== 'action_unavailable') throw error
@@ -171,12 +175,19 @@ export async function readCheckout(selection: Selection, signal: AbortSignal, pr
   return restore({ route: bound.itinerary, owner, bound }, signal)
 }
 
+export async function bindTrip(selection: Selection, expectedAccountId: string, signal: AbortSignal) {
+  const response = await request('/trips', signal, {
+    revision: selection.revision, expectedAccountId,
+  }, selection.generation)
+  const bound = trip.parse(await response.json())
+  checkTrip(bound, selection)
+  return bound
+}
+
 export async function agree(state: CheckoutState, selection: Selection, mode: 'checkout' | 'prepaid', signal: AbortSignal) {
   if (!state.owner || state.order) throw new Error()
   const { revision, generation } = selection
-  const bound = state.bound ?? trip.parse(await (await request('/trips', signal, {
-    revision, expectedAccountId: state.owner.accountId,
-  }, generation)).json())
+  const bound = state.bound ?? await bindTrip(selection, state.owner.accountId, signal)
   checkTrip(bound, selection)
   const current = { ...state, bound, route: bound.itinerary }
   if (bound.orderId) return restore(current, signal)

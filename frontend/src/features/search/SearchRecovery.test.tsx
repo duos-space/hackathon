@@ -102,7 +102,9 @@ it.each([401, 503])('после %i и смены сессии начинает �
   expect(await screen.findByRole('heading', { name: 'Найдено 3 направления' })).toBeVisible()
   expect(screen.queryByRole('button', { name: 'Найти направления' })).toBeNull()
   expect(request.mock.calls.map(([, options]) => options?.method ?? 'GET')).toEqual(['GET', 'PUT', 'GET', 'PUT'])
-  expect(JSON.parse(String(request.mock.calls[3]?.[1]?.body))).toEqual(search)
+  expect(JSON.parse(String(request.mock.calls[3]?.[1]?.body))).toEqual({
+    ...search, maxTravelMinutes: Number.MAX_SAFE_INTEGER,
+  })
 })
 
 it.each([false, true])('после 503 и поврежденной метки сбрасывает ввод только при явном создании сессии (created=%s)', async created => {

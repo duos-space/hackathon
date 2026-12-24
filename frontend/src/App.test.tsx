@@ -86,6 +86,8 @@ it('повторяет запрос с клавиатуры один раз и �
   expect(retry).toBeEnabled()
 
   await user.tab()
+  expect(screen.getByRole('link', { name: /на главную/ })).toHaveFocus()
+  await user.tab()
   await user.tab()
   expect(screen.getByRole('button', { name: 'Аккаунт' })).toHaveFocus()
   await user.tab()
@@ -126,6 +128,8 @@ it('открывает правила с клавиатуры и возвращ�
   const user = userEvent.setup()
   guestFetch(vi.fn().mockResolvedValue(ready()))
   render(<App />)
+  await user.tab()
+  expect(screen.getByRole('link', { name: /на главную/ })).toHaveAttribute('href', '/')
   await user.tab()
   const help = screen.getByRole('button', { name: 'Об игре' })
   expect(help).toHaveFocus()

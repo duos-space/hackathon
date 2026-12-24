@@ -393,6 +393,7 @@ it('связывает показанный выбор, собирает сог�
   expect(button('Перейти к тестовой оплате')).toBeDisabled()
   fireEvent.click(screen.getByLabelText(/Подтверждаю условия/))
   click('Перейти к тестовой оплате')
+  click('Продолжить у провайдера')
   await screen.findByRole('alert')
   expect(writes[3]?.body).toEqual({ quoteVersion: 2, totalKopecks: 900000, currency: 'RUB' })
   expect(new Set(writes.map(w => w.headers.get('Idempotency-Key')).filter(Boolean))).toHaveLength(4)
@@ -565,6 +566,7 @@ it('после конфликта оплаты и обрыва сети не и�
   const { writes } = setup(reserved, { [base + '/payments']: new Response(null, { status: 409 }) })
   fireEvent.click(await screen.findByLabelText(/Подтверждаю условия/))
   click('Перейти к тестовой оплате')
+  click('Продолжить у провайдера')
   await screen.findByRole('alert')
   click('Обновить заказ')
   expect(await screen.findByLabelText(/Подтверждаю условия/)).not.toBeChecked()
@@ -757,6 +759,7 @@ it('после отказа обновляет брони и разрешает 
   replies[base] = { ...paying, quote, acceptedVersion: 3, payment }
   fireEvent.click(agree)
   click('Перейти к тестовой оплате')
+  click('Продолжить у провайдера')
   expect(await screen.findByText('Проверяем оплату')).toBeVisible()
   expect(writes).toMatchObject([
     { url: base + '/refresh', body: { quoteVersion: 2 } },
@@ -895,6 +898,7 @@ it('после отказа заново бронирует тот же зака
   const link = { name: /Открыть историю/ }
   expect(screen.getByRole('link', link)).toHaveAttribute('href', '/?notifications=order-01')
   click('Перейти к тестовой оплате')
+  click('Продолжить у провайдера')
   await waitFor(() => expect(writes).toHaveLength(2))
   expect(screen.queryByRole('link', link)).toBeNull()
   await act(async () => gate.resolve(Response.json({ ...operation, status: 'checking', quoteVersion: 3 })))

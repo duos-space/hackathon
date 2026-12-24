@@ -48,6 +48,8 @@ func (a Adventure) Handler() http.Handler {
 	})
 	mux.HandleFunc("POST /api/v1/adventure/restart", a.command(revisionOnly(model.Restart)))
 	mux.HandleFunc("PUT /api/v1/adventure/search", a.command(a.search))
+	mux.HandleFunc("GET /api/v1/adventure/peek", a.peek)
+	mux.HandleFunc("POST /api/v1/adventure/back", a.command(a.back))
 	mux.HandleFunc("POST /api/v1/adventure/reveal", a.command(a.reveal))
 	mux.HandleFunc("POST /api/v1/adventure/start", a.command(revisionOnly(service.Start)))
 	mux.HandleFunc("POST /api/v1/adventure/advance", a.command(revisionOnly(service.Advance)))

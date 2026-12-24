@@ -31,12 +31,13 @@ func sameOrigin(r *http.Request) bool {
 	return len(origins) == 1 && strings.EqualFold(origins[0], scheme+r.Host)
 }
 
-// Каждая команда объявляет обязательные поля и их точные имена.
+// Каждая команда объявляет точные имена полей. По умолчанию все они обязательны.
 type parameters map[string]any
 
 type action struct {
 	apply      model.Command
 	beforeLock bool
+	optional   []string
 }
 
 func revisionOnly(command model.Command) func(context.Context, parameters) action {
@@ -57,7 +58,11 @@ func (a Adventure) search(ctx context.Context, fields parameters) action {
 	fields["excludedCityIds"] = &s.ExcludedCityIDs
 	fields["visitedCityIds"] = &s.VisitedCityIDs
 	fields["mood"] = &s.Mood
-	return action{beforeLock: true, apply: func(session model.Session) (model.State, error) { return a.Game.Search(ctx, session, s) }}
+	return action{
+		beforeLock: true,
+		optional:   []string{"mood"},
+		apply:      func(session model.Session) (model.State, error) { return a.Game.Search(ctx, session, s) },
+	}
 }
 
 func (a Adventure) reveal(_ context.Context, fields parameters) action {
@@ -143,7 +148,7 @@ func (a Adventure) command(prepare func(context.Context, parameters) action) htt
 		var revision uint64
 		fields := parameters{"revision": &revision}
 		cmd := prepare(r.Context(), fields)
-		if problems := readCommand(w, r, fields); len(problems) > 0 {
+		if problems := readCommand(w, r, fields, cmd.optional...); len(problems) > 0 {
 			adventureError(w, problems)
 			return
 		}

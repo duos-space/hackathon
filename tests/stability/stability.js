@@ -87,7 +87,8 @@ async function begin(player, index, round) {
   await expect(page.getByLabel('Начало поездки')).toHaveValue(catalog.demo.dateFrom)
   await expect(page.getByLabel('Конец поездки')).toHaveValue(catalog.demo.dateTo)
   const route = await reveal(page, index, ['early', 'reduced', 'restore'][round - 1])
-  const started = await request(page, '/start', () => button(page, 'Начать путешествие').click())
+  await button(page, 'Перейти к тестовой оплате').click()
+  const started = await request(page, '/start', () => button(page, 'Оплатить и начать игру').click())
   expect(started).toMatchObject({ stage: 'travelling', position: 0, passport: [], route: { destination: route.destination } })
   await expect(map(page)).toBeVisible()
   Object.assign(player, route, { cards: [], position: 0 })
@@ -151,6 +152,7 @@ async function step(player, { skip = false, loseWhile } = {}) {
   const dialog = page.getByRole('dialog')
   await expect(dialog.getByText(point.story)).toBeVisible()
   if (!skip) {
+    await button(dialog, 'К заданию').click()
     await choose(dialog, point.task)
     const submit = button(dialog, 'Проверить ответ')
     if (loseWhile) await loseAnswer(page, submit, loseWhile)

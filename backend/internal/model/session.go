@@ -43,13 +43,14 @@ type Step struct {
 
 // State хранит только изменяемую часть игры. Ревизия и версии лежат в столбцах MySQL.
 type State struct {
-	Selection *Selection            `json:"selection,omitempty"`
-	Chosen    *Selection            `json:"chosen,omitempty"`
-	Stage     string                `json:"stage"`
-	Position  int                   `json:"position"`
-	Steps     []Step                `json:"steps,omitempty"`
-	RouteID   string                `json:"routeId,omitempty"`
-	Results   map[string]TaskResult `json:"results,omitempty"`
+	PreviousOffers *Selection            `json:"previousOffers,omitempty"`
+	Selection      *Selection            `json:"selection,omitempty"`
+	Chosen         *Selection            `json:"chosen,omitempty"`
+	Stage          string                `json:"stage"`
+	Position       int                   `json:"position"`
+	Steps          []Step                `json:"steps,omitempty"`
+	RouteID        string                `json:"routeId,omitempty"`
+	Results        map[string]TaskResult `json:"results,omitempty"`
 }
 
 func InitialState() State {
@@ -64,7 +65,7 @@ func DecodeState(data []byte) (State, error) {
 		return State{}, ErrInvalidState
 	}
 	for key, value := range fields {
-		if string(value) == "null" || (key != "stage" && key != "position" && key != "routeId" && key != "selection" && key != "chosen" && key != "results" && key != "steps") {
+		if string(value) == "null" || (key != "stage" && key != "position" && key != "routeId" && key != "selection" && key != "previousOffers" && key != "chosen" && key != "results" && key != "steps") {
 			return State{}, ErrInvalidState
 		}
 	}
@@ -98,7 +99,7 @@ func DecodeState(data []byte) (State, error) {
 	if state.Selection != nil && state.Chosen != nil {
 		return State{}, ErrInvalidState
 	}
-	for name, selection := range map[string]*Selection{"selection": state.Selection, "chosen": state.Chosen} {
+	for name, selection := range map[string]*Selection{"selection": state.Selection, "chosen": state.Chosen, "previousOffers": state.PreviousOffers} {
 		if selection == nil {
 			continue
 		}

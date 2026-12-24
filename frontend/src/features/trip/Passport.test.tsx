@@ -82,6 +82,7 @@ it('сохраняет открытки при решении пропущенн
   solved.passport.splice(1, 0, { pointId: 'p3', title: 'Мост', imagePath: '/postcards/p3.svg' })
   request.mockResolvedValueOnce(tripResponse(solved))
   await user.click(button(/На карте, Снежный мост/))
+  await user.click(button('К заданию'))
   await user.click(button('Проверить ответ'))
   expect(screen.getByText(/Верно! Открытка в паспорте/)).toBeVisible()
   await user.click(button('К маршруту'))
@@ -137,6 +138,7 @@ it('учитывает ответ на пятой точке и сохраняе
     summary: { ...finished.summary, completedCount: 3 },
   }))
   await user.click(button('Последняя история'))
+  await user.click(button('К заданию'))
   await user.click(screen.getByRole('checkbox', { name: 'Термос' }))
   await user.click(screen.getByRole('checkbox', { name: 'Печенье' }))
   await user.click(button('Проверить ответ'))
@@ -156,6 +158,7 @@ it('учитывает ответ на пятой точке и сохраняе
 it('оставляет пятую историю доступной, отправляет один finish и сохраняет итог с пропусками после перезагрузки', async () => {
   const { request, user } = await open(arrived)
   await user.click(button('Последняя история'))
+  await user.click(button('К заданию'))
   expect(screen.getByRole('dialog')).toHaveTextContent(arrived.route.points[4]!.task.question)
   await user.keyboard('{Escape}')
   const pending = Promise.withResolvers<Response>()

@@ -1,6 +1,7 @@
 import { BroadcastChannel } from 'node:worker_threads'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
+import { Dialog } from 'radix-ui'
 import trip from '../../../../docs/api/fixtures/mvp/trip.json'
 import order from '../../../../docs/api/fixtures/mvp/cancelled.json'
 import partial from '../../../../docs/api/fixtures/mvp/partial.json'
@@ -76,6 +77,35 @@ it('показывает фактический итог, отмененную �
   expect(within(cards).getAllByRole('listitem')).toHaveLength(2)
   expect(screen.queryByText('Продолжить поездку')).toBeNull()
   expect(request).toHaveBeenCalledTimes(2)
+})
+
+it('отделяет историю от сохраненного задания и не принимает ответы из кабинета', async () => {
+  const request = vi.fn().mockResolvedValueOnce(Response.json({ ...trip, adventure: finished, orderId: undefined }))
+  vi.stubGlobal('fetch', request)
+  render(
+    <Dialog.Root defaultOpen>
+      <Dialog.Content aria-describedby={undefined}>
+        <Dialog.Title>Мои поездки</Dialog.Title>
+        <Trips owner={owner} tripId={trip.tripId} period="past" navigate={vi.fn()} onResume={vi.fn()} />
+      </Dialog.Content>
+    </Dialog.Root>,
+  )
+  const point = finished.route.points[0]!
+  const trigger = await screen.findByRole('button', { name: /История и задание.*Утренний перрон/ })
+  fireEvent.click(trigger)
+  expect(screen.getByText(point.story)).toBeVisible()
+  expect(screen.queryByText(point.task.question)).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'К заданию' }))
+  expect(screen.queryByText(point.story)).toBeNull()
+  expect(screen.getByText(point.task.question)).toBeVisible()
+  expect(screen.queryByRole('radio')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'К маршруту' }))
+  expect(screen.getByRole('dialog', { name: 'Мои поездки' })).toBeVisible()
+  fireEvent.click(trigger)
+  fireEvent.keyDown(screen.getByRole('button', { name: 'К заданию' }), { key: 'Escape' })
+  await waitFor(() => expect(trigger).toHaveFocus())
+  expect(screen.getByRole('dialog', { name: 'Мои поездки' })).toBeVisible()
+  expect(request).toHaveBeenCalledTimes(1)
 })
 
 it('оставляет статус платежа и историю уведомлений после полной отмены', async () => {

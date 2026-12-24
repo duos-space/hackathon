@@ -7,6 +7,12 @@ trap 'rm -rf "$tmp"' EXIT
 base=https://nomads.devs.li
 api=$base/api/v1/adventure
 
+# Валидатор пропускает параметры приложения до проверки сессии на сервере.
+for path in 'trips?period=current' 'trips?period=past' 'trips?period=current&cursor=test' 'staff/trips?period=current&orderId=test' 'adventure/itinerary?revision=2' 'adventure/peek?revision=1&offerId=test'; do
+  [[ $(curl -sS --max-time 15 -o "$tmp/body" -w '%{http_code}' "$base/api/v1/$path") == 401 ]]
+  jq -e '.code == "login_required" or .code == "session_required"' "$tmp/body" >/dev/null
+done
+
 snapshot() {
   curl -fsS --max-time 15 -b "$tmp/cookies" -D "$tmp/headers" "$api" | jq -S . > "$tmp/current"
   grep -i '^X-Adventure-Generation:' "$tmp/headers" > "$tmp/current-generation"
