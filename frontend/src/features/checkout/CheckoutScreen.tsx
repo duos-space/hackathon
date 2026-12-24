@@ -15,7 +15,7 @@ import { Passengers, type PassengerChoice } from './Passengers'
 import type { CheckoutDraft } from './checkoutDraft'
 import { Services } from './Services'
 import { Summary } from './Summary'
-import { canPay, date, paymentUrl, price, resumePaymentUrl } from './rules'
+import { cancellationUnavailable, canPay, date, paymentUrl, price, resumePaymentUrl } from './rules'
 import './checkout.css'
 
 type Props = {
@@ -289,7 +289,7 @@ export function CheckoutScreen({ page, session, checkoutDraft, generation, envel
                 <p>Заезд {date(route.checkIn)} · выезд {date(route.checkOut)}</p>
               </article>
               <strong>При выборе {price(route.totalKopecks)} за группу</strong>
-              <p>{route.cancellationTerms}</p>
+              <p>{order?.canCancel === false ? cancellationUnavailable : route.cancellationTerms}</p>
               {route.earlyDisclosure && <p className="order-note">Оригинал может понадобиться до посадки и раскрыть направление.</p>}
             </section>
             {order && <Services key={snapshot} order={order}

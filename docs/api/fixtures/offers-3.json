@@ -36,7 +36,7 @@
   ],
   "passport": [],
   "dictionaries": {
-    "catalogVersion": "demo-v1",
+    "catalogVersion": "demo-v2",
     "cities": [
       {
         "id": "vladimir",
@@ -85,8 +85,8 @@
   },
   "search": {
     "originCityId": "moscow",
-    "dateFrom": "2026-12-24",
-    "dateTo": "2026-12-26",
+    "dateFrom": "2026-12-26",
+    "dateTo": "2026-12-28",
     "durationDays": 3,
     "budgetRub": 12000,
     "adults": 2,

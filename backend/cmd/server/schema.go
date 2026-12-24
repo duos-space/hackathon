@@ -55,6 +55,9 @@ SELECT
     AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE()
         AND table_name='payments' AND column_name='creation_attempted' AND is_nullable='NO'
         AND data_type='tinyint' AND column_default='1' AND generation_expression='')
+    AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE()
+        AND table_name='manager_case_assignments' AND column_name='refund_by_assignee' AND is_nullable='NO'
+        AND data_type='tinyint' AND column_default='0' AND generation_expression='')
     AND (SELECT COUNT(*) = 1 AND MIN(column_name) = 'session_hash' AND COUNT(sub_part) = 0
         FROM information_schema.statistics
         WHERE table_schema = DATABASE() AND table_name = 'adventures' AND index_name = 'PRIMARY')

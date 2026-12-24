@@ -31,6 +31,20 @@ func (h *testHolds) IssueService(ctx context.Context, trip model.Trip, booking, 
 	if until, ok := ctx.Deadline(); !ok || time.Until(until) > 5*time.Second || booking != h.ID || trip.RouteID != h.RouteID || key == "" || reminder == "" {
 		return "", model.ErrInvalidState
 	}
+	if h.scenario == "changed-at-issue" {
+		for i := range h.Services {
+			s := &h.Services[i]
+			s.Status = "cancelled"
+			for j := range s.Segments {
+				s.Segments[j].Status = "cancelled"
+			}
+		}
+		if !h.Booking.Unissued(trip) {
+			return "", inventory.ErrUnavailable
+		}
+		h.held = false
+		return "", inventory.ErrUnissuedReleased
+	}
 	if h.issued == nil {
 		h.issued = map[string]string{}
 	}
@@ -112,6 +126,10 @@ func checkIssuance(t *testing.T, db *sql.DB, h *testHolds, id, actor string, req
 		if _, err := db.ExecContext(ctx, query, args...); err != nil {
 			t.Fatal(err)
 		}
+	}
+	var active int
+	if err := db.QueryRow("SELECT COUNT(*) FROM issuance_jobs WHERE order_id=? AND deadline>UTC_TIMESTAMP(6)+INTERVAL 56 SECOND", id).Scan(&active); err != nil || active != 4 {
+		t.Fatal("недостаточно времени на выписку", active, err)
 	}
 	// Поставщик успел записать билет, процесс оборвался до записи результата.
 	exec("UPDATE issuance_jobs SET run_at=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND WHERE order_id=? AND service_id=(SELECT MIN(service_id) FROM tickets WHERE order_id=?)", id, id)

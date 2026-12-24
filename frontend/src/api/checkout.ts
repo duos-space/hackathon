@@ -150,8 +150,12 @@ export async function readCheckout(selection: Selection, signal: AbortSignal, pr
     throw new CheckoutError(409, 'Изменился владелец поездки.')
   }
   const sameSession = previous?.owner && ownerKey(previous.owner) === ownerKey(owner)
-  const tripId = owner.tripId ?? (sameSession ? previous.bound?.tripId : undefined)
-  if (!tripId) return { route, owner }
+  const { tripId } = owner
+  if (!tripId) {
+    // Другая вкладка могла перезапустить игру после чтения маршрута.
+    if (sameSession && previous.bound) throw new CheckoutError(409, 'Изменилась активная поездка.')
+    return { route, owner }
+  }
   const bound = trip.parse(await (await request('/trips/' + path(tripId), signal)).json())
   checkTrip(bound, selection)
   if (bound.tripId !== tripId) throw new Error()
@@ -175,8 +179,8 @@ export async function agree(state: CheckoutState, selection: Selection, mode: 'c
   if (mode === 'prepaid' && value.tripId !== bound.tripId) {
     if (value.payment?.status !== 'confirmed' || value.acceptedVersion !== value.quote.version ||
         value.payment.quoteVersion !== value.quote.version || value.payment.amountKopecks !== value.quote.totalKopecks ||
-        value.paidKopecks !== value.quote.totalKopecks || !['issuing', 'partial', 'complete'].includes(value.status)) {
-      throw new CheckoutError(409, 'Оплата демозаказа не подтверждена.')
+        value.paidKopecks !== value.quote.totalKopecks || value.status !== 'complete') {
+      throw new CheckoutError(409, 'Демозаказ еще не готов.')
     }
     const resumed = trip.parse(await (await request('/trips/' + path(value.tripId) + '/resume', signal, {
       revision, expectedAccountId: state.owner.accountId,

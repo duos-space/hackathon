@@ -66,14 +66,25 @@ func reservationStatus(status string) error {
 	}
 }
 
+// Unissued подтверждает отсутствие выписки по всему исходному комплекту.
+// Просроченные резервы допустимы, неполный или противоречивый ответ - нет.
+func (b Booking) Unissued(t model.Trip) bool {
+	return b.ExpiresAt.Truncate(time.Microsecond).Equal(t.ExpiresAt.Truncate(time.Microsecond)) &&
+		b.validate(t, time.Time{}, true) == nil
+}
+
 // Validate сверяет снимок с версией заказа до оплаты или первой выписки.
 // Актуальность условий маршрута проверяется отдельно по инвентарю #53.
 func (b Booking) Validate(t model.Trip, now time.Time) error {
+	return b.validate(t, now, false)
+}
+
+func (b Booking) validate(t model.Trip, now time.Time, allowInactive bool) error {
 	if !b.Demo || !supplierID.MatchString(b.ID) || b.RouteID != t.RouteID || b.Version == 0 || b.ExpiresAt.IsZero() ||
 		len(b.Services) != len(t.Slots)+1 {
 		return ErrUnavailable
 	}
-	if b.Version != t.SupplierVersion || !now.Before(b.ExpiresAt) {
+	if b.Version != t.SupplierVersion || (!allowInactive && !now.Before(b.ExpiresAt)) {
 		return model.ErrQuoteChanged
 	}
 	ids, err := supplierPassengers(t.Slots)
@@ -90,7 +101,8 @@ func (b Booking) Validate(t model.Trip, now time.Time) error {
 			return ErrUnavailable
 		}
 		seen[s.ID] = true
-		if err := reservationStatus(s.Status); err != nil {
+		inactive := s.Status == "expired" || s.Status == "cancelled"
+		if err := reservationStatus(s.Status); err != nil && !(allowInactive && inactive) {
 			return err
 		}
 		id := s.ID
@@ -117,14 +129,19 @@ func (b Booking) Validate(t model.Trip, now time.Time) error {
 }
 
 func (s ReservedService) checkHotel(t model.Trip, ids []string) error {
-	if s.Access != "voucher" || s.Property == "" || len(s.Nights) != len(t.Nights) || len(s.Segments) != 0 ||
+	if s.Access != "voucher" || s.Passenger != "" || s.Property == "" || len(s.Nights) == 0 || len(s.Nights) != len(t.Nights) || len(s.Segments) != 0 ||
 		len(s.Guests) < len(ids) || slices.Contains(s.Guests, "") {
 		return ErrUnavailable
 	}
 	if s.Property != t.Hotel || !slices.Equal(s.Guests, ids) {
 		return model.ErrQuoteChanged
 	}
+	seen := map[string]bool{}
 	for i, n := range s.Nights {
+		if seen[n.Date] {
+			return ErrUnavailable
+		}
+		seen[n.Date] = true
 		if n.Price == nil || n.Room == "" || n.Date == "" {
 			return ErrUnavailable
 		}
@@ -174,7 +191,7 @@ func (s ReservedService) usedSegments() (int, error) {
 }
 
 func (s ReservedService) checkRoute(t model.Trip, slot string) error {
-	if s.Carrier == "" || len(s.Segments) != len(t.Segments) || len(s.Nights) != 0 ||
+	if s.Carrier == "" || len(s.Guests) != 0 || s.Property != "" || len(s.Segments) != len(t.Segments) || len(s.Nights) != 0 ||
 		(s.Access != "early" && s.Access != "immediate" && s.Access != "boarding") {
 		return ErrUnavailable
 	}
@@ -186,7 +203,12 @@ func (s ReservedService) checkRoute(t model.Trip, slot string) error {
 			return model.ErrQuoteChanged
 		}
 	}
+	seen := map[string]bool{}
 	for i, l := range s.Segments {
+		if seen[l.ID] {
+			return ErrUnavailable
+		}
+		seen[l.ID] = true
 		if l.ID == "" || l.From == "" || l.To == "" || l.Number == "" || l.Seat == "" || l.Departure.IsZero() || l.Arrival.IsZero() {
 			return ErrUnavailable
 		}

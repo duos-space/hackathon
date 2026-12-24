@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { ChevronLeft, FileText, Hotel, Ticket } from 'lucide-react'
 import { readOriginal } from '@/api/original'
-import { price } from '@/features/checkout/rules'
+import { cancellationUnavailable, price } from '@/features/checkout/rules'
 import type { Actions } from './StaffScreen'
 import { pathId, request, type Page } from './staffApi'
 import {
@@ -87,6 +87,7 @@ function CardView({ card, actions, replace }: { card: Card; actions: Actions; re
     {!order ? <p>Заказ пока не создан.</p> : <>
       <h3>Заказ {order.orderId} · {orders[order.status]}</h3>
       <p>Расчет №{order.quote.version} · {(order.quote.totalKopecks / 100).toLocaleString('ru-RU')} ₽</p>
+      {order.canCancel === false && <p>{cancellationUnavailable}</p>}
       {showPrivate && order.documents.length > 0 &&
         <p id="document-warning">Оригинал может раскрыть направление поездки. Открывайте его только для проверки.</p>}
       {editable && <p>Оставьте нужные услуги. Билет игрового маршрута обязателен.</p>}
@@ -107,7 +108,7 @@ function CardView({ card, actions, replace }: { card: Card; actions: Actions; re
               <strong>{!hotel && <span className="block">{order.labels.get(details.passengerId)}</span>}
                 {title} · {serviceId}</strong>
             </label>
-            <p>{statuses[service.status]} · {service.tariff} · {service.cancellationTerms}</p>
+            <p>{statuses[service.status]} · {service.tariff}{order.canCancel !== false && ' · ' + service.cancellationTerms}</p>
             {showPrivate && number && <p>{hotel ? 'Бронь' : 'Билет'} №{number}</p>}
           </div>
           <div>

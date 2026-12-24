@@ -126,16 +126,22 @@ func (b Billing) saveRefund(ctx context.Context, op operation, r payments.Result
 		if _, err = tx.ExecContext(ctx, "UPDATE payments SET status=? WHERE payment_id=?", state, op.payment); err != nil {
 			return err
 		}
-		// Подтверждение закрывает только обращения по этой операции.
-		if _, err = tx.ExecContext(ctx, `UPDATE manager_case_assignments m JOIN payment_events e ON e.event_id=m.case_id
- SET m.closed_at=UTC_TIMESTAMP(6) WHERE e.kind='support' AND e.payment_id=? AND e.operation_id=? AND m.closed_at IS NULL`, op.payment, op.Key); err != nil {
-			return err
-		}
 		if err = event(ctx, tx, op, "refund", "confirmed", "open_order"); err != nil {
 			return err
 		}
 	} else if r.Status != "checking" && (status != "pending" || op.expired) {
 		if err = event(ctx, tx, op, "support", "refund_unconfirmed", "open_order"); err != nil {
+			return err
+		}
+	}
+	if status == "confirmed" || status == "failed" {
+		// Меняем назначение только для исполнителя, запросившего сверку.
+		// При повторном отказе обращение снова доступно в общей очереди.
+		if _, err = tx.ExecContext(ctx, `UPDATE manager_case_assignments m
+ JOIN payment_events e ON e.event_id=m.case_id
+ SET m.refund_by_assignee=FALSE, m.closed_at=IF(?='confirmed',UTC_TIMESTAMP(6),NULL),
+ m.manager_id=IF(?='failed',NULL,m.manager_id)
+ WHERE e.kind='support' AND e.payment_id=? AND e.operation_id=? AND m.closed_at IS NULL AND m.refund_by_assignee`, status, status, op.payment, op.Key); err != nil {
 			return err
 		}
 	}

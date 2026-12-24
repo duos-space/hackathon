@@ -3,7 +3,7 @@ import type { StaffContext } from './StaffAccess'
 
 export const permissions = {
   view: 'Просмотр поездок',
-  edit: 'Изменение состава',
+  edit: 'Изменение состава, взятие и закрытие платежных обращений',
   protected: 'Данные и документы',
   issue: 'Выписка',
   reissue: 'Переоформление',
@@ -28,7 +28,7 @@ export class InvalidInput extends Error {}
 
 const fieldLabels = new Map([
   ['login', 'Логин'], ['password', 'Пароль'], ['permissions', 'Права'], ['permissionsVersion', 'Версия прав'],
-  ['period', 'Период'], ['orderId', 'Номер заказа'], ['cursor', 'Страница'],
+  ['action', 'Действие'], ['period', 'Период'], ['orderId', 'Номер заказа'], ['cursor', 'Страница'],
   ['serviceIds', 'Состав услуг'], ['revision', 'Версия поездки'], ['quoteVersion', 'Версия расчета'],
 ])
 

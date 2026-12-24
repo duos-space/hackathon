@@ -20,12 +20,13 @@ type Billing struct {
 }
 
 type Payment struct {
-	ID       string `json:"paymentId"`
-	Version  uint64 `json:"quoteVersion"`
-	Amount   int64  `json:"amountKopecks"`
-	Currency string `json:"currency"`
-	Status   string `json:"status"`
-	URL      string `json:"checkoutUrl,omitempty"`
+	cancellable bool
+	ID          string `json:"paymentId"`
+	Version     uint64 `json:"quoteVersion"`
+	Amount      int64  `json:"amountKopecks"`
+	Currency    string `json:"currency"`
+	Status      string `json:"status"`
+	URL         string `json:"checkoutUrl,omitempty"`
 }
 
 func intent(ctx context.Context, tx *sql.Tx, s checkout.Snapshot) (any, error) {
@@ -79,11 +80,11 @@ const currentReservation = `NOT EXISTS(SELECT 1 FROM quotes q WHERE q.order_id=p
 
 // Снимки внутри транзакций никогда не содержат ссылку на форму.
 // Добавляем ее только после отдельной сверки поставщика перед ответом.
-const paymentFields = `SELECT payment_id,quote_version,amount_kopecks,status FROM payments`
+const paymentFields = `SELECT payment_id,quote_version,amount_kopecks,status,(` + cancellablePayment + `) FROM payments`
 
 func scanPayment(row *sql.Row, p *Payment) error {
 	p.Currency = "RUB"
-	return row.Scan(&p.ID, &p.Version, &p.Amount, &p.Status)
+	return row.Scan(&p.ID, &p.Version, &p.Amount, &p.Status, &p.cancellable)
 }
 
 func (b Billing) addPaymentURL(ctx context.Context, token [32]byte, id string, payment *Payment) error {

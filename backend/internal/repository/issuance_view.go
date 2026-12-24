@@ -48,6 +48,16 @@ func (p Profile) issuanceView(o order, history []checkout.Event) (map[string]any
 		return nil, err
 	}
 	view := o.View(o.ID, o.OrderStatus, history, state)
+	if quote := view["quote"].(checkout.Quote); quote.ValidUntil != nil {
+		now := time.Now()
+		deadline := issueDeadline(o.Trip, now, p.games.now())
+		if !now.Before(deadline) {
+			quote.ValidUntil = nil
+		} else if deadline.Before(*quote.ValidUntil) {
+			quote.ValidUntil = &deadline
+		}
+		view["quote"] = quote
+	}
 	if o.OrderStatus != "issuing" && o.OrderStatus != "partial" && o.OrderStatus != "complete" && o.OrderStatus != "cancelling" && o.OrderStatus != "cancelled" {
 		return view, nil
 	}
