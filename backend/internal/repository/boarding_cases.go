@@ -13,7 +13,9 @@ import (
 
 // При общем сбое первой в заказе может идти бронь отеля. Срок выбираем
 // по всем неподтвержденным билетам, исключая уже использованные участки.
-func boardingDeadline(trip model.Trip, check checkout.Inspection) (time.Time, bool) {
+// Время расписания в демо фиксировано. В реальную очередь переносим
+// только остаток до срока, чтобы SMS можно было отправить сразу.
+func boardingDeadline(trip model.Trip, check checkout.Inspection, observedAt time.Time) (time.Time, bool) {
 	now := check.CheckedAt.UTC()
 	var deadline time.Time
 	for id, c := range check.Services {
@@ -49,18 +51,18 @@ func boardingDeadline(trip model.Trip, check checkout.Inspection) (time.Time, bo
 	if !deadline.After(now) {
 		// DATETIME(6) требует deadline > occurred_at. Задача менеджеру
 		// создается в той же транзакции, без ожидания следующего тика.
-		return now.Add(time.Microsecond), true
+		return observedAt.UTC().Add(time.Microsecond), true
 	}
-	return deadline, false
+	return observedAt.UTC().Add(deadline.Sub(now)), false
 }
 
-func (p Profile) recordInspection(o order, check checkout.Inspection) error {
+func (p Profile) recordInspection(o order, check checkout.Inspection, observedAt time.Time) error {
 	_, err := p.tx.ExecContext(p.ctx, `UPDATE boarding_checks SET checked_at=?,ready=?,generation=generation+1,
         next_check=DATE_ADD(UTC_TIMESTAMP(6),INTERVAL 15 SECOND) WHERE order_id=?`, check.CheckedAt, check.Readiness.CanStart, o.OrderID)
 	if err != nil {
 		return err
 	}
-	event := notification.Event{OrderID: o.OrderID, RecipientID: p.owner, OccurredAt: check.CheckedAt}
+	event := notification.Event{OrderID: o.OrderID, RecipientID: p.owner, OccurredAt: observedAt}
 	record := func(kind, key string) error {
 		event.EventID = key
 		event.Type = kind
@@ -87,18 +89,18 @@ func (p Profile) recordInspection(o order, check checkout.Inspection) error {
 		if key == "" {
 			return nil
 		}
-		if _, err = p.tx.ExecContext(p.ctx, "UPDATE boarding_cases SET resolved_at=? WHERE case_id=?", check.CheckedAt, key); err != nil {
+		if _, err = p.tx.ExecContext(p.ctx, "UPDATE boarding_cases SET opened_at=LEAST(opened_at,?),resolved_at=? WHERE case_id=?", observedAt, observedAt, key); err != nil {
 			return err
 		}
 		return notification.Resolve(p.ctx, p.tx, o.OrderID, p.owner, key+"-ticket")
 	}
-	deadline, immediate := boardingDeadline(o.Trip, check)
+	deadline, immediate := boardingDeadline(o.Trip, check, observedAt)
 	if key != "" {
 		if previous.Before(deadline) {
 			deadline = previous
-			immediate = !previous.After(check.CheckedAt)
+			immediate = !previous.After(observedAt)
 		}
-		_, err = p.tx.ExecContext(p.ctx, "UPDATE boarding_cases SET service_id=?,deadline=? WHERE case_id=?", check.FailedService, deadline, key)
+		_, err = p.tx.ExecContext(p.ctx, "UPDATE boarding_cases SET service_id=?,deadline=?,opened_at=LEAST(opened_at,?) WHERE case_id=?", check.FailedService, deadline, observedAt, key)
 		if err != nil || !immediate && deadline.Equal(previous) {
 			return err
 		}
@@ -107,7 +109,7 @@ func (p Profile) recordInspection(o order, check checkout.Inspection) error {
 	}
 	key = newID()
 	_, err = p.tx.ExecContext(p.ctx, `INSERT INTO boarding_cases(case_id,order_id,service_id,deadline,opened_at)
-        VALUES(?,?,?,?,?)`, key, o.OrderID, check.FailedService, deadline, check.CheckedAt)
+        VALUES(?,?,?,?,?)`, key, o.OrderID, check.FailedService, deadline, observedAt)
 	if err != nil {
 		return err
 	}

@@ -441,7 +441,7 @@ func TestMySQLProfile(t *testing.T) {
 		var snapshot service.TripView
 		read(w, &snapshot)
 		if snapshot.ID != owner.TripID || !snapshot.GameOnly || snapshot.OrderID != "" || snapshot.Sequence != 1 || snapshot.Adventure.Position != 1 ||
-			len(snapshot.Map.Points) != 5 || snapshot.Map.Points[0].ID != "t1" ||
+			len(snapshot.Map.Points) != 5 || snapshot.Map.Points[0].PointID != "t1" ||
 			snapshot.Adventure.Route == nil || len(snapshot.Adventure.Route.Points) != 5 ||
 			snapshot.Adventure.Route.Points[0].Task == nil || snapshot.Adventure.Route.Points[1].Task != nil ||
 			strings.Contains(w.Body.String(), `"itinerary":`) {

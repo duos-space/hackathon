@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestDecodeStateNestedFields(t *testing.T) {
@@ -37,5 +38,31 @@ func TestDecodeStateNestedFields(t *testing.T) {
 		if _, err := DecodeState([]byte(damaged)); err != ErrInvalidState {
 			t.Errorf("не отклонена подмена поля %s", tc.field)
 		}
+	}
+}
+
+func TestDecodeStateAtRevision(t *testing.T) {
+	now := time.Now()
+	for _, tc := range []struct {
+		name      string
+		revisions []uint64
+		valid     bool
+	}{
+		{"legacy", nil, true}, {"partial", []uint64{7}, true}, {"answers", []uint64{5, 8}, true},
+		{"future", []uint64{7, 10}, false}, {"duplicate", []uint64{7, 7}, false}, {"backwards", []uint64{8, 7}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := State{Stage: "travelling", RouteID: "rail", Position: 2}
+			for _, revision := range tc.revisions {
+				s.Steps = append(s.Steps, Step{Revision: revision, OccurredAt: now})
+			}
+			raw, err := json.Marshal(s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := DecodeStateAtRevision(raw, 9); (err == nil) != tc.valid {
+				t.Fatalf("ревизии %v, ошибка %v", tc.revisions, err)
+			}
+		})
 	}
 }

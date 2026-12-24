@@ -43,9 +43,10 @@ function SearchStep({ page, busy, onSearch, ...selection }: Props) {
   )
 }
 
-export function SearchScreen({ client, session, aboutOpen, onStageChange }: {
+export function SearchScreen({ client, session, checkingAccount, aboutOpen, onStageChange }: {
   client: ReturnType<typeof createAdventureClient>
   session?: Session
+  checkingAccount?: boolean
   aboutOpen: boolean
   onStageChange?: (stage?: Adventure['stage']) => void
 }) {
@@ -54,7 +55,8 @@ export function SearchScreen({ client, session, aboutOpen, onStageChange }: {
     sessionVersion, tripVersion, readVersion, tracking, positionTime,
   } = useSyncExternalStore(client.subscribe, client.getSnapshot)
   const alert = useRef<HTMLDivElement>(null)
-  const [restartSession, setRestartSession] = useState<number>()
+  const restartKey = sessionVersion + ':' + page?.revision
+  const [restartSession, setRestartSession] = useState<string>()
   const blocked = !!pending || !!warning
   const demo = import.meta.env.MODE === 'game-demo'
   const searching = page?.stage === 'form' || page?.stage === 'offers'
@@ -102,7 +104,7 @@ export function SearchScreen({ client, session, aboutOpen, onStageChange }: {
         ) : page.stage === 'travelling' ? (
           <TripScreen
             key={JSON.stringify([sessionVersion, tripVersion, page.route.destination, ...page.route.points.map(p => p.pointId)])} readVersion={readVersion}
-            page={page} paused={paused || aboutOpen || restartSession === sessionVersion}
+            page={page} paused={paused || aboutOpen || restartSession === restartKey}
             geometry={tracking?.map} positionTime={positionTime}
             pending={pending} recovery={recovery} recoveryRef={alert}
             onFinish={() => client.send(page, { action: 'finish' })}
@@ -114,7 +116,7 @@ export function SearchScreen({ client, session, aboutOpen, onStageChange }: {
         ) : demo ? (
           generation && <DemoRoute key={[sessionVersion, generation, page.revision, session?.offlineBinding].join(':')}
             selection={{ generation, revision: page.revision, destination: page.route.destination }}
-            signedIn={session?.role === 'user'} blocked={blocked} starting={pending === 'start'}
+            signedIn={session?.role === 'user'} blocked={blocked || !!checkingAccount} starting={pending === 'start'}
             onBack={() => void client.send(page, { action: 'back' })}
             onStart={() => void client.send(page, { action: 'start', demo: true,
               owner: session?.role === 'user' ? session : undefined })}>
@@ -131,8 +133,8 @@ export function SearchScreen({ client, session, aboutOpen, onStageChange }: {
       )}
       {page && page.stage !== 'finished' && (page.stage !== 'revealed' || demo) && (
         <div className="mt-4 flex flex-wrap justify-end gap-3">
-          <RestartDialog key={page.revision} disabled={blocked}
-            onOpenChange={open => setRestartSession(open ? sessionVersion : undefined)}
+          <RestartDialog key={restartKey} disabled={blocked}
+            onOpenChange={open => setRestartSession(open ? restartKey : undefined)}
             onRestart={() => client.send(page, { action: 'restart' })}>
             <Button size="sm" variant="outline" disabled={blocked}>
               <RotateCcw size={16} aria-hidden="true" />

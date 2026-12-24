@@ -76,11 +76,11 @@ export function DemoRoute({ children, blocked, starting, onBack, onStart, select
             <p className="text-sm text-blue-900">Тестовая карта · без списания</p>
           </PaymentDialog>
         )}
-        <div>
+        {plan !== 'legacy' && <div>
           <Button variant="outline" size="sm" disabled={disabled} onClick={onBack}>
             Назад к конвертам
           </Button>
-        </div>
+        </div>}
       </div>
     </>
   )

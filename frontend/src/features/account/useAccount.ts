@@ -59,6 +59,7 @@ export function useAccount(game: Game, search: boolean, leaveCopy?: () => void) 
     const saved = copyRevision()
     if (saved && !saved.startsWith(ownerKey(next))) window.dispatchEvent(new Event('offline-owner-changed'))
     game.checkoutDraft.confirmOwner(next)
+    if (next.role === 'user') game.confirmSession(next, deadline(next))
     owner.current = next
     setSession(next)
   }, [game])
@@ -239,7 +240,9 @@ export function useAccount(game: Game, search: boolean, leaveCopy?: () => void) 
     function visible() {
       if (!document.hidden && owner.current) {
         if (deadline(owner.current) <= Date.now()) invalidateAccess()
-        else void restore()
+        // Без сети карта остается доступной для чтения до подтвержденного срока.
+        // При восстановлении связи игровой клиент заново проверит владельца.
+        else if (navigator.onLine || game.getSnapshot().adventure?.stage !== 'travelling') void restore()
       }
     }
     document.addEventListener('visibilitychange', visible)
@@ -250,7 +253,7 @@ export function useAccount(game: Game, search: boolean, leaveCopy?: () => void) 
       document.removeEventListener('click', activity, true)
       document.removeEventListener('keydown', activity, true)
     }
-  }, [acceptSession, restore])
+  }, [acceptSession, game, restore])
 
   async function perform(action: (id: number) => Promise<void>) {
     if (busy) return

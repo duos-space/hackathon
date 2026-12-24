@@ -113,14 +113,16 @@ func checkBoarding(t *testing.T, db *sql.DB, c repository.Checkout, h *testHolds
 	// общий сбой приближает срок того же обращения до ранней выдачи.
 	hotel := &h.Services[len(h.Services)-1]
 	hotel.Status = "cancelled"
-	checkDeadline := func(want time.Time) string {
+	checkDeadline := func(remaining time.Duration) string {
 		t.Helper()
+		start := time.Now().UTC().Truncate(time.Microsecond)
 		o := read()
+		end := time.Now().UTC()
 		var key string
 		var at time.Time
 		err := db.QueryRowContext(t.Context(), "SELECT case_id,deadline FROM boarding_cases WHERE active_order=?", id).Scan(&key, &at)
-		if err != nil || !at.Equal(want) {
-			t.Fatalf("срок обращения %v, ожидался %v: %v", at, want, err)
+		if err != nil || at.Before(start.Add(remaining)) || at.After(end.Add(remaining)) {
+			t.Fatalf("срок обращения %v, ожидалось через %v от фактической проверки: %v", at, remaining, err)
 		}
 		for _, n := range o.Notifications {
 			if n.EventID == key+"-ticket" && n.Deadline != nil && n.Deadline.Equal(at) {
@@ -130,11 +132,18 @@ func checkBoarding(t *testing.T, db *sql.DB, c repository.Checkout, h *testHolds
 		t.Fatalf("в заказе нет уведомления со сроком обращения %v", at)
 		return ""
 	}
-	key := checkDeadline(dep)
+	key := checkDeadline(time.Hour)
+	var ready bool
+	if err := db.QueryRowContext(t.Context(), `SELECT d.due_at=n.occurred_at AND n.occurred_at=c.opened_at AND d.status='created'
+        FROM boarding_cases c JOIN order_notifications n ON n.order_id=c.order_id AND n.event_id=CONCAT(c.case_id,'-ticket')
+        JOIN notification_deliveries d ON d.notification_id=n.id AND d.channel='sms'
+        WHERE c.case_id=?`, key).Scan(&ready); err != nil || !ready {
+		t.Fatal("SMS должна быть готова сразу после открытия обращения", err)
+	}
 	exec(`UPDATE notification_deliveries d JOIN order_notifications n ON n.id=d.notification_id
         SET d.status='delivered',d.due_at=NULL WHERE n.order_id=? AND n.event_id=? AND d.channel='sms'`, id, key+"-ticket")
 	h.scenario = "unknown"
-	if checkDeadline(dep.Add(-40*time.Minute)) != key {
+	if checkDeadline(20*time.Minute) != key {
 		t.Fatal("при переносе срока создано новое обращение")
 	}
 	var delivered bool
@@ -228,12 +237,12 @@ func checkBoarding(t *testing.T, db *sql.DB, c repository.Checkout, h *testHolds
 	if failed.Readiness.CanStart || len(failed.Documents) != 0 || support != 2 || failed.Services[0].CaseID == "" {
 		t.Fatal("нет предупреждения или повторное обращение")
 	}
-	var deadline, urgent time.Time
+	var deadline, urgent, opened time.Time
 	var escalated sql.NullTime
-	err := db.QueryRowContext(t.Context(), `SELECT c.deadline,n.deadline,n.manager_at
+	err := db.QueryRowContext(t.Context(), `SELECT c.deadline,n.deadline,n.manager_at,c.opened_at
         FROM boarding_cases c JOIN order_notifications n ON n.order_id=c.order_id AND n.event_id=CONCAT(c.case_id,'-ticket')
-        WHERE c.active_order=? AND n.event_type='ticket_problem'`, id).Scan(&deadline, &urgent, &escalated)
-	if err != nil || !deadline.Equal(urgent) || !deadline.Equal(now.Add(time.Microsecond)) || !escalated.Valid || !escalated.Time.Equal(*now) {
+        WHERE c.active_order=? AND n.event_type='ticket_problem'`, id).Scan(&deadline, &urgent, &escalated, &opened)
+	if err != nil || !deadline.Equal(urgent) || !deadline.Equal(opened.Add(time.Microsecond)) || !escalated.Valid || !escalated.Time.Equal(opened) {
 		t.Errorf("срок ранней выдачи %v, обращение %v, уведомление %v, эскалация %v: %v", *now, deadline, urgent, escalated, err)
 	}
 	request("GET", "/staff/cases", "", "", 403, nil)

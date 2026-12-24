@@ -96,10 +96,10 @@ func (s Sessions) scan(row *sql.Row) (model.Session, error) {
 	if err != nil {
 		return model.Session{}, err
 	}
-	if session.Revision > model.MaxRevision || schema != schemaVersion || session.CatalogVersion == "" {
+	if schema != schemaVersion || session.CatalogVersion == "" {
 		return model.Session{}, model.ErrInvalidState
 	}
-	session.State, err = model.DecodeState(data)
+	session.State, err = model.DecodeStateAtRevision(data, session.Revision)
 	if err != nil || !s.ValidState(session.CatalogVersion, session.State) {
 		return model.Session{}, model.ErrInvalidState
 	}
@@ -152,7 +152,9 @@ func (s Sessions) change(ctx context.Context, key, token [32]byte, revision uint
 		return model.Session{}, err
 	}
 	// При перезапуске старая поездка остается в account_trips со своей версией.
-	if next.Stage == "form" && s.SearchVersion != nil {
+	// При возврате без исходной выдачи поиск уже выполнен по новому расписанию.
+	researched := next.Stage == "offers" && session.State.Stage == "revealed" && session.State.PreviousOffers == nil
+	if (next.Stage == "form" || researched) && s.SearchVersion != nil {
 		session.CatalogVersion = s.SearchVersion(session.CatalogVersion)
 	}
 	if !s.ValidState(session.CatalogVersion, next) {

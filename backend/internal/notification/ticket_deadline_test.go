@@ -103,3 +103,22 @@ func TestMySQLTicketDeliveryDeadline(t *testing.T) {
 		})
 	}
 }
+
+func TestMySQLTicketDeadlineAfterDemoClockUpgrade(t *testing.T) {
+	db := database(t)
+	e := testEvent(t, db)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	e.Type, e.Phone, e.Verified = "ticket_problem", demoPhone, true
+	e.OccurredAt = now.Add(48 * time.Hour)
+	e.Deadline = e.OccurredAt.Add(time.Hour)
+	record(t, db, e)
+	e.OccurredAt, e.Deadline = now, now.Add(time.Hour)
+	transaction(t, db, func(tx *sql.Tx) error { return AdvanceTicketDeadline(t.Context(), tx, e, false) })
+	var ready bool
+	err := db.QueryRow(`SELECT n.occurred_at=? AND d.due_at=n.occurred_at AND n.deadline=? AND d.status='created' AND n.manager_at IS NULL
+        FROM order_notifications n JOIN notification_deliveries d ON d.notification_id=n.id
+        WHERE n.order_id=? AND d.channel='sms'`, e.OccurredAt, e.Deadline, e.OrderID).Scan(&ready)
+	if err != nil || !ready {
+		t.Fatal("SMS предыдущей сборки не перенесена с часов демо", err)
+	}
+}
