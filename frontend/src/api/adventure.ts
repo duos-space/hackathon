@@ -51,17 +51,18 @@ export type Command =
   | { action: 'reveal'; data: { offerId: string } }
   | { action: 'answer'; data: { pointId: string; answerIds: string[] } }
   | { action: 'start'; checkout: CheckoutTrip }
-  | { action: 'start'; demo: true }
-  | { action: 'advance' | 'finish' | 'restart' }
+  | { action: 'start'; demo: true; owner?: OwnerBinding }
+  | { action: 'advance' | 'finish' | 'restart' | 'back' }
 
 export const resultStage = {
-  search: 'offers', reveal: 'revealed', start: 'travelling', advance: 'travelling',
+  search: 'offers', back: 'offers', reveal: 'revealed', start: 'travelling', advance: 'travelling',
   answer: 'travelling', finish: 'finished', restart: 'form',
 } as const satisfies Record<Command['action'], Adventure['stage']>
 
 export function canSend(page: Adventure, command: Command) {
   switch (command.action) {
     case 'restart': return true
+    case 'back': return page.stage === 'revealed'
     case 'search': return page.stage === 'form' || page.stage === 'offers'
     case 'reveal': return page.stage === 'offers' &&
       page.offers.some(offer => offer.offerId === command.data.offerId)

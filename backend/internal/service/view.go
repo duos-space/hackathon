@@ -110,6 +110,25 @@ func (a Adventure) View(session model.Session) (View, error) {
 	if state.Stage != "travelling" && state.Stage != "finished" && (state.Position != 0 || state.Results != nil) {
 		return View{}, model.ErrInvalidState
 	}
+	if previous := state.PreviousOffers; previous != nil {
+		if state.Stage != "revealed" {
+			return View{}, model.ErrInvalidState
+		}
+		if _, err := savedOffers(v, previous); err != nil {
+			return View{}, err
+		}
+		found := false
+		for _, item := range previous.Envelopes {
+			offer, err := v.Offer(item.CatalogOfferID)
+			if err == nil && offer.RouteID == state.RouteID {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return View{}, model.ErrInvalidState
+		}
+	}
 	d := v.Dictionaries()
 	switch state.Stage {
 	case "form":

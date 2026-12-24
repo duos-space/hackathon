@@ -48,7 +48,10 @@ func TestProfileProjection(t *testing.T) {
 				t.Fatalf("заказ без расчета: %v", err)
 			}
 			first := view.Map.Points[0].ID
-			state.Stage = "travelling"
+			state, err = service.Start(model.Session{State: state})
+			if err != nil || state.PreviousOffers != nil {
+				t.Fatal("после старта нужно оставить только выбранный маршрут")
+			}
 			state.Position = 1
 			state.Results = map[string]model.TaskResult{first: {Result: "correct", Attempts: 2}}
 			trip.Session.State = state

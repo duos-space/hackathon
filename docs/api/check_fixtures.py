@@ -206,6 +206,17 @@ class Contract(unittest.TestCase):
         cities, moods, transports = ids("cities"), ids("moods"), ids("transports")
         self.assertLessEqual(set(dictionaries["originCityIds"]), cities)
         demo = fixture(PUT["requestBody"], "search")
+        without_mood = {name: value for name, value in demo.items() if name != "mood"}
+        validate(PUT["requestBody"], without_mood)
+        validate(PUT["requestBody"], {**demo, "mood": ""})
+        with self.assertRaises(ValidationError):
+            validate(PUT["requestBody"], {**demo, "mood": None})
+        saved = state("offers-3")
+        saved["search"]["mood"] = ""
+        check_state(saved)
+        del saved["search"]["mood"]
+        with self.assertRaises(ValidationError):
+            check_state(saved)
         for field in ("dateFrom", "dateTo"):
             with self.assertRaises(ValidationError):
                 validate(PUT["requestBody"], {**demo, field: "0000-12-24"})
@@ -759,6 +770,20 @@ class MVPContract(unittest.TestCase):
             for bad in (missing, {**missing, field: invalid}):
                 with self.assertRaises(ValidationError):
                     check_mvp(schema, dict(trip, itinerary=bad))
+
+    def test_trip_postcards(self):
+        schema = media(PATHS["/api/v1/trips"]["get"]["responses"]["200"])["schema"]
+        trip = {"tripId": "1", "destination": "Тула", "stage": "finished"}
+        cards = state("finished")["passport"]
+        check_mvp(schema, {"items": [trip]})
+        check_mvp(schema, {"items": [dict(trip, passport=cards)]})
+        staff_schema = media(PATHS["/api/v1/staff/trips"]["get"]["responses"]["200"])["schema"]
+        check_mvp(staff_schema, {"items": [trip]})
+        with self.assertRaises(ValidationError):
+            check_mvp(staff_schema, {"items": [dict(trip, passport=cards)]})
+        for invalid in (None, [{}], [cards[0]] * 6):
+            with self.assertRaises(ValidationError):
+                check_mvp(schema, {"items": [dict(trip, passport=invalid)]})
 
     def test_staff_access_channel(self):
         channel = MVP["x-staff-websocket"]

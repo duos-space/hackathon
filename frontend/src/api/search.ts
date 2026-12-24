@@ -36,6 +36,11 @@ function day(value: string) {
   return date.getTime() / 86_400_000
 }
 
+export function tripDays(dateFrom: string, dateTo: string) {
+  const days = day(dateTo) - day(dateFrom) + 1
+  return days > 0 ? days : undefined
+}
+
 export function validCities(ids: string[], cities: Choice[]) {
   return Array.isArray(ids) && new Set(ids).size === ids.length &&
     ids.every(id => cities.some(city => city.id === id))
@@ -52,6 +57,7 @@ export function searchErrors(search: Search, data: Dictionaries) {
 
   const options = { originCityId: origins(data), transport: data.transports, mood: data.moods }
   for (const name of ['originCityId', 'transport', 'mood'] as const) {
+    if (name === 'mood' && search.mood === '') continue
     if (!options[name].some(item => item.id === search[name])) errors[name] = 'Выберите вариант из списка.'
   }
 

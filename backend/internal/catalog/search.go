@@ -17,7 +17,7 @@ func (v *Version) ValidateSearch(s model.Search) map[string]string {
 	if !slices.ContainsFunc(d.Transports, func(c model.Choice) bool { return c.ID == s.Transport }) {
 		fields["transport"] = "Выберите транспорт из списка."
 	}
-	if !slices.ContainsFunc(d.Moods, func(c model.Choice) bool { return c.ID == s.Mood }) {
+	if s.Mood != "" && !slices.ContainsFunc(d.Moods, func(c model.Choice) bool { return c.ID == s.Mood }) {
 		fields["mood"] = "Выберите настроение из списка."
 	}
 	cities := ids{}

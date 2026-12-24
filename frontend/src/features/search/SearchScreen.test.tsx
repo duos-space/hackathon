@@ -16,6 +16,8 @@ beforeEach(() => {
 
 const searchButton = () => screen.getByRole('button', { name: 'Найти направления' })
 const budget = () => screen.getByLabelText('Бюджет на всех, ₽')
+const start = () => screen.getByLabelText('Начало поездки')
+const end = () => screen.getByLabelText('Конец поездки')
 const duration = () => screen.getByLabelText('Длительность, дней')
 
 function mockServer(state: object = form) {
@@ -46,17 +48,56 @@ it('позволяет заполнить и отправить анкету в�
   fireEvent.change(screen.getByLabelText('Начало поездки'), { target: { value: '2026-12-24' } })
   fireEvent.change(screen.getByLabelText('Конец поездки'), { target: { value: '2026-12-24' } })
   await user.type(budget(), '5000')
-  await user.type(screen.getByLabelText('В одну сторону, мин'), '90')
+  expect(screen.queryByLabelText('В одну сторону, мин')).toBeNull()
   await user.click(screen.getByRole('radio', { name: 'Прогулка' }))
   const search = {
     originCityId: 'tula', transport: 'bus', mood: 'walk', durationDays: 1,
-    dateFrom: '2026-12-24', dateTo: '2026-12-24', budgetRub: 5000, maxTravelMinutes: 90,
+    dateFrom: '2026-12-24', dateTo: '2026-12-24', budgetRub: 5000, maxTravelMinutes: Number.MAX_SAFE_INTEGER,
     adults: 1, children: 0, excludedCityIds: [], visitedCityIds: [],
   }
   request.mockResolvedValueOnce(Response.json({ ...empty, dictionaries: catalog, search }))
   await user.click(searchButton())
   expect(await screen.findByText('Подходящих направлений пока нет')).toBeVisible()
   expect(JSON.parse(request.mock.calls[1]![1].body)).toEqual({ ...search, revision: 0 })
+})
+
+it('пересчитывает дни по обеим датам и не отправляет обратный интервал', async () => {
+  const request = mockServer()
+  const user = await openDemo()
+  expect(duration()).toHaveAttribute('readonly')
+  expect(duration()).toHaveValue('3')
+  expect(start()).toHaveAttribute('max', demoRequest.dateTo)
+  expect(end()).toHaveAttribute('min', demoRequest.dateFrom)
+  fireEvent.change(end(), { target: { value: demoRequest.dateFrom } })
+  expect(start()).toHaveAttribute('max', demoRequest.dateFrom)
+  expect(duration()).toHaveValue('1')
+  fireEvent.change(start(), { target: { value: '2026-12-25' } })
+  expect(end()).toHaveAttribute('min', '2026-12-25')
+  expect(duration()).toHaveValue('2')
+  fireEvent.change(start(), { target: { value: '2026-12-29' } })
+  expect(start()).toBeInvalid()
+  expect(duration()).toHaveValue('')
+  await user.click(searchButton())
+  expect(request).toHaveBeenCalledTimes(1)
+  fireEvent.change(start(), { target: { value: '' } })
+  expect(duration()).toHaveValue('')
+  await user.click(screen.getByRole('button', { name: 'Заполнить демоанкету' }))
+  expect(duration()).toHaveValue('3')
+  expect(start()).toHaveAttribute('max', demoRequest.dateTo)
+})
+
+it('позволяет снять настроение, отправляет пересчитанные дни и восстанавливает выбор', async () => {
+  const search = { ...demoSearch, dateTo: demoSearch.dateFrom, durationDays: 1, mood: '' }
+  const request = mockServer().mockResolvedValueOnce(Response.json({ ...empty, search }))
+  const user = await openDemo()
+  expect(screen.getByLabelText('Открытия')).not.toBeRequired()
+  await user.click(screen.getByLabelText('Без предпочтений'))
+  fireEvent.change(end(), { target: { value: search.dateTo } })
+  await user.click(searchButton())
+  await user.click(await screen.findByRole('button', { name: 'Изменить условия' }))
+  expect(JSON.parse(request.mock.calls[1]![1].body)).toEqual({ ...search, revision: 0 })
+  expect(screen.getByLabelText('Без предпочтений')).toBeChecked()
+  expect(duration()).toHaveValue('1')
 })
 
 it('исправляет несколько полей и отправляет точный PUT без двойной записи', async () => {
@@ -66,13 +107,13 @@ it('исправляет несколько полей и отправляет �
   expect(request).toHaveBeenCalledWith('/api/v1/adventure',
     expect.objectContaining({ credentials: 'same-origin', cache: 'no-store' }))
   fireEvent.change(budget(), { target: { value: '0' } })
-  fireEvent.change(duration(), { target: { value: '4' } })
+  fireEvent.change(end(), { target: { value: '2026-12-25' } })
   await user.click(searchButton())
-  await waitFor(() => expect(duration()).toHaveFocus())
-  expect(duration()).toHaveAccessibleDescription(/Сократите поездку/)
+  await waitFor(() => expect(end()).toHaveFocus())
+  expect(end()).toHaveAccessibleDescription(/раньше начала/)
   expect(budget()).toHaveAttribute('aria-invalid', 'true')
   expect(request).toHaveBeenCalledTimes(1)
-  fireEvent.change(duration(), { target: { value: String(demoRequest.durationDays) } })
+  fireEvent.change(end(), { target: { value: demoRequest.dateTo } })
   fireEvent.change(budget(), { target: { value: String(demoRequest.budgetRub) } })
   await user.dblClick(searchButton())
   expect(request).toHaveBeenCalledTimes(2)
@@ -81,7 +122,7 @@ it('исправляет несколько полей и отправляет �
   expect(options).toMatchObject({
     method: 'PUT', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-Adventure-Generation': generation },
   })
-  expect(JSON.parse(options.body)).toEqual(demoRequest)
+  expect(JSON.parse(options.body)).toEqual({ ...demoRequest, maxTravelMinutes: Number.MAX_SAFE_INTEGER })
   expect(demoResult.dictionaries.catalogVersion).toBe(initialForm.dictionaries.catalogVersion)
   for (const offer of demoResult.offers) {
     expect(offer.priceRub).toBeLessThanOrEqual(demoRequest.budgetRub)
@@ -107,11 +148,11 @@ it('по Enter отправляет анкету и переводит фоку�
 it('не скрывает независимые ошибки при изменении начала поездки', async () => {
   mockServer()
   const user = await openDemo()
-  fireEvent.change(duration(), { target: { value: '0' } })
+  fireEvent.change(budget(), { target: { value: '0' } })
   fireEvent.change(screen.getByLabelText('Конец поездки'), { target: { value: '' } })
   await user.click(searchButton())
   fireEvent.change(screen.getByLabelText('Начало поездки'), { target: { value: '2026-12-23' } })
-  expect(duration()).toHaveAttribute('aria-invalid', 'true')
+  expect(budget()).toHaveAttribute('aria-invalid', 'true')
   expect(screen.getByLabelText('Конец поездки')).toHaveAttribute('aria-invalid', 'true')
 })
 
@@ -137,9 +178,12 @@ it('отображает 422 у полей, раскрывает выбор го
   })
 })
 
-it.each([0, 1, 2])('после перезагрузки с %i вариантами меняет только бюджет и использует свежую ревизию',
+it.each([0, 1, 2])('восстанавливает %i вариантов старой анкеты и отправляет новые условия без лимита времени',
   async count => {
-    const request = mockServer({ ...empty, offers: Array.from({ length: count }, (_, i) => offer(i)) })
+    const request = mockServer({
+      ...empty, search: { ...empty.search, maxTravelMinutes: 240 },
+      offers: Array.from({ length: count }, (_, i) => offer(i)),
+    })
       .mockResolvedValueOnce(Response.json({
         ...empty, revision: 2, offers: [offer(1)], search: { ...demoSearch, budgetRub: 6000 },
       }))
@@ -148,11 +192,14 @@ it.each([0, 1, 2])('после перезагрузки с %i вариантам
     await user.click(await screen.findByRole('button', { name: 'Изменить условия' }))
     expect(request).toHaveBeenCalledTimes(1)
     expect(budget()).toHaveValue('5999')
+    expect(screen.queryByLabelText('В одну сторону, мин')).toBeNull()
     await user.clear(budget())
     await user.type(budget(), '6000')
     await user.click(searchButton())
     expect(await screen.findByText('Найдено 1 направление')).toBeVisible()
-    expect(JSON.parse(request.mock.calls[1]![1].body)).toEqual({ ...demoSearch, budgetRub: 6000, revision: 1 })
+    expect(JSON.parse(request.mock.calls[1]![1].body)).toEqual({
+      ...demoSearch, budgetRub: 6000, revision: 1, maxTravelMinutes: Number.MAX_SAFE_INTEGER,
+    })
   })
 
 it('при потере ответа восстанавливает состояние чтением без повтора записи', async () => {

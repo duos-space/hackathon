@@ -5,6 +5,7 @@ import type { Postcard, Task } from '@/api/adventure'
 import { Button } from '@/components/ui/button'
 
 type Props = {
+  active: boolean
   task: Task
   card?: Postcard
   blocked: boolean
@@ -69,7 +70,7 @@ function OrderOptions({ options, onChange }: {
   )
 }
 
-export function PointTask({ task, card, blocked, answering, error, onEdit, recovery, onAnswer }: Props) {
+export function PointTask({ active, task, card, blocked, answering, error, onEdit, recovery, onAnswer }: Props) {
   const { type, question, options, attempts, result } = task
   const [selection, setSelection] = useState(() => type === 'order' ? options : [])
   const lastSubmit = useRef(-Infinity)
@@ -106,14 +107,15 @@ export function PointTask({ task, card, blocked, answering, error, onEdit, recov
     onAnswer(selection.map(option => option.id))
   }
 
+  // Пока пассажир перечитывает историю, сохраняем его выбор без скрытых полей.
+  if (!active) return null
+
   return (
-    <div className="mt-5 border-t border-slate-200 pt-4">
-      <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-sm font-semibold">
-        <span className="text-blue-800">Задание</span>
-        <span className="text-slate-600">Попыток: {attempts}</span>
-      </div>
+    <>
       <fieldset ref={controls} disabled={blocked} className="min-w-0">
-        <legend className="text-lg leading-tight font-bold">{question}</legend>
+        <Dialog.Description asChild>
+          <legend className="text-lg leading-tight font-bold">{question}</legend>
+        </Dialog.Description>
         {!card && (
           <>
             <p className="mt-1 mb-3 text-sm text-slate-600">{instructions[type]}</p>
@@ -165,6 +167,6 @@ export function PointTask({ task, card, blocked, answering, error, onEdit, recov
           <Button size="sm" variant={card ? 'default' : 'ghost'} className="grow">К маршруту</Button>
         </Dialog.Close>
       </div>
-    </div>
+    </>
   )
 }

@@ -34,6 +34,7 @@ func TestSearch(t *testing.T) {
 		{"budget", func(s *model.Search) { s.BudgetRub-- }, []int{9000, 6000}},
 		{"travel", func(s *model.Search) { s.MaxTravelMinutes-- }, []int{9000, 6000}},
 		{"group", func(s *model.Search) { s.Children = 0; s.Adults = 1 }, []int{3600, 2400, 4800}},
+		{"without mood", func(s *model.Search) { s.Mood = "" }, []int{9000, 6000, 12000}},
 		{"mood", func(s *model.Search) { s.Mood = "festive" }, []int{12000, 9000, 6000}},
 		{"filters", func(s *model.Search) {
 			s.ExcludedCityIDs = []string{"yaroslavl"}

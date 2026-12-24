@@ -15,7 +15,11 @@ export const test = base.extend({
     const url = new URL(process.env.E2E_URL)
     await context.route('**/*', route =>
       new URL(route.request().url()).origin === url.origin ? route.continue() : route.abort())
-    await context.routeWebSocket('**/*', socket => socket.close())
+    await context.routeWebSocket('**/*', socket => {
+      const target = new URL(socket.url())
+      if (target.host === url.host && target.pathname === '/api/v1/trip-events') socket.connectToServer()
+      else socket.close()
+    })
     await page.goto(new URL('?search', url).href)
     await expect(page.getByText('Цены и время в пути демонстрационные')).toBeVisible()
     await activate(button(page, 'Заполнить демоанкету'))
@@ -85,7 +89,7 @@ export async function search(page, prices = [9000, 6000, 12000]) {
 
 export async function reveal(page, index, mode) {
   const state = await search(page)
-  expect(state.search).toEqual(catalog.demo)
+  expect(state.search).toEqual({ ...catalog.demo, maxTravelMinutes: Number.MAX_SAFE_INTEGER })
   const offer = catalog.offers[index]
   const route = routes[index]
   const destination = cities[index]
@@ -109,7 +113,7 @@ export async function reveal(page, index, mode) {
   if (mode === 'restore') await page.reload()
   const ticket = page.locator('.route-ticket')
   if (pause) {
-    const start = button(page, 'Начать путешествие')
+    const start = button(page, 'Перейти к тестовой оплате')
     await expect(ticket).toHaveCSS('opacity', '0')
     if (test.info().project.use.hasTouch) {
       // Обычный tap ждал бы разблокировки кнопки.

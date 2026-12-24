@@ -446,5 +446,32 @@ func TestMySQLProfile(t *testing.T) {
 	if restored.Stage != "travelling" || restored.Position != 1 {
 		t.Fatal("прогресс старой поездки не восстановлен")
 	}
-	command(legacy, "advance", int(restored.Revision), 200)
+	var answered service.View
+	read(request(legacy, "POST", "/adventure/answer",
+		fmt.Sprintf(`{"revision":%d,"pointId":"t1","answerIds":["b"]}`, restored.Revision), "", 200), &answered)
+	if len(answered.Passport) != 1 || answered.Passport[0].PointID != "t1" {
+		t.Fatal("нет награды за ответ")
+	}
+	checkPassport := func(period string) {
+		t.Helper()
+		items := list(legacy, period)
+		if len(items) != 1 || items[0].ID != owner.TripID || len(items[0].Passport) != 1 ||
+			items[0].Passport[0] != answered.Passport[0] || len(list(two, period)) != 0 {
+			t.Fatal("в списке поездок потеряна открытка или видна чужая поездка")
+		}
+	}
+	checkPassport("current")
+	rev = int(answered.Revision)
+	for range 4 {
+		command(legacy, "advance", rev, 200)
+		rev++
+	}
+	command(legacy, "finish", rev, 200)
+	checkPassport("past")
+	exec("UPDATE accounts SET role='manager',permissions=JSON_ARRAY('view') WHERE id=?", two.id)
+	request(two, "GET", "/trips?period=past", "", "", 403)
+	staff := request(two, "GET", "/staff/trips?period=past", "", "", 200).Body.String()
+	if !strings.Contains(staff, owner.TripID) || strings.Contains(staff, `"passport"`) {
+		t.Fatal("служебный список должен показывать поездку без коллекции владельца")
+	}
 }

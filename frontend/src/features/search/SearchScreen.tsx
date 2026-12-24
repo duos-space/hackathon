@@ -33,7 +33,7 @@ function SearchStep({ page, busy, onSearch, ...selection }: Props) {
   return (
     <div ref={container}>
       {showOffers ? (
-        <Envelopes offers={page.offers} {...selection} onEdit={() => setEditing(true)} />
+        <Envelopes revision={page.revision} offers={page.offers} {...selection} onEdit={() => setEditing(true)} />
       ) : (
         <SearchForm data={page.dictionaries}
           initial={page.stage === 'offers' ? page.search : undefined}
@@ -94,7 +94,7 @@ export function SearchScreen({ client, session, aboutOpen, onStageChange }: {
       {!page && !warning && <p role="status">Загружаем условия поездки…</p>}
       {page && (
         searching ? (
-          <SearchStep key={[sessionVersion, page.dictionaries.catalogVersion, page.revision].join(':')}
+          <SearchStep generation={generation ?? ''} onReload={() => void client.load()} key={[sessionVersion, page.dictionaries.catalogVersion, page.revision].join(':')}
             page={page} busy={pending === 'search'} blocked={blocked}
             opening={pending === 'reveal' ? envelopeNumber : undefined}
             onReveal={offerId => client.send(page, { action: 'reveal', data: { offerId } })}
@@ -112,9 +112,11 @@ export function SearchScreen({ client, session, aboutOpen, onStageChange }: {
           <FinishedScreen page={page} blocked={blocked} restarting={pending === 'restart'}
             onRestart={() => client.send(page, { action: 'restart' })} />
         ) : demo ? (
-          <DemoRoute key={[sessionVersion, page.revision].join(':')}
-            blocked={blocked} starting={pending === 'start'}
-            onStart={() => void client.send(page, { action: 'start', demo: true })}>
+          generation && <DemoRoute key={[sessionVersion, generation, page.revision, session?.offlineBinding].join(':')}
+            selection={{ generation, revision: page.revision, destination: page.route.destination }}
+            signedIn={session?.role === 'user'} blocked={blocked} starting={pending === 'start'}
+            onStart={() => void client.send(page, { action: 'start', demo: true,
+              owner: session?.role === 'user' ? session : undefined })}>
             <RoutePreview route={page.route} envelopeNumber={envelopeNumber} demo />
           </DemoRoute>
         ) : (
@@ -122,11 +124,16 @@ export function SearchScreen({ client, session, aboutOpen, onStageChange }: {
             checkoutDraft={client.checkoutDraft} page={page} session={session} generation={generation} envelopeNumber={envelopeNumber}
             blocked={blocked} onReload={() => void client.load()}
             onStart={checkout => void client.send(page, { action: 'start', checkout })}
+            onBack={() => void client.send(page, { action: 'back' })}
             onRestart={() => client.send(page, { action: 'restart' })} />
         )
       )}
       {page && page.stage !== 'finished' && (page.stage !== 'revealed' || demo) && (
-        <div className="mt-4 flex justify-end">
+        <div className="mt-4 flex flex-wrap justify-end gap-3">
+          {page.stage === 'revealed' && <Button variant="outline" size="sm" disabled={blocked}
+            onClick={() => void client.send(page, { action: 'back' })}>
+            Назад к конвертам
+          </Button>}
           <RestartDialog key={page.revision} disabled={blocked}
             onOpenChange={open => setRestartSession(open ? sessionVersion : undefined)}
             onRestart={() => client.send(page, { action: 'restart' })}>

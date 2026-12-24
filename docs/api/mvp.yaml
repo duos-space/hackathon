@@ -404,6 +404,7 @@ paths:
     get:
       operationId: listTrips
       summary: Получить текущие поездки или историю владельца
+      description: Поездки содержат заработанные открытки в порядке точек маршрута. Если наград нет, поле passport отсутствует.
       parameters:
         - { $ref: '#/components/parameters/Cursor' }
         - { name: period, in: query, required: true, schema: { type: string, enum: [current, past] } }
@@ -675,6 +676,7 @@ paths:
     get:
       operationId: searchTrips
       summary: Найти поездки всех владельцев по праву view
+      description: В служебном списке поле passport отсутствует.
       parameters:
         - { $ref: '#/components/parameters/Cursor' }
         - { name: period, in: query, required: true, schema: { type: string, enum: [current, past] } }
@@ -684,7 +686,19 @@ paths:
           description: Актуальное состояние
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/Trips' }
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/Trips' }
+                  - type: object
+                    properties:
+                      items:
+                        type: array
+                        items:
+                          type: object
+                          not:
+                            required: [passport]
+                            properties:
+                              passport: {}
         '401': { $ref: '#/components/responses/Authentication' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '422': { $ref: './openapi.yaml#/components/responses/Invalid' }
@@ -1117,6 +1131,7 @@ components:
         stage: { type: string, enum: [revealed, travelling, finished] }
         orderId: { $ref: '#/components/schemas/Id' }
         orderStatus: { $ref: '#/components/schemas/OrderStatus' }
+        passport: { $ref: './openapi.yaml#/components/schemas/Passport' }
     Trips:
       type: object
       additionalProperties: false

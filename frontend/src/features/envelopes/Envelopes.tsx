@@ -4,15 +4,18 @@ import type { Offer } from '@/api/adventure'
 import type { Errors } from '@/api/search'
 import { Button } from '@/components/ui/button'
 import { EnvelopeFlap } from './EnvelopeFlap'
+import { PeekCity } from './PeekCity'
 import './envelopes.css'
 
 export type EnvelopeSelection = {
   blocked: boolean
+  generation: string
+  onReload: () => void
   opening?: number
   onReveal: (offerId: string) => Promise<Errors | undefined>
 }
 
-type Props = EnvelopeSelection & { offers: Offer[]; onEdit: () => void }
+type Props = EnvelopeSelection & { offers: Offer[]; revision: number; onEdit: () => void }
 
 function groupPrice(value: Offer['priceRub']) {
   if (typeof value === 'string') {
@@ -27,7 +30,7 @@ function duration(minutes: number) {
   return [hours && hours + ' ч', rest && rest + ' мин'].filter(Boolean).join(' ')
 }
 
-export function Envelopes({ offers, blocked, opening, onReveal, onEdit }: Props) {
+export function Envelopes({ offers, revision, generation, blocked, opening, onReload, onReveal, onEdit }: Props) {
   const [failed, setFailed] = useState(false)
   const error = useRef<HTMLParagraphElement>(null)
   const count = offers.length
@@ -49,7 +52,7 @@ export function Envelopes({ offers, blocked, opening, onReveal, onEdit }: Props)
       </h1>
       {count > 0 && <>
         <p className="envelope-prompt">
-          {count === 1 ? 'Откройте конверт, чтобы узнать город.' :
+          {count === 1 ? 'Откройте конверт, чтобы увидеть маршрут.' :
             'Выберите один конверт. Остальные останутся закрыты.'}
         </p>
         <p className="mt-1 text-sm text-blue-100">Цены и время в пути демонстрационные</p>
@@ -85,11 +88,13 @@ export function Envelopes({ offers, blocked, opening, onReveal, onEdit }: Props)
                   ? <><LoaderCircle className="animate-spin" size={19} aria-hidden="true" />Открываем конверт…</>
                   : <><MailOpen size={19} aria-hidden="true" />Открыть конверт</>}
               </Button>
+              <PeekCity key={generation + ':' + revision + ':' + blocked} number={i + 1}
+                offerId={offer.offerId} revision={revision} generation={generation} blocked={blocked} onReload={onReload} />
             </article>
           ))}
         </div>
       )}
-      {count < 3 && <p className="envelope-prompt">Попробуйте изменить даты, бюджет или время в пути и повторить поиск.</p>}
+      {count < 3 && <p className="envelope-prompt">Попробуйте изменить даты, бюджет или список городов и повторить поиск.</p>}
       <Button variant={count ? 'outline' : 'default'} disabled={blocked} onClick={onEdit}>
         <SlidersHorizontal size={18} aria-hidden="true" />Изменить условия
       </Button>

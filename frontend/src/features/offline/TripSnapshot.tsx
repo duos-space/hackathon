@@ -1,7 +1,8 @@
-import { BedDouble, ChevronDown, LockKeyhole, Mail, MapPin, TrainFront } from 'lucide-react'
+import { BedDouble, ChevronRight, LockKeyhole, Mail, MapPin, TrainFront } from 'lucide-react'
 import type { Journey } from '@/api/adventure'
 import type { Snapshot } from './snapshot'
 import winter from '../trip/winter-map.svg'
+import { SavedStory } from '../trip/Story'
 
 const statuses: Record<string, string> = {
   draft: 'Черновик', reserved: 'Забронировано', paying: 'Оплата', issuing: 'Оформление',
@@ -11,7 +12,6 @@ const statuses: Record<string, string> = {
 function status(value: string) {
   return Object.hasOwn(statuses, value) ? statuses[value] : 'Статус неизвестен'
 }
-const results = { correct: 'Верно', incorrect: 'Неверно', unanswered: 'Нет ответа' }
 const rubles = new Intl.NumberFormat('ru-RU')
 function price(kopecks: number) {
   const rest = kopecks % 100
@@ -75,23 +75,18 @@ function Stops({ page }: { page: Journey }) {
         const title = <span className="flex-1 font-semibold">{i + 1}. {name}</span>
         return (
           <li key={pointId} aria-current={current ? 'step' : undefined}>
-            {i < page.position && task ? (
-              <details className="group">
-                <summary className="flex cursor-pointer items-center gap-2 py-3">
+            {i < page.position && task && story ? (
+              <SavedStory name={name} story={story} task={task} trigger={
+                <button className="flex w-full cursor-pointer items-center gap-2 py-3 text-left">
                   {title}
                   {current && <span className="rounded-lg bg-primary px-2 text-sm">Здесь</span>}
                   {card && <Mail size={18} aria-label="Открытка получена" className="shrink-0 text-emerald-800" />}
-                  <ChevronDown className="shrink-0 group-open:rotate-180" size={18} aria-hidden="true" />
-                </summary>
-                <div className="space-y-2 rounded-xl bg-blue-50 p-4 text-sm">
-                  <p>{story}</p>
-                  <p className="font-semibold">{task.question}</p>
-                  <ul className="list-disc pl-5">{task.options.map(o => <li key={o.id}>{o.text}</li>)}</ul>
-                  <p>{results[task.result]} · Попыток {task.attempts}</p>
-                  {card?.imagePath.startsWith('data:image/svg+xml;base64,') &&
-                    <img src={card.imagePath} alt={card.title || name} className="w-full rounded-xl" />}
-                </div>
-              </details>
+                  <ChevronRight className="shrink-0" size={18} aria-hidden="true" />
+                </button>
+              }>
+                {card?.imagePath.startsWith('data:image/svg+xml;base64,') &&
+                  <img src={card.imagePath} alt={card.title || name} className="mt-2 w-full rounded-xl" />}
+              </SavedStory>
             ) : (
               <div className="flex items-center gap-2 py-3 text-slate-600">
                 {title}<LockKeyhole size={16} aria-label="История закрыта" />

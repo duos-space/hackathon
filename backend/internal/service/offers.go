@@ -79,6 +79,9 @@ func ranked(v *catalog.Version, s model.Search) []model.CatalogOffer {
 	offers := slices.DeleteFunc(v.Offers(), func(o model.CatalogOffer) bool {
 		return !catalog.Eligible(s, o, v.DestinationID(o.RouteID))
 	})
+	if s.Mood == "" {
+		return offers
+	}
 	// При равенстве сохраняем порядок каталога. Один город может иметь разные настроения.
 	slices.SortStableFunc(offers, func(a, b model.CatalogOffer) int {
 		if (a.Mood == s.Mood) == (b.Mood == s.Mood) {
@@ -127,7 +130,7 @@ func (a Adventure) Reveal(session model.Session, id string) (model.State, error)
 			if err != nil {
 				return model.State{}, err
 			}
-			next := model.State{Stage: "revealed", RouteID: o.RouteID}
+			next := model.State{Stage: "revealed", RouteID: o.RouteID, PreviousOffers: session.State.Selection}
 			if e.Trip != nil {
 				next.Chosen = &model.Selection{WithQuotes: true, Search: session.State.Selection.Search, Envelopes: []model.Envelope{e}}
 			}

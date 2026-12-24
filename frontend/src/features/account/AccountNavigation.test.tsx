@@ -33,6 +33,7 @@ it.each([
   ['manager', '/trips/current/trip-01'],
   ['supervisor', '/trips/past/trip-01'],
   ['manager', '/travellers'],
+  ['manager', '/postcards'],
   ['supervisor', '/trips'],
 ])('направляет сотрудника %s с прямой ссылки %s в служебный раздел без чтения личных данных', async (role, path) => {
   const calls = open('/#' + path, url => url === '/session' ? session(role) : unavailable())
@@ -41,6 +42,7 @@ it.each([
   expect(screen.getByRole('button', { name: 'Выйти' })).toBeEnabled()
   expect(screen.queryByRole('button', { name: 'Мои поездки' })).toBeNull()
   expect(screen.queryByRole('button', { name: 'Путешественники' })).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Открытки' })).toBeNull()
   expect(calls.mock.calls.map(([url]) => url).filter(url => url !== '/health')).toEqual(['/api/v1/session'])
 })
 
@@ -140,4 +142,31 @@ it('запоздалое удаление после смены раздела �
   expect(await screen.findByLabelText(/Демо Б/)).toBeChecked()
   expect(screen.queryByLabelText(/Демо А/)).toBeNull()
   expect(screen.getByText('Выбрано путешественников - 1')).toBeVisible()
+})
+
+it('открывает личную коллекцию в аккаунте и ведет в поездку выбранного периода', async () => {
+  const user = userEvent.setup()
+  const calls = open('/#/profile', url => {
+    if (url === '/session') return session()
+    if (url === '/trips?period=current') return Response.json({ items: [] })
+    if (url === '/trips?period=past') return Response.json({ items: [{
+      tripId: 'trip-7', stage: 'finished', destination: 'Тула',
+      passport: [{ pointId: 't1', title: 'Город за стежком', imagePath: '/postcards/t1.svg' }],
+    }] })
+    return unavailable()
+  })
+  await user.click(await screen.findByRole('button', { name: 'Открытки' }))
+  expect(location.hash).toBe('#/postcards')
+  expect(await screen.findByText('Город за стежком')).toBeVisible()
+  expect(calls.mock.calls.filter(([url]) => url.includes('/trips'))).toHaveLength(2)
+  await user.click(screen.getByRole('button', { name: /Тула.*Открыть поездку/ }))
+  expect(location.hash).toBe('#/trips/past/trip-7')
+  expect(await screen.findByRole('button', { name: 'К списку поездок' })).toBeVisible()
+})
+
+it('показывает пустую коллекцию по прямой ссылке без поездок', async () => {
+  open('/#/postcards', url => url === '/session' ? session() : Response.json({ items: [] }))
+  expect(await screen.findByText(/Выполняйте задания/)).toBeVisible()
+  expect(screen.getByText(/В прошедших поездках пока нет открыток/)).toBeVisible()
+  expect(screen.queryByRole('alert')).toBeNull()
 })

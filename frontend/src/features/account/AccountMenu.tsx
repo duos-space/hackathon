@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button'
 import type { useAccount } from './useAccount'
 import { Travellers } from './Travellers'
 import { Trips } from './Trips'
+import { Postcards } from './Postcards'
 import './account.css'
 
 type Account = ReturnType<typeof useAccount>
@@ -43,12 +44,15 @@ function Login({ account }: { account: Account }) {
   )
 }
 
-const sections = { '/profile': 'Профиль', '/travellers': 'Путешественники', '/trips': 'Мои поездки' }
+const sections = {
+  '/profile': 'Профиль', '/travellers': 'Путешественники', '/trips': 'Мои поездки', '/postcards': 'Открытки',
+}
 const roles = { user: 'Путешественник', manager: 'Менеджер', supervisor: 'Супервайзер' }
 
 function sectionFor(path: string, role: keyof typeof roles): keyof typeof sections {
   if (role !== 'user') return '/profile'
-  return path.startsWith('/trips') ? '/trips' : path === '/travellers' ? path : '/profile'
+  if (path === '/travellers' || path === '/postcards') return path
+  return path.startsWith('/trips') ? '/trips' : '/profile'
 }
 
 function tripFromPath(path: string) {
@@ -88,6 +92,10 @@ function Personal({ account }: { account: Account }) {
     {section === '/travellers' &&
       <Travellers key={listVersion} selected={selected} onSelect={setSelected} disabled={busy}
         onLateSave={() => setListVersion(version => version + 1)} />}
+    {section === '/postcards' &&
+      <fieldset className="min-w-0" disabled={busy}>
+        <Postcards navigate={navigate} />
+      </fieldset>}
     {section === '/trips' &&
       <fieldset className="min-w-0" disabled={busy}>
         <Trips key={path} owner={session} tripId={tripFromPath(path)} navigate={navigate} recovery={account.gameRecovery}

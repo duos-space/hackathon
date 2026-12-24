@@ -19,6 +19,8 @@ COPY backend/internal/ internal/
 RUN CGO_ENABLED=0 go build -trimpath -o /server ./cmd/server
 
 FROM scratch
+ARG VITE_MODE=production
+ENV ADVENTURE_MODE=$VITE_MODE
 WORKDIR /app/backend
 COPY --from=server /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=server /server ./server
