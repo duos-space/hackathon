@@ -1,8 +1,25 @@
 import { useCallback, useEffect, useEffectEvent, useRef, useState, useSyncExternalStore } from 'react'
+import { copyRevision, ownerKey } from '@/features/offline/storage'
 import type { createAdventureClient } from '@/api/client'
-import { AccountError, accountRequest, clearRequests, deadline, GameSessionRequired, readSession, sameSession, segment, type Session } from './client'
+import { AccountError, accountRequest, clearRequests, deadline, GameSessionRequired, LoginTaken, readSession, sameSession, segment, type Session } from './client'
 
 export type Game = ReturnType<typeof createAdventureClient>
+
+// Храним только публичную метку привязки. Она не дает доступа к API.
+const logoutKey = 'tutu:account:logout'
+
+function pendingLogout() {
+  try { return localStorage.getItem(logoutKey) } catch { return null }
+}
+
+function markLogout(binding: string | null) {
+  try {
+    if (binding) localStorage.setItem(logoutKey, binding)
+    else localStorage.removeItem(logoutKey)
+  } catch {
+    // Если браузер запретил хранилище, блокировка действует в памяти страницы.
+  }
+}
 
 function invalidateAccess() {
   window.dispatchEvent(new Event('account-expired'))
@@ -21,7 +38,9 @@ export function useAccount(game: Game, search: boolean, leaveCopy?: () => void) 
   const [sending, setSending] = useState(false)
   const busy = checking || sending
   const [error, setError] = useState('')
-  const [logoutState, setLogoutState] = useState<'idle' | 'pending' | 'failed'>('idle')
+  const [logoutState, setLogoutState] = useState<'idle' | 'pending' | 'failed'>(() => pendingLogout() ? 'pending' : 'idle')
+  const leavingBinding = useRef<string | null>(null)
+  const returnTrip = useRef<{ accountId: string; path: string } | undefined>(undefined)
   const channel = useRef<BroadcastChannel | null>(null)
   const owner = useRef<Session | undefined>(undefined)
   const operation = useRef(0)
@@ -36,9 +55,13 @@ export function useAccount(game: Game, search: boolean, leaveCopy?: () => void) 
     }
     // Проверяем оба срока только после учета уже подтвержденной активности.
     if (deadline(next) <= Date.now()) throw new AccountError(401)
+    // Даже после сбоя чтения профиля в этой вкладке может оставаться открытая копия.
+    const saved = copyRevision()
+    if (saved && !saved.startsWith(ownerKey(next))) window.dispatchEvent(new Event('offline-owner-changed'))
+    game.checkoutDraft.confirmOwner(next)
     owner.current = next
     setSession(next)
-  }, [])
+  }, [game])
 
   const navigate = useCallback((next: string) => {
     const url = location.pathname + location.search + (next ? '#' + next : '')
@@ -47,7 +70,7 @@ export function useAccount(game: Game, search: boolean, leaveCopy?: () => void) 
     setPath(next)
   }, [])
 
-  const forget = useCallback(() => {
+  const forget = useCallback((keepDraft = false) => {
     operation.current++
     verification.current = undefined
     clearRequests()
@@ -55,11 +78,17 @@ export function useAccount(game: Game, search: boolean, leaveCopy?: () => void) 
     setSession(undefined)
     setSending(false)
     setChecking(false)
-    game.forget()
+    game.forget(keepDraft)
   }, [game])
 
   const expire = useCallback(() => {
     if (!owner.current) return
+    const { accountId, tripId } = owner.current
+    const stage = game.getSnapshot().adventure?.stage
+    if (search && !route() && tripId && stage && stage !== 'form' && stage !== 'offers') {
+      const period = stage === 'finished' ? 'past' : 'current'
+      returnTrip.current = { accountId, path: '/trips/' + period + '/' + segment(tripId) }
+    }
     forget()
     setError('Срок входа истек. Войдите снова.')
     if (!route()) navigate('/account')
@@ -71,10 +100,20 @@ export function useAccount(game: Game, search: boolean, leaveCopy?: () => void) 
     if (verification.current) return verification.current
     const id = operation.current
     const atRequest = owner.current
+    const leaving = pendingLogout()
     setChecking(true)
     if (!owner.current) setError('')
     const check = readSession().then(next => {
       if (id !== operation.current) return
+      if (leaving) {
+        if (leaving === next.offlineBinding) {
+          leavingBinding.current = leaving
+          setLogoutState('failed')
+          return
+        }
+        markLogout(null)
+        setLogoutState('idle')
+      }
       const previous = owner.current
       if (previous && !sameSession(previous, next)) {
         forget()
@@ -84,8 +123,15 @@ export function useAccount(game: Game, search: boolean, leaveCopy?: () => void) 
       acceptSession(next, atRequest)
     }).catch(e => {
       if (id !== operation.current) return
+      game.checkoutDraft.clear()
       if (e instanceof AccountError && e.status === 401) {
-        if (owner.current) invalidateAccess()
+        if (leaving) {
+          markLogout(null)
+          setLogoutState('idle')
+        }
+        if (owner.current || copyRevision()) invalidateAccess()
+      } else if (leaving) {
+        setLogoutState('failed')
       } else {
         // Ошибка сети закрывает личный раздел, но не отзывает действующую офлайн-копию.
         if (owner.current) expire()
@@ -110,20 +156,34 @@ export function useAccount(game: Game, search: boolean, leaveCopy?: () => void) 
 
   useEffect(() => {
     const sync = () => setPath(route())
+    function offlineSession(event: Event) {
+      const binding = (event as CustomEvent<string | null>).detail
+      if (owner.current && binding !== ownerKey(owner.current)) expire()
+    }
     const changed = () => {
+      returnTrip.current = undefined
       forget()
       setLogoutState('idle')
       void restore()
       if (search) void game.load()
     }
-    const show = (event: PageTransitionEvent) => { if (event.persisted && !resumeLogout()) changed() }
+    function hide(event: PageTransitionEvent) { forget(event.persisted) }
+    function show(event: PageTransitionEvent) {
+      if (!event.persisted || resumeLogout()) return
+      // Черновик из кеша можно сверять только после проверки текущего входа.
+      const id = operation.current
+      void restore().then(() => {
+        if (search && id === operation.current) void game.load()
+      })
+    }
     const bus = typeof BroadcastChannel === 'function' ? new BroadcastChannel('tutu:account') : null
     channel.current = bus
     if (bus) bus.onmessage = changed
     window.addEventListener('pageshow', show)
-    window.addEventListener('pagehide', forget)
+    window.addEventListener('pagehide', hide)
     window.addEventListener('hashchange', sync)
     window.addEventListener('account-expired', expire)
+    window.addEventListener('offline-session', offlineSession)
     let active = true
     queueMicrotask(() => { if (active) void restore() })
     return () => {
@@ -131,9 +191,10 @@ export function useAccount(game: Game, search: boolean, leaveCopy?: () => void) 
       clearRequests()
       bus?.close()
       window.removeEventListener('pageshow', show)
-      window.removeEventListener('pagehide', forget)
+      window.removeEventListener('pagehide', hide)
       window.removeEventListener('hashchange', sync)
       window.removeEventListener('account-expired', expire)
+      window.removeEventListener('offline-session', offlineSession)
     }
   }, [expire, forget, game, restore, search])
 
@@ -195,7 +256,7 @@ export function useAccount(game: Game, search: boolean, leaveCopy?: () => void) 
       await action(id)
     } catch (e) {
       if (id !== operation.current) return
-      if (e instanceof GameSessionRequired || (e instanceof AccountError && e.status === 409)) {
+      if (e instanceof GameSessionRequired || (e instanceof AccountError && e.status === 409 && !(e instanceof LoginTaken))) {
         await restore()
         if (id !== operation.current) return
         if (e instanceof GameSessionRequired) game.forget()
@@ -208,10 +269,12 @@ export function useAccount(game: Game, search: boolean, leaveCopy?: () => void) 
     }
   }
 
-  function login(register: boolean, login: string, password: string) {
+  function login(register: boolean, login: string, password: string, withoutGame = false) {
     return perform(async id => {
       const version = game.version()
-      if (search && !version) {
+      const skip = withoutGame && game.getSnapshot().warning && !game.getSnapshot().pending
+      if (withoutGame && !skip) throw new Error('Состояние игры изменилось. Проверьте выбор перед входом.')
+      if (search && !version && !skip) {
         await game.load()
         throw new Error('Проверьте состояние игры и повторите вход.')
       }
@@ -223,6 +286,9 @@ export function useAccount(game: Game, search: boolean, leaveCopy?: () => void) 
       })
       if (id !== operation.current) return
       acceptSession(next)
+      const target = returnTrip.current
+      returnTrip.current = undefined
+      if (target?.accountId === next.accountId && route() === '/account') navigate(target.path)
       // Поздний 401 от гостевого оформления не должен закрыть новый вход.
       clearRequests()
       channel.current?.postMessage('changed')
@@ -231,12 +297,30 @@ export function useAccount(game: Game, search: boolean, leaveCopy?: () => void) 
   }
 
   async function logout() {
+    const retry = logoutState === 'failed'
+    if (!retry && owner.current) {
+      leavingBinding.current = owner.current.offlineBinding
+      markLogout(owner.current.offlineBinding)
+    }
+    returnTrip.current = undefined
     forget()
     invalidateAccess()
     const id = operation.current
     setLogoutState('pending')
     setError('')
     try {
+      if (retry) {
+        // За время сбоя в другой вкладке могли войти с новой cookie.
+        const current = await readSession()
+        if (id !== operation.current) return
+        if (current.offlineBinding !== (leavingBinding.current ?? pendingLogout())) {
+          markLogout(null)
+          leavingBinding.current = null
+          setLogoutState('idle')
+          acceptSession(current)
+          return
+        }
+      }
       await accountRequest('/session', { method: 'DELETE' })
     } catch (e) {
       if (id !== operation.current) return
@@ -246,6 +330,8 @@ export function useAccount(game: Game, search: boolean, leaveCopy?: () => void) 
       }
     }
     if (id !== operation.current) return
+    markLogout(null)
+    leavingBinding.current = null
     setLogoutState('idle')
     channel.current?.postMessage('changed')
     navigate('')
@@ -266,6 +352,10 @@ export function useAccount(game: Game, search: boolean, leaveCopy?: () => void) 
       // Ответ команды может прийти раньше проверки при возвращении во вкладку.
       if (verification.current) await verification.current
       if (id !== operation.current) return
+      if (owner.current) {
+        owner.current = { ...owner.current, tripId }
+        setSession(owner.current)
+      }
       if (!search) location.assign('?search')
       else {
         game.forget()

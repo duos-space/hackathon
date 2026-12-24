@@ -21,6 +21,7 @@ type Summary = {
   tripId: string
   destination: string
   stage: Journey['stage']
+  orderId?: string
   orderStatus?: keyof typeof orderStatus
 }
 type Page = { items: Summary[]; nextCursor?: string }
@@ -52,6 +53,7 @@ export function Trips({ owner, tripId, period, navigate, onResume, recovery }: P
         const data = await accountRequest<Page>('/trips?' + params, { signal })
         if (!Array.isArray(data.items) || !data.items.every(item =>
           segment(item.tripId) && isText(item.destination) && Object.hasOwn(stages, item.stage) &&
+          (item.orderId === undefined || isText(item.orderId)) &&
           (item.orderStatus === undefined || Object.hasOwn(orderStatus, item.orderStatus))) ||
           (data.nextCursor !== undefined && (!isText(data.nextCursor) || data.nextCursor === cursor))) {
           throw new Error()
@@ -91,6 +93,7 @@ export function Trips({ owner, tripId, period, navigate, onResume, recovery }: P
               onClick={() => navigate('/trips/' + period + '/' + segment(item.tripId))}>
               <span>
                 <strong className="block text-lg">{item.destination}</strong>
+                {item.orderId && <span className="block">Заказ № {item.orderId}</span>}
                 {item.orderStatus === 'cancelled' ? orderStatus.cancelled : stages[item.stage]}
                 {item.orderStatus && item.orderStatus !== 'cancelled' && ' · ' + orderStatus[item.orderStatus]}
               </span>

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import { isText } from '@/api/adventure'
 import { accountRequest, segment } from './client'
 
@@ -26,9 +26,10 @@ async function loadPage(cursor?: string, signal?: AbortSignal) {
   return page
 }
 
-export function Travellers({ selected, onSelect, disabled }: {
+export function Travellers({ selected, onSelect, disabled, onLateSave }: {
   selected: string[]
-  onSelect: (ids: string[]) => void
+  onSelect: Dispatch<SetStateAction<string[]>>
+  onLateSave: () => void
   disabled: boolean
 }) {
   const [page, setPage] = useState<Page>({ items: [] })
@@ -37,8 +38,10 @@ export function Travellers({ selected, onSelect, disabled }: {
   const [busy, setBusy] = useState(true)
   const [error, setError] = useState('')
   const [refresh, setRefresh] = useState(0)
+  const mounted = useRef(false)
 
   useEffect(() => {
+    mounted.current = true
     const controller = new AbortController()
     const signal = controller.signal
     loadPage(undefined, signal).then(result => {
@@ -46,7 +49,10 @@ export function Travellers({ selected, onSelect, disabled }: {
     }).catch(e => {
       if (!signal.aborted) setError(e.message)
     }).finally(() => { if (!signal.aborted) setBusy(false) })
-    return () => controller.abort()
+    return () => {
+      mounted.current = false
+      controller.abort()
+    }
   }, [refresh])
 
   async function run(work: () => Promise<void>) {
@@ -91,7 +97,9 @@ export function Travellers({ selected, onSelect, disabled }: {
         setPage({ ...page, items: id ? page.items.map(item => item.travellerId === id ? person : item)
           : [person, ...page.items.filter(item => item.travellerId !== person.travellerId)] })
       }
-      if (id) onSelect(selected.filter(value => value !== id))
+      if (id) onSelect(current => current.filter(value => value !== id))
+      // В новом разделе список мог загрузиться до завершения старой записи.
+      if (!mounted.current) onLateSave()
       setAction(undefined)
     })
   }

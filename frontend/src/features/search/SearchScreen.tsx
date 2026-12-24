@@ -115,7 +115,7 @@ export function SearchScreen({ client, session, aboutOpen, onSearchActive }: {
           </DemoRoute>
         ) : (
           generation && <CheckoutScreen key={[sessionVersion, readVersion, page.revision].join(':')}
-            page={page} session={session} generation={generation} envelopeNumber={envelopeNumber}
+            checkoutDraft={client.checkoutDraft} page={page} session={session} generation={generation} envelopeNumber={envelopeNumber}
             blocked={blocked} onReload={() => void client.load()}
             onStart={() => void client.send(page, { action: 'start' })}
             onRestart={() => client.send(page, { action: 'restart' })} />

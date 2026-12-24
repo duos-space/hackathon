@@ -96,6 +96,7 @@ export function OfflineBoundary({ children, offline }: { children: ReactNode; of
     const account = typeof BroadcastChannel === 'function' ? new BroadcastChannel('tutu:account') : null
     if (account) account.onmessage = logout
     window.addEventListener('account-expired', logout)
+    window.addEventListener('offline-owner-changed', logout)
     window.addEventListener('offline-files-revoked', revoked)
     window.addEventListener('offline', disconnect)
     window.addEventListener('online', refresh)
@@ -107,6 +108,7 @@ export function OfflineBoundary({ children, offline }: { children: ReactNode; of
       pending.current?.abort()
       account?.close()
       window.removeEventListener('account-expired', logout)
+      window.removeEventListener('offline-owner-changed', logout)
       window.removeEventListener('offline-files-revoked', revoked)
       window.removeEventListener('offline', disconnect)
       window.removeEventListener('online', refresh)

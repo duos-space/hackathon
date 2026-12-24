@@ -48,6 +48,13 @@ export class GameSessionRequired extends AccountError {
   }
 }
 
+export class LoginTaken extends AccountError {
+  constructor() {
+    super(409)
+    this.message = 'Логин занят. Выберите другой логин или войдите в аккаунт.'
+  }
+}
+
 // Все запросы предыдущего владельца утрачивают силу одновременно.
 let scope = new AbortController()
 export function accountSignal() {
@@ -76,6 +83,11 @@ export async function accountRequest<T>(
       ...options, headers, signal, credentials: 'same-origin', cache: 'no-store', redirect: 'error',
     })
     signal.throwIfAborted()
+    if (path === '/accounts' && response.status === 409) {
+      const problem = await response.json().catch(() => null)
+      signal.throwIfAborted()
+      if (problem?.code === 'key_conflict') throw new LoginTaken()
+    }
     if (response.status === 401 && !login) {
       // Продолжение требует обе cookie. Остальные личные запросы требуют только вход.
       if (path.endsWith('/resume') && options.method === 'POST') {
@@ -101,5 +113,6 @@ export async function readSession(path = '/session', options?: RequestInit) {
   if (![data.accountId, data.displayName, data.offlineBinding].every(isText) ||
       !['user', 'manager', 'supervisor'].includes(data.role) ||
       !Number.isFinite(deadline(data))) throw new AccountError(0)
+  if (data.tripId !== undefined) segment(data.tripId)
   return data
 }

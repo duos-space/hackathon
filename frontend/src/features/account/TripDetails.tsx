@@ -1,10 +1,13 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { readOriginal } from '@/api/original'
 import { isText } from '@/api/adventure'
-import { kinds as titles, type Order as OfflineOrder, type Original as FileInfo } from '@/features/offline/snapshot'
+import type { Order as CheckoutOrder } from '@/api/order'
+import { date } from '@/features/checkout/rules'
+import { kinds as titles, permitted, type Order as OfflineOrder, type Original as FileInfo } from '@/features/offline/snapshot'
 import { copyRevision } from '@/features/offline/storage'
 import { revokeUnavailableFiles } from '@/features/offline/sync'
 import { AccountError, accountRequest, segment, type Session } from './client'
+import { watchDocument } from './documentRevocation'
 
 export const orderStatus = {
   draft: 'Черновик заказа', reserved: 'Забронировано', paying: 'Ожидается оплата',
@@ -20,6 +23,11 @@ const refundStatus = {
   failed: 'Возврат не прошел', confirmed: 'Возврат подтвержден',
 }
 const serviceHistory = { ...serviceStatus, partially_used: 'Билет использован частично' }
+const payments = {
+  pending: 'Ожидаем оплату', checking: 'Проверяем оплату', failed: 'Оплата отклонена',
+  confirmed: 'Оплата подтверждена', refund_pending: 'Возврат в обработке',
+  partially_refunded: 'Частичный возврат', refunded: 'Оплата возвращена',
+}
 const orderHistory = {
   ...orderStatus,
   payment_confirmed: 'Оплата подтверждена', payment_failed: 'Оплата отклонена',
@@ -32,13 +40,14 @@ const orderHistory = {
 }
 type Owner = Pick<Session, 'accountId' | 'offlineBinding'>
 const accessModes = ['boarding', 'early', 'immediate', 'voucher'] as const
-type Order = Omit<OfflineOrder, 'status' | 'services'> & {
+type Order = Omit<OfflineOrder, 'status' | 'services'> & Pick<CheckoutOrder, 'payment' | 'notifications' | 'readiness'> & {
   status: keyof typeof orderStatus
   passengers: { passengerId: string; displayName: string }[]
   services: {
     serviceId: string
     tariff: string
     verification: string
+    checkedAt?: string
     details: { passengerId: string } | { property: string; guestIds: string[] }
     status: keyof typeof serviceStatus
     access: typeof accessModes[number]
@@ -53,16 +62,21 @@ const rubles = new Intl.NumberFormat('ru-RU', { style: 'currency', currency: 'RU
 const amount = (kopecks: number) => rubles.formatToParts(BigInt(kopecks) / 100n)
   .map(part => part.type === 'fraction' ? String(kopecks % 100).padStart(2, '0') : part.value).join('')
 const money = (value: number) => Number.isSafeInteger(value) && value >= 0
+const time = (value: string) => isText(value) && Number.isFinite(Date.parse(value))
 
 function validOrder(data: Order) {
   return Object.hasOwn(orderStatus, data.status) &&
-    [data.paidKopecks, data.refundedKopecks, data.quote.totalKopecks].every(money) && data.quote.totalKopecks > 0 &&
+    [data.paidKopecks, data.refundedKopecks, data.balanceKopecks, data.quote.totalKopecks].every(money) &&
+    data.quote.totalKopecks > 0 && data.balanceKopecks === data.paidKopecks - data.refundedKopecks &&
+    (data.payment === undefined || Object.hasOwn(payments, data.payment.status)) &&
+    data.notifications.every(n => isText(n.eventId) && isText(n.status) && isText(n.action) && time(n.occurredAt)) &&
+    Array.isArray(data.readiness.reasons) &&
     data.quote.lines.every(line => isText(line.serviceId) && money(line.totalKopecks)) &&
     data.passengers.every(p => isText(p.passengerId) && isText(p.displayName)) &&
     data.services.every(s => isText(s.serviceId) && Object.hasOwn(serviceStatus, s.status) &&
       ['pending', 'valid', 'invalid', 'unknown'].includes(s.verification) &&
       accessModes.includes(s.access) && (s.caseId === undefined || isText(s.caseId)) &&
-      (s.nextRetryAt === undefined || (isText(s.nextRetryAt) && Number.isFinite(Date.parse(s.nextRetryAt)))) &&
+      (s.checkedAt === undefined || time(s.checkedAt)) && (s.nextRetryAt === undefined || time(s.nextRetryAt)) &&
       ('property' in s.details ? isText(s.details.property) && Array.isArray(s.details.guestIds) &&
         s.details.guestIds.every(isText) : isText(s.details.passengerId))) &&
     data.refunds.every(r => isText(r.refundId) && r.serviceIds.every(isText) &&
@@ -71,7 +85,7 @@ function validOrder(data: Order) {
     data.documents.every(d => segment(d.documentId) && Object.hasOwn(titles, d.kind) &&
       data.services.some(s => s.serviceId === d.serviceId) &&
       isText(d.passengerId) && Number.isSafeInteger(d.version) && d.version > 0 &&
-      isText(d.checkedAt) && Number.isFinite(Date.parse(d.checkedAt)))
+      time(d.checkedAt))
 }
 
 type Props = { owner: Owner; tripId: string; orderId: string; earlyDisclosure: boolean; children: ReactNode }
@@ -96,7 +110,7 @@ export function OrderDetails({ owner, tripId, orderId, earlyDisclosure, children
         if (rechecking) throw new Error()
         return load(true)
       }
-      setOrder(data)
+      setOrder({ ...data, documents: permitted(data) })
     }
     load().catch(() => { if (!signal.aborted) setFailed(true) })
     return () => controller.abort()
@@ -117,17 +131,27 @@ export function OrderDetails({ owner, tripId, orderId, earlyDisclosure, children
       <section className="account-card space-y-3">
         <h3 className="text-xl font-bold">Заказ {orderId} · {orderStatus[order.status]}</h3>
         <p>Стоимость {amount(order.quote.totalKopecks)} · Оплачено {amount(order.paidKopecks)}</p>
-        {order.services.map(({ serviceId, status, caseId, nextRetryAt }) => {
+        {order.payment && <p>{payments[order.payment.status]}</p>}
+        {order.readiness.reasons.includes('verification_failed') &&
+          <p role="alert">Проверка документов не пройдена. Проверьте статус услуг перед поездкой.</p>}
+        {order.services.map(({ serviceId, status, caseId, nextRetryAt, verification, checkedAt }) => {
           const line = order.quote.lines.find(l => l.serviceId === serviceId)
+          const checked = status === 'issued' || status === 'booked'
           return (
             <p key={serviceId}>
               <strong>{names.get(serviceId)}</strong> · {serviceStatus[status]}
               {line && ' · ' + amount(line.totalKopecks)}
-              {status === 'waiting' && (caseId
-                ? <span className="block">Обращение к менеджеру № {caseId}</span>
-                : nextRetryAt && <span className="block">
+              {checked && verification !== 'valid' && <span className="block font-semibold text-amber-900">
+                {verification === 'unknown' ? 'Поставщик недоступен' :
+                  verification === 'invalid' ? 'Данные услуги не прошли проверку' : 'Проверка еще не завершена'}
+              </span>}
+              {checked && checkedAt && <span className="block">
+                Последняя проверка <time dateTime={checkedAt}>{date(checkedAt)}</time>
+              </span>}
+              {caseId && (status === 'waiting' || checked) ? <span className="block">Обращение к менеджеру № {caseId}</span>
+                : status === 'waiting' && nextRetryAt && <span className="block">
                   Следующая попытка <time dateTime={nextRetryAt}>{nextRetryAt.replace('T', ' ')}</time>
-                </span>)}
+                </span>}
             </p>
           )
         })}
@@ -137,6 +161,15 @@ export function OrderDetails({ owner, tripId, orderId, earlyDisclosure, children
           </p>
         ))}
         <p className="font-semibold">Возвращено {amount(order.refundedKopecks)}</p>
+        <p>Остаток {amount(order.balanceKopecks)}</p>
+        {order.notifications.length > 0 && <details>
+          <summary className="cursor-pointer">История уведомлений</summary>
+          {order.notifications.map(({ eventId, occurredAt, status, action }) => (
+            <p key={eventId} className="mt-2">
+              <time dateTime={occurredAt}>{date(occurredAt)}</time> · {status} · {action}
+            </p>
+          ))}
+        </details>}
         <details>
           <summary className="cursor-pointer">История заказа</summary>
           {order.history.map(({ occurredAt, status, serviceId }, index) => {
@@ -183,6 +216,15 @@ function Original({ owner, order, file }: { owner: Owner; order: Order; file: Fi
     const controller = new AbortController()
     const { signal } = controller
     let objectUrl: string | undefined
+    function close() {
+      controller.abort()
+      if (objectUrl) URL.revokeObjectURL(objectUrl)
+      objectUrl = undefined
+    }
+    const unwatch = watchDocument({ accountId, offlineBinding }, order, file, () => {
+      close()
+      setDocument(null)
+    })
     const path = '/orders/' + segment(order.orderId) + '/documents/' + segment(file.documentId) + '/versions/' + file.version
     accountRequest(path, {
       signal, headers: { Accept: 'text/plain, application/pdf' },
@@ -197,8 +239,8 @@ function Original({ owner, order, file }: { owner: Owner; order: Order; file: Fi
       if (!signal.aborted) setDocument(null)
     })
     return () => {
-      controller.abort()
-      if (objectUrl) URL.revokeObjectURL(objectUrl)
+      unwatch()
+      close()
     }
   }, [accountId, offlineBinding, order, file])
   if (document === undefined) return <p role="status">Проверяем доступ…</p>

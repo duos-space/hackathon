@@ -11,11 +11,14 @@ type Account = ReturnType<typeof useAccount>
 
 function Login({ account }: { account: Account }) {
   const [register, setRegister] = useState(false)
+  const action = register ? 'Зарегистрироваться' : 'Войти'
   return (
     <form className="account-stack" onSubmit={event => {
       event.preventDefault()
       const data = new FormData(event.currentTarget)
-      void account.login(register, String(data.get('login')).trim(), String(data.get('password')))
+      const submitter = (event.nativeEvent as SubmitEvent).submitter
+      void account.login(register, String(data.get('login')).trim(), String(data.get('password')),
+        submitter?.getAttribute('value') === 'without-game')
     }}>
       <p>Используйте только вымышленные данные для демо.</p>
       <label>Логин
@@ -25,8 +28,13 @@ function Login({ account }: { account: Account }) {
         <input name="password" type="password" required autoComplete={register ? 'new-password' : 'current-password'} />
       </label>
       <button disabled={account.busy} className="account-primary">
-        {register ? 'Зарегистрироваться' : 'Войти'}
+        {action}
       </button>
+      {account.gameRecovery && !account.busy && <>
+        <p>Не удалось проверить игру. Можно открыть аккаунт без привязки выбранной поездки.</p>
+        <button type="submit" className="account-secondary" value="without-game">{action} без привязки игры</button>
+        <button type="button" className="account-secondary" onClick={account.gameRecovery.reload}>Обновить данные игры</button>
+      </>}
       <button disabled={account.busy} type="button" className="account-secondary"
         onClick={() => setRegister(!register)}>
         {register ? 'Войти' : 'Зарегистрироваться'}
@@ -35,10 +43,13 @@ function Login({ account }: { account: Account }) {
   )
 }
 
-const sections = [
-  ['/profile', 'Профиль'], ['/travellers', 'Путешественники'], ['/trips', 'Мои поездки'],
-] as const
+const sections = { '/profile': 'Профиль', '/travellers': 'Путешественники', '/trips': 'Мои поездки' }
 const roles = { user: 'Путешественник', manager: 'Менеджер', supervisor: 'Супервайзер' }
+
+function sectionFor(path: string, role: keyof typeof roles): keyof typeof sections {
+  if (role !== 'user') return '/profile'
+  return path.startsWith('/trips') ? '/trips' : path === '/travellers' ? path : '/profile'
+}
 
 function tripFromPath(path: string) {
   const id = path.split('/')[3]
@@ -50,29 +61,33 @@ function Personal({ account }: { account: Account }) {
   const { session, path, navigate, busy } = account
   const [selected, setSelected] = useState<string[]>([])
   const [lastTrip, setLastTrip] = useState('/trips')
+  const [listVersion, setListVersion] = useState(0)
   if (!session) return null
-  const section = path.startsWith('/trips') ? '/trips' : path === '/travellers' ? path : '/profile'
+  const section = sectionFor(path, session.role)
   function switchSection(url: string) {
     if (url === section) return
     if (section === '/trips') setLastTrip(path)
     navigate(url === '/trips' ? lastTrip : url)
   }
   return <>
-    <nav className="flex flex-wrap gap-2" aria-label="Разделы аккаунта">
-      {sections.map(([url, title]) =>
+    {session.role === 'user' && <nav className="flex flex-wrap gap-2" aria-label="Разделы аккаунта">
+      {Object.entries(sections).map(([url, title]) =>
         <button key={url} className="account-secondary" aria-current={section === url ? 'page' : undefined}
           disabled={busy} onClick={() => switchSection(url)}>{title}</button>)}
-    </nav>
+    </nav>}
     {section === '/profile' && <>
       <div className="account-card">
         <p className="text-xl font-bold">{session.displayName}</p>
         <p>{roles[session.role]}</p>
       </div>
-      <p>Выбрано путешественников - {selected.length}</p>
+      {session.role === 'user'
+        ? <p>Выбрано путешественников - {selected.length}</p>
+        : <a className="account-primary text-center" href="/?staff">Рабочее место</a>}
       <Dialog.Close className="account-primary">Вернуться в игру</Dialog.Close>
     </>}
     {section === '/travellers' &&
-      <Travellers selected={selected} onSelect={setSelected} disabled={busy} />}
+      <Travellers key={listVersion} selected={selected} onSelect={setSelected} disabled={busy}
+        onLateSave={() => setListVersion(version => version + 1)} />}
     {section === '/trips' &&
       <fieldset className="min-w-0" disabled={busy}>
         <Trips key={path} owner={session} tripId={tripFromPath(path)} navigate={navigate} recovery={account.gameRecovery}
@@ -94,8 +109,7 @@ export function LogoutStatus({ account }: { account: Account }) {
 export function AccountMenu({ account }: { account: Account }) {
   const { session, path, navigate, busy, error, logoutState } = account
   const open = !!path
-  const title = !session ? 'Аккаунт' : path.startsWith('/trips') ? 'Мои поездки' :
-    path === '/travellers' ? 'Путешественники' : 'Профиль'
+  const title = session ? sections[sectionFor(path, session.role)] : 'Аккаунт'
   return (
     <Dialog.Root open={open} onOpenChange={show => navigate(show ? '/account' : '')}>
       <Dialog.Trigger asChild>

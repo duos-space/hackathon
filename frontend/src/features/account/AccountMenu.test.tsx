@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 import * as storage from '@/features/offline/storage'
@@ -33,6 +33,8 @@ function start(path: string, respond: (path: string, request: RequestInit) => Re
 }
 afterEach(() => {
   vi.restoreAllMocks()
+  localStorage.clear()
+  sessionStorage.clear()
   window.history.replaceState(null, '', '/')
 })
 const button = (name: string) => screen.findByRole('button', { name })
@@ -633,4 +635,132 @@ it.each([false, true])('продолжает поездку после запу�
   expect(commands).toHaveLength(1)
   expect(JSON.parse(String(commands[0]!.body))).toEqual({ expectedAccountId: 'owner', revision: 0 })
   expect(new Headers(commands[0]!.headers).get('X-Adventure-Generation')).toBe(generation)
+})
+
+it.each(['401', 'другая привязка', 'прежняя привязка'])('проверяет копию после сбоя первого чтения входа - %s', async scenario => {
+  const session = owner()
+  const saved = storage.ownerKey(session) + '1:version'
+  localStorage.setItem(storage.marker, saved)
+  vi.spyOn(storage, 'readCopy').mockResolvedValue(undefined)
+  vi.spyOn(storage, 'clearCopy').mockImplementation(async () => localStorage.removeItem(storage.marker))
+  let online = false
+  start('/?offline#/profile', () => {
+    if (!online) throw new TypeError('offline')
+    if (scenario === '401') return denied()
+    return Response.json(scenario === 'другая привязка' ? { ...session, offlineBinding: 'next' } : session)
+  })
+  const verify = await button('Проверить вход')
+  await screen.findByText('Проверить связь')
+  expect(storage.copyRevision()).toBe(saved)
+  online = true
+  await act(async () => { fireEvent.click(verify) })
+  expect(storage.copyRevision()).toBe(scenario === 'прежняя привязка' ? saved : null)
+  if (scenario !== '401') expect(screen.getByText('Владелец')).toBeVisible()
+})
+
+it.each(['401', 'другая привязка'])('закрывает открытый профиль при потере доступа во время синхронизации копии - %s', async reason => {
+  vi.spyOn(storage, 'clearCopy').mockResolvedValue()
+  let expired = false
+  start('/?offline#/profile', () => {
+    if (!expired) return Response.json(owner())
+    return reason === '401' ? denied() : Response.json({ ...owner(), offlineBinding: 'other', accountId: 'new' })
+  })
+  await screen.findByText('Владелец')
+  await screen.findByText('Выбрать поездку')
+  expired = true
+  await act(async () => { window.dispatchEvent(new Event('online')) })
+  await waitFor(() => expect(screen.queryByText('Владелец')).toBeNull())
+  expect(screen.getByLabelText('Логин')).toBeVisible()
+})
+
+it.each(['повтор', 'смена входа', 'отозван'])('сохраняет запрет на восстановление после сбоя выхода и перезагрузки - %s', async scenario => {
+  let attempts = 0
+  let reloaded = false
+  const user = userEvent.setup()
+  const requests = start('/#/profile', (_, req) => {
+    if (req.method === 'DELETE') return new Response(null, { status: ++attempts === 1 ? 503 : 204 })
+    if (reloaded && scenario === 'смена входа') return Response.json({ ...owner(), offlineBinding: 'new', displayName: 'Новый' })
+    if (reloaded && scenario === 'отозван') return denied()
+    return Response.json(owner())
+  })
+  await user.click(await button('Выйти'))
+  await button('Повторить выход')
+  cleanup()
+  reloaded = true
+  requests.mockClear()
+  await act(async () => { render(<App />) })
+  expect(screen.queryByText('Владелец')).toBeNull()
+  if (scenario === 'повтор') {
+    expect(requests.mock.calls.some(([url]) => url === '/health')).toBe(false)
+    await user.click(await button('Повторить выход'))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(attempts).toBe(2)
+  } else {
+    if (scenario === 'смена входа') expect(await screen.findByText('Новый')).toBeVisible()
+    else expect(await screen.findByLabelText('Логин')).toBeVisible()
+    expect(attempts).toBe(1)
+  }
+})
+
+it.each([true, false])('после истечения входа предлагает прежнюю поездку только тому же владельцу - %s', async same => {
+  const user = userEvent.setup()
+  let expired = false
+  const requests = start('/?search', (path, req) => {
+    if (path === '/session' && req.method === 'POST') return Response.json({
+      ...owner(), offlineBinding: 'next', accountId: same ? 'owner' : 'other',
+    })
+    if (path === '/session') return expired ? denied() : Response.json({ ...owner(), tripId: trip.tripId })
+    if (path === '/adventure') return expired ? newSessionResponse() : readResponse(journey('travelling', 1))
+    return Response.json({ ...trip, orderId: undefined })
+  })
+  await screen.findByText('Поездка идет')
+  expired = true
+  await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+  await signIn(user)
+  if (same) expect(await button('Продолжить поездку')).toBeVisible()
+  else expect(await screen.findByText('Владелец')).toBeVisible()
+  expect(requests.mock.calls.filter(([url]) => url.startsWith('/api/v1/trips/')).map(([url]) => url))
+    .toEqual(same ? ['/api/v1/trips/trip-01'] : [])
+  expect(requests.mock.calls.some(([url]) => url.endsWith('/resume'))).toBe(false)
+})
+
+it('повтор неподтвержденного выхода не отзывает новый вход из другой вкладки', async () => {
+  const user = userEvent.setup()
+  let deletes = 0
+  let replacement = false
+  start('/#/profile', (_, request) => {
+    if (request.method === 'DELETE') {
+      deletes++
+      return new Response(null, { status: 503 })
+    }
+    return Response.json(replacement ? { ...owner(), displayName: 'Другой', offlineBinding: 'other' } : owner())
+  })
+  await user.click(await button('Выйти'))
+  const retry = await button('Повторить выход')
+  replacement = true
+  await user.click(retry)
+  expect(deletes).toBe(1)
+  expect(await screen.findByText('Другой')).toBeVisible()
+})
+
+it('отзывает прежнюю копию при входе без канала вкладок после сбоя сети', async () => {
+  vi.stubGlobal('BroadcastChannel', undefined)
+  localStorage.setItem(storage.marker, storage.ownerKey(owner()) + '1:version')
+  vi.spyOn(storage, 'readCopy').mockResolvedValue(undefined)
+  vi.spyOn(storage, 'clearCopy').mockImplementation(async () => localStorage.removeItem(storage.marker))
+  start('/?offline#/profile', (_, request) => {
+    if (request.method === 'POST') return Response.json({ ...owner(), offlineBinding: 'next' })
+    throw new TypeError('offline')
+  })
+  await button('Проверить вход')
+  await signIn(userEvent.setup())
+  expect(await screen.findByText('Владелец')).toBeVisible()
+  expect(storage.copyRevision()).toBeNull()
+})
+
+it('не открывает профиль по ответу входа с недопустимым идентификатором поездки', async () => {
+  start('/#/profile', () => Response.json({ ...owner(), tripId: '..' }))
+  await waitFor(() => expect(screen.queryByText('Проверяем данные…')).toBeNull())
+  expect(screen.queryByText('Владелец')).toBeNull()
+  expect(screen.getByLabelText('Логин')).toBeVisible()
 })

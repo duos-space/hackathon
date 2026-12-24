@@ -3,15 +3,16 @@ import { flushSync } from 'react-dom'
 import { ArrowRight, BedDouble, RefreshCw } from 'lucide-react'
 import {
   agree, changeOrder, CheckoutError, download, pay, readCheckout,
-  type CheckoutState, type CheckoutView, type Selection,
+  type CheckoutView, type Selection,
 } from '@/api/checkout'
 import type { Journey } from '@/api/adventure'
 import type { Errors } from '@/api/search'
 import { RestartDialog } from '@/components/RestartDialog'
-import { accountSignal, deadline, type Session } from '@/features/account/client'
+import { accountSignal, deadline, sameSession, type Session } from '@/features/account/client'
 import { RoutePreview } from '@/features/envelopes/RoutePreview'
 import { Button } from '@/components/ui/button'
 import { Passengers, type PassengerChoice } from './Passengers'
+import type { CheckoutDraft } from './checkoutDraft'
 import { Services } from './Services'
 import { Summary } from './Summary'
 import { canPay, date, paymentUrl, price } from './rules'
@@ -20,6 +21,7 @@ import './checkout.css'
 type Props = {
   page: Extract<Journey, { stage: 'revealed' }>
   session?: Session
+  checkoutDraft: CheckoutDraft
   generation: string
   envelopeNumber?: number
   blocked: boolean
@@ -30,17 +32,7 @@ type Props = {
 
 type Operation = (signal: AbortSignal) => Promise<CheckoutView | void>
 
-function sameDraftContext(before: CheckoutState | undefined, after: CheckoutState) {
-  return !!before?.owner && !!before.order && !!after.options &&
-    before.owner.accountId === after.owner?.accountId &&
-    before.owner.offlineBinding === after.owner.offlineBinding &&
-    before.order.tripId === after.order?.tripId && before.order.orderId === after.order.orderId &&
-    before.order.quote.version === after.order.quote.version &&
-    before.route.adults === after.route.adults && before.route.children === after.route.children &&
-    JSON.stringify(before.options) === JSON.stringify(after.options)
-}
-
-export function CheckoutScreen({ page, session, generation, envelopeNumber, blocked, onStart, onRestart, onReload }: Props) {
+export function CheckoutScreen({ page, session, checkoutDraft, generation, envelopeNumber, blocked, onStart, onRestart, onReload }: Props) {
   const selection: Selection = { generation, revision: page.revision, destination: page.route.destination }
   const [opening, setOpening] = useState(envelopeNumber)
   const [view, setView] = useState<CheckoutView>()
@@ -59,16 +51,21 @@ export function CheckoutScreen({ page, session, generation, envelopeNumber, bloc
   const currentSession = useRef(session)
   // Проверка заказа может завершиться после продления входа в открытом профиле.
   useLayoutEffect(() => { currentSession.current = session }, [session])
+  useLayoutEffect(() => {
+    if (draft && state && !stale && !blocked) {
+      return checkoutDraft.track({ generation, revision: page.revision, destination: page.route.destination }, state, draft)
+    }
+  }, [checkoutDraft, draft, state, stale, blocked, generation, page.revision, page.route.destination])
 
-  function replace(next: CheckoutView, restoreDraft = false) {
+  function replace(next: CheckoutView) {
     setView(next)
-    setDraft(restoreDraft && draft && 'route' in next && sameDraftContext(state, next) ? draft : undefined)
+    setDraft(checkoutDraft.take(selection, next))
     setSuspended(false)
     setStale(false)
     setSnapshot(n => n + 1)
   }
 
-  async function run(operation: Operation, restoreDraft = false) {
+  async function run(operation: Operation) {
     if (active.current || blocked || !navigator.onLine) return
     const controller = new AbortController()
     const signal = AbortSignal.any([controller.signal, accountSignal()])
@@ -78,15 +75,19 @@ export function CheckoutScreen({ page, session, generation, envelopeNumber, bloc
     try {
       const next = await operation(signal)
       if (!next || signal.aborted) return
+      if (next.owner && currentSession.current && !sameSession(currentSession.current, next.owner)) {
+        throw new CheckoutError(409, 'Сессия изменилась.')
+      }
       if (next.owner && deadline(next.owner, currentSession.current) <= Date.now()) throw new CheckoutError(401, 'Время входа истекло.')
       // После resume клиент игры должен прочитать новую ревизию до следующей команды.
       if ('bound' in next && next.bound && next.bound.adventure.revision !== selection.revision) {
         onReload()
         return
       }
-      replace(next, restoreDraft)
+      replace(next)
     } catch (error) {
       if (signal.aborted) return
+      checkoutDraft.clear()
       if (error instanceof CheckoutError && error.status === 422) {
         setMessage(error.message)
       } else if (error instanceof CheckoutError && [401, 403].includes(error.status)) {
@@ -124,6 +125,7 @@ export function CheckoutScreen({ page, session, generation, envelopeNumber, bloc
     active.current?.abort()
     active.current = null
     const returning = event.type === 'pageshow'
+    if (!returning) checkoutDraft.save()
     // Убираем личные данные из DOM до заморозки страницы и до первого кадра после возврата.
     flushSync(() => {
       setOpening(undefined)
@@ -137,17 +139,19 @@ export function CheckoutScreen({ page, session, generation, envelopeNumber, bloc
     })
     if (!returning) return
     if (!navigator.onLine) {
+      checkoutDraft.clear()
       setStale(true)
       setMessage('Нет связи. Обновим заказ при подключении.')
     } else if (stale || blocked) {
       onReload()
     } else {
-      void run(signal => readCheckout(selection, signal, state), true)
+      void run(signal => readCheckout(selection, signal, state))
     }
   })
 
   useEffect(() => {
     function offline() {
+      checkoutDraft.clear()
       active.current?.abort()
       active.current = null
       setBusy(false)
@@ -175,7 +179,7 @@ export function CheckoutScreen({ page, session, generation, envelopeNumber, bloc
       window.removeEventListener('pagehide', transition)
       window.removeEventListener('pageshow', transition)
     }
-  }, [])
+  }, [checkoutDraft])
 
   useEffect(() => {
     // При первом чтении заказа фокус остается на подтвержденном городе.
