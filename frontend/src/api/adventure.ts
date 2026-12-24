@@ -43,11 +43,16 @@ export type Journey = {
 
 export type Adventure = SearchPage | Journey
 
+export type OwnerBinding = { accountId: string; offlineBinding: string }
+export type CheckoutTrip = OwnerBinding & { tripId: string }
+
 export type Command =
   | { action: 'search'; data: Search }
   | { action: 'reveal'; data: { offerId: string } }
   | { action: 'answer'; data: { pointId: string; answerIds: string[] } }
-  | { action: 'start' | 'advance' | 'finish' | 'restart' }
+  | { action: 'start'; checkout: CheckoutTrip }
+  | { action: 'start'; demo: true }
+  | { action: 'advance' | 'finish' | 'restart' }
 
 export const resultStage = {
   search: 'offers', reveal: 'revealed', start: 'travelling', advance: 'travelling',
@@ -60,7 +65,7 @@ export function canSend(page: Adventure, command: Command) {
     case 'search': return page.stage === 'form' || page.stage === 'offers'
     case 'reveal': return page.stage === 'offers' &&
       page.offers.some(offer => offer.offerId === command.data.offerId)
-    case 'start': return page.stage === 'revealed'
+    case 'start': return page.stage === 'revealed' && (!('demo' in command) || import.meta.env.MODE === 'game-demo')
     case 'advance': return page.stage === 'travelling' && page.position < page.route.points.length
     case 'finish': return page.stage === 'travelling' && page.position === page.route.points.length
     case 'answer': return page.stage === 'travelling' && page.route.points.some(point =>

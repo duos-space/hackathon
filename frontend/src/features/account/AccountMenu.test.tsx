@@ -19,10 +19,23 @@ function owner() {
   }
 }
 
+function activeTrip() {
+  const response = readResponse(trip.adventure)
+  response.headers.set('X-Adventure-Trip', trip.tripId)
+  return response
+}
+
 function start(path: string, respond: (path: string, request: RequestInit) => Response | Promise<Response>,
   activity: () => Response | Promise<Response> = () => Response.json(owner())) {
+  vi.stubGlobal('WebSocket', class {
+    onopen?: () => void
+    constructor() { queueMicrotask(() => this.onopen?.()) }
+    send = vi.fn()
+    close = vi.fn()
+  })
   window.history.replaceState(null, '', path)
   const fetcher = vi.fn(async (url: string, request: RequestInit) => {
+    if (url === '/api/v1/trips/trip-01/position') return Response.json({ ...trip, revision: trip.adventure.revision })
     if (url === '/health') return Response.json({ status: 'ok' })
     if (url === '/api/v1/session/activity') return activity()
     return respond(url.replace('/api/v1', ''), request)
@@ -194,7 +207,7 @@ it('сохраняет выбранную поездку при просмотр
   let resumed = false
   const requests = start('/?search#/trips/current/trip-01', (path, request) => {
     if (path === '/session') return Response.json(owner())
-    if (path === '/adventure') return readResponse(resumed ? trip.adventure : form)
+    if (path === '/adventure') return resumed ? activeTrip() : readResponse(form)
     if (path === '/trips/trip-01/resume' && request.method === 'POST') resumed = true
     return Response.json({ ...trip, orderId: undefined })
   })
@@ -227,7 +240,7 @@ it.each([
     let reads = 0
     const requests = start('/?search#/trips/current/trip-01', path => {
       if (path === '/session') return ++checks === 1 ? Response.json(owner()) : check.promise
-      if (path === '/adventure') return readResponse(++reads === 1 || changed ? form : trip.adventure)
+      if (path === '/adventure') return ++reads === 1 || changed ? readResponse(form) : activeTrip()
       if (path.endsWith('/resume')) return resume.promise
       if (changed && checks > 1) return new Response(null, { status: 403 })
       return Response.json({ ...trip, orderId: undefined })
@@ -609,7 +622,7 @@ it.each([false, true])('продолжает поездку после запу�
     if (path === '/adventure') {
       reads++
       if (fail && reads === 1) return new Response(null, { status: 503 })
-      return readResponse(commands.length ? trip.adventure : form)
+      return commands.length ? activeTrip() : readResponse(form)
     }
     if (path.endsWith('/resume')) commands.push(req)
     return Response.json({ ...trip, orderId: undefined })
@@ -635,6 +648,18 @@ it.each([false, true])('продолжает поездку после запу�
   expect(commands).toHaveLength(1)
   expect(JSON.parse(String(commands[0]!.body))).toEqual({ expectedAccountId: 'owner', revision: 0 })
   expect(new Headers(commands[0]!.headers).get('X-Adventure-Generation')).toBe(generation)
+})
+
+it('запоздалый отказ при первом чтении профиля не удаляет копию нового входа', async () => {
+  const pending = Promise.withResolvers<Response>()
+  const clear = vi.spyOn(storage, 'clearCopy').mockResolvedValue()
+  const requests = start('/#/profile', () => pending.promise)
+  await waitFor(() => expect(requests.mock.calls.some(([url]) => url === '/api/v1/session')).toBe(true))
+  const next = storage.ownerKey({ ...owner(), offlineBinding: 'next' }) + '2:revision'
+  localStorage.setItem(storage.marker, next)
+  await act(async () => { pending.resolve(denied()) })
+  expect(storage.copyRevision()).toBe(next)
+  expect(clear).not.toHaveBeenCalled()
 })
 
 it.each(['401', 'другая привязка', 'прежняя привязка'])('проверяет копию после сбоя первого чтения входа - %s', async scenario => {
@@ -710,10 +735,13 @@ it.each([true, false])('после истечения входа предлаг�
       ...owner(), offlineBinding: 'next', accountId: same ? 'owner' : 'other',
     })
     if (path === '/session') return expired ? denied() : Response.json({ ...owner(), tripId: trip.tripId })
-    if (path === '/adventure') return expired ? newSessionResponse() : readResponse(journey('travelling', 1))
+    if (path === '/adventure') return expired ? newSessionResponse() : activeTrip()
     return Response.json({ ...trip, orderId: undefined })
   })
   await screen.findByText('Поездка идет')
+  expect(requests.mock.calls.filter(([url]) => url.startsWith('/api/v1/trips/')).map(([url]) => url))
+    .toEqual(['/api/v1/trips/trip-01', '/api/v1/trips/trip-01/position'])
+  requests.mockClear()
   expired = true
   await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
   await signIn(user)

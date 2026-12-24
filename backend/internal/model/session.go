@@ -170,6 +170,7 @@ func validSelectionFields(raw json.RawMessage) bool {
 const MaxRevision = 1<<53 - 1
 
 type Session struct {
+	TripID         string `json:"-"`
 	CatalogVersion string
 	Revision       uint64
 	State          State

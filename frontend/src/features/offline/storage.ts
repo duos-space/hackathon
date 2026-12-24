@@ -4,6 +4,7 @@ import type { Encrypted } from './vault'
 export type Access = { accountId: string; offlineBinding: string; until: number }
 export type Copy = { owner: Access; trip: Snapshot; savedAt: number; files: Encrypted[]; held?: Encrypted[] }
 export const marker = 'tutu:offline:v1'
+export const accessChannel = 'tutu:offline:access-lost'
 
 // Каждая запись копии меняет маркер, даже если владелец и срок остались прежними.
 export function copyRevision() {
@@ -16,6 +17,18 @@ export function copyRevision() {
 
 export function ownerKey({ accountId, offlineBinding }: Pick<Access, 'accountId' | 'offlineBinding'>) {
   return JSON.stringify([accountId, offlineBinding]) + ':'
+}
+
+// Для адресного отзыва до завершения чтения IndexedDB. Метка не дает доступа к копии.
+export function copyOwner(revision: string | null) {
+  if (!revision) return
+  try {
+    const pair = JSON.parse(revision.slice(0, revision.lastIndexOf(']:') + 1))
+    if (!Array.isArray(pair) || pair.length !== 2 || !pair.every(value => typeof value === 'string' && value)) return
+    return { accountId: pair[0] as string, offlineBinding: pair[1] as string }
+  } catch {
+    return
+  }
 }
 
 export function binding(owner: Access) {

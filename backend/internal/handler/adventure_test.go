@@ -20,6 +20,7 @@ import (
 
 type testStore struct {
 	key      [32]byte
+	tripID   string
 	creates  int
 	changes  int
 	revision uint64
@@ -37,7 +38,7 @@ func (s *testStore) Read(_ context.Context, key [32]byte, _ [32]byte) (model.Ses
 	if key != s.key {
 		return model.Session{}, model.ErrSessionRequired
 	}
-	return model.Session{CatalogVersion: "demo-v1", State: s.state, Revision: s.revision}, s.err
+	return model.Session{CatalogVersion: "demo-v1", State: s.state, Revision: s.revision, TripID: s.tripID}, s.err
 }
 
 func (s *testStore) Change(_ context.Context, key [32]byte, _ [32]byte, rev uint64, apply model.Command) (model.Session, error) {
@@ -53,7 +54,7 @@ func (s *testStore) Change(_ context.Context, key [32]byte, _ [32]byte, rev uint
 		s.state = next
 		s.revision = rev + 1
 	}
-	return model.Session{CatalogVersion: "demo-v1", State: next, Revision: rev + 1}, err
+	return model.Session{CatalogVersion: "demo-v1", State: next, Revision: rev + 1, TripID: s.tripID}, err
 }
 
 func testAdventure(t *testing.T, store SessionStore) http.Handler {
@@ -92,6 +93,46 @@ func send(t *testing.T, h http.Handler, r *http.Request, status int, code string
 		}
 	}
 	return w
+}
+
+func TestAdventureTripHeader(t *testing.T) {
+	for _, tripID := range []string{"", "trip-01"} {
+		want := tripID
+		if want == "" {
+			want = "guest"
+		}
+		t.Run(want, func(t *testing.T) {
+			store := &testStore{tripID: tripID, revision: 2, state: model.State{Stage: "revealed", RouteID: "rail-south"}}
+			h := testAdventure(t, store)
+			first := send(t, h, httptest.NewRequest("GET", path, nil), 200, "")
+			cookie := first.Result().Cookies()[0]
+			check := func(action, body, header string, status int) {
+				t.Helper()
+				method := "GET"
+				if action != "" {
+					method = "POST"
+				}
+				r := httptest.NewRequest(method, "https://demo.test"+path+action, strings.NewReader(body))
+				r.AddCookie(cookie)
+				r.Header.Set("Origin", "https://demo.test")
+				r.Header.Set("Content-Type", "application/json")
+				r.Header.Set(generationHeader, first.Header().Get(generationHeader))
+				w := send(t, h, r, status, "")
+				if got := w.Header().Get("X-Adventure-Trip"); got != header || strings.Contains(w.Body.String(), "trip-01") {
+					t.Fatalf("%s %s: X-Adventure-Trip=%q, ожидалось %q, ID в теле запрещен", method, action, got, header)
+				}
+			}
+			check("", "", "", 200)
+			check("/start", `{"revision":2}`, want, 200)
+			check("", "", want, 200)
+			check("/advance", `{"revision":3}`, "", 200)
+			store.state = model.State{Stage: "finished", RouteID: "rail-south", Position: 5}
+			check("", "", want, 200)
+			store.err = errors.New("private")
+			check("", "", "", 503)
+			check("/start", `{"revision":4}`, "", 503)
+		})
+	}
 }
 
 func TestHeadDoesNotCreateSession(t *testing.T) {

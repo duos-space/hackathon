@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import type { Adventure } from '@/api/adventure'
 import { AppShell } from '@/components/AppShell'
 import { ConnectionStatus, type ConnectionState } from '@/components/ConnectionStatus'
 import { SearchScreen } from '@/features/search/SearchScreen'
@@ -25,7 +26,8 @@ export function App() {
 
 function AdventureApp({ search, startInCopy }: { search: boolean; startInCopy: boolean }) {
   const [aboutOpen, setAboutOpen] = useState(false)
-  const [showBackground, setShowBackground] = useState(!search)
+  const [stage, setStage] = useState<Adventure['stage']>()
+  const showBackground = !search || stage === 'form' || stage === 'offers'
   const [client] = useState(createAdventureClient)
   const [offline, setOffline] = useState(startInCopy)
   const account = useAccount(client, search, offline ? () => setOffline(false) : undefined)
@@ -36,9 +38,9 @@ function AdventureApp({ search, startInCopy }: { search: boolean; startInCopy: b
           <LogoutStatus account={account} />
         </div>
       ) : (
-        <OfflineBoundary offline={offline}>
+        <OfflineBoundary offline={offline} mapOpen={stage === 'travelling'}>
           {search ? (
-            <SearchScreen client={client} session={account.session} onSearchActive={setShowBackground}
+            <SearchScreen client={client} session={account.session} onStageChange={setStage}
               aboutOpen={aboutOpen || !!account.path} />
           ) : <HealthCheck />}
         </OfflineBoundary>

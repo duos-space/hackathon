@@ -64,13 +64,15 @@ it('на выдаче отмена не отправляет команду, п�
 
 async function editOffers(status: number, restored: Response, budget?: string) {
   const user = userEvent.setup()
+  const confirmed = restored.clone()
   const request = vi.fn<typeof fetch>()
     .mockResolvedValueOnce(readResponse(empty))
     .mockResolvedValueOnce(new Response(null, { status }))
     .mockResolvedValueOnce(restored)
     .mockImplementation(async url => {
       if (url === '/api/v1/adventure/itinerary?revision=2') return Response.json(itinerary)
-      if (url === '/api/v1/session') return new Response(null, { status: 401 })
+      if (url === '/api/v1/session') return Response.json({ code: 'login_required' }, { status: 401 })
+      if (url === '/api/v1/adventure') return confirmed
       throw new Error('Неожиданный запрос ' + url)
     })
   guestFetch(request)
@@ -82,6 +84,8 @@ async function editOffers(status: number, restored: Response, budget?: string) {
     await user.clear(input)
     await user.type(input, budget)
   }
+  // Профиль уже проверен. Дальнейшие запросы сессии относятся к восстановлению игры.
+  vi.stubGlobal('fetch', request)
   await user.click(screen.getByRole('button', { name: 'Найти направления' }))
   await user.click(await screen.findByRole('button', { name: 'Обновить данные' }))
   return { user, request }
@@ -171,12 +175,13 @@ it.each([
   expect(screen.queryByRole('alert')).toBeNull()
   expect(screen.queryByRole('button', { name: 'Обновить данные' })).toBeNull()
   expect(screen.queryByRole('button', { name: 'Найти направления' })).toBeNull()
-  const expected = ['GET', 'PUT', 'GET']
   if (next.stage === 'revealed') {
     expect(await screen.findByText(/Войдите в аккаунт/)).toBeVisible()
-    expected.push('GET', 'GET')
+    expect(request.mock.calls.slice(3).map(([url]) => url)).toEqual(['/api/v1/adventure/itinerary?revision=2', '/api/v1/session'])
+  } else {
+    expect(request.mock.calls.slice(3).map(([url]) => url)).toEqual(['/api/v1/session', '/api/v1/adventure'])
   }
-  expect(request.mock.calls.map(([, options]) => options?.method ?? 'GET')).toEqual(expected)
+  expect(request.mock.calls.map(([, options]) => options?.method ?? 'GET')).toEqual(['GET', 'PUT', 'GET', 'GET', 'GET'])
 })
 
 it('после 409 заменяет черновик выдачей другой сессии с такой же ревизией', async () => {

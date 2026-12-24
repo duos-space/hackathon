@@ -22,6 +22,8 @@ async function check(width, scenario) {
   let issued = false
   let cancelled = false
   let checkout
+  let game = scenario.startsWith('map') ? trip.adventure : undefined
+  let signedOut = false
   let cutSession = 0
   let denyTrip = ''
   let brokenCard = false
@@ -30,17 +32,56 @@ async function check(width, scenario) {
   let staff = false
   let expires = Date.now() + 600_000
   const calls = []
+  const failedRead = Promise.withResolvers()
   const server = createServer((req, res) => {
     const path = new URL(req.url, 'http://localhost').pathname
     const send = value => {
       res.setHeader('Content-Type', 'application/json')
       res.end(JSON.stringify(value))
     }
+    // Продление входа по клику учитывается отдельно от команд игры и заказа.
+    if (path === '/api/v1/session/activity' && req.method === 'POST') {
+      if (signedOut || checkout?.expired) return res.writeHead(401).end()
+      return send({ ...session, accountId: owner, ...checkout?.identity, tripId: checkout ? checkout.tripId : session.tripId,
+        expiresAt: new Date(expires + 10000), idleExpiresAt: new Date(expires) })
+    }
     if (path.startsWith('/api/')) calls.push(req.method + ' ' + path)
+    if (game) {
+      if (path === '/api/v1/adventure') {
+        if (signedOut && scenario === 'map-denied') {
+          res.writeHead(503).end()
+          failedRead.resolve()
+          return
+        }
+        res.setHeader('X-Adventure-Generation', 'a'.repeat(43))
+        res.setHeader('X-Adventure-Trip', trip.tripId)
+        return send(game)
+      }
+      if (path === '/api/v1/adventure/advance') {
+        if (scenario === 'map-sibling' && game.position === 1) return res.writeHead(409).end()
+        const first = require('../docs/api/fixtures/travelling.json').route.points[0]
+        const point = { ...first, task: { ...first.task, attempts: 0, result: 'unanswered' } }
+        game = { ...game, revision: 4, position: 1, route: { ...game.route, points: [point, ...game.route.points.slice(1)] } }
+        return send(game)
+      }
+      if (path === '/api/v1/session' && signedOut) {
+        res.statusCode = 401
+        // Иначе соседняя вкладка может отозвать доступ до начала GET игры.
+        if (scenario === 'map-denied') return failedRead.promise.then(() => send({ code: 'login_required' }))
+        return send({ code: 'login_required' })
+      }
+      if (path === '/api/v1/trips/trip-01' || path === '/api/v1/trips/trip-01/position') {
+        return send({ ...trip, adventure: game, sequence: game.position, revision: game.revision })
+      }
+    }
     if (checkout && path.startsWith('/api/')) {
       if (path === '/api/v1/adventure') {
         res.setHeader('X-Adventure-Generation', 'a'.repeat(43))
         return send(revealed)
+      }
+      if (scenario === 'start' && path === '/api/v1/adventure/start' && req.method === 'POST') {
+        checkout.expired = true
+        return send(trip.adventure)
       }
       if (path === '/api/v1/adventure/itinerary') return send(trip.itinerary)
       if (path === '/api/v1/session') {
@@ -202,10 +243,106 @@ async function check(width, scenario) {
     await viewer.close()
     await context.setOffline(true)
     await page.getByText('Справка и поддержка').waitFor()
+    // При истечении сессии профиль открывает окно входа поверх копии.
+    if (await button('Закрыть аккаунт').isVisible()) await button('Закрыть аккаунт').click()
     await button('Проверить связь').waitFor()
     assert.doesNotMatch(await page.locator('main').innerText(), /Ярославль|Выполнено заданий|Разблокировать/)
     assert.equal(await page.locator('input, iframe, summary').count(), 0)
     assert.match(await page.locator('main').innerText(), /support@/)
+  }
+
+  async function liveMap() {
+    await launch(false)
+    await button('Сохранить поездку').click()
+    await button('Обновить копию').waitFor()
+    const viewer = page
+    const saved = await marker()
+    page = await context.newPage()
+    const subscriptions = []
+    const resumed = Promise.withResolvers()
+    let socket
+    await page.routeWebSocket('**/api/v1/trip-events', ws => {
+      socket = ws
+      ws.onMessage(data => {
+        subscriptions.push(JSON.parse(data).after)
+        if (subscriptions.length === 2) resumed.resolve()
+      })
+    })
+    await page.goto(base + '/?search')
+    await page.waitForFunction(old => localStorage.getItem('tutu:offline:v1') !== old, saved)
+    await button('Дальше').click()
+    await page.getByText('1 из 5', { exact: true }).waitFor()
+    if (scenario === 'map-sibling') {
+      // После 409 у второй карты нет подписки. Об отзыве узнает первая вкладка.
+      const previous = await marker()
+      await viewer.routeWebSocket('**/api/v1/trip-events', ws => ws.onMessage(() => {}))
+      await viewer.goto(base + '/?search')
+      await viewer.waitForFunction(old => localStorage.getItem('tutu:offline:v1') !== old, previous)
+      await viewer.getByRole('button', { name: 'Дальше', exact: true }).click()
+      await viewer.getByText(/Условия поездки изменились/).waitFor()
+      await viewer.locator('.journey-stop').first().click()
+      const story = viewer.getByText('Какого цвета был фонарь?')
+      await story.waitFor()
+      signedOut = true
+      await socket.close({ code: 1008 })
+      await page.getByText(/Доступ к поездке завершен/).waitFor()
+      await page.waitForFunction(() => !localStorage.getItem('tutu:offline:v1'))
+      await story.waitFor({ state: 'detached' })
+      await viewer.locator('.journey').waitFor({ state: 'detached' })
+      assert.equal(await storedRecords(), 0)
+      console.log('OK', width, 'px, отзыв доступа к соседней карте после 409')
+      return
+    }
+    const time = await page.locator('.journey-time time').getAttribute('datetime')
+    await context.setOffline(true)
+    await page.getByText(/Последняя позиция/).waitFor()
+    assert.equal(await page.locator('.journey-time time').getAttribute('datetime'), time)
+    assert.equal(await button('Дальше').isDisabled(), true)
+    await page.locator('.journey-stop').first().click()
+    await page.getByText('Какого цвета был фонарь?').waitFor()
+    if (scenario === 'map-denied' || scenario === 'map-account') {
+      const before = calls.length
+      if (scenario === 'map-denied') {
+        // На телефоне отказ получает сама карта, на широком экране синхронизируются обе вкладки.
+        if (width === 390) await viewer.close()
+        signedOut = true
+        await context.setOffline(false)
+      } else {
+        await viewer.evaluate(() => {
+          const account = new BroadcastChannel('tutu:account')
+          account.postMessage('changed')
+          account.close()
+        })
+      }
+      await page.waitForFunction(() => !localStorage.getItem('tutu:offline:v1'))
+      await page.locator('.journey').waitFor({ state: 'detached' })
+      await page.getByText('Какого цвета был фонарь?').waitFor({ state: 'detached' })
+      assert.equal(await storedRecords(), 0)
+      assert.deepEqual(subscriptions, [0])
+      const requests = calls.slice(before)
+      if (scenario === 'map-account') assert.deepEqual(requests, [])
+      else {
+        assert.ok(requests.includes('GET /api/v1/session'))
+        assert.ok(requests.includes('GET /api/v1/adventure'))
+        assert.ok(requests.every(path => path.startsWith('GET ')))
+      }
+      console.log('OK', width, 'px, отзыв доступа к открытой истории и копии', scenario)
+      return
+    }
+    await page.keyboard.press('Escape')
+    await layout()
+    await context.setOffline(false)
+    await page.getByText(/Позиция подтверждена/).waitFor()
+    await Promise.race([resumed.promise, require('node:timers/promises').setTimeout(5000, null, { ref: false })])
+    await viewer.getByText('Пройдено остановок 1 из 5').waitFor()
+    assert.deepEqual(subscriptions, [0, 1])
+    assert.deepEqual(calls.filter(call => call.startsWith('POST')), ['POST /api/v1/adventure/advance'])
+    signedOut = true
+    await socket.close({ code: 1011 })
+    await page.getByText(/Доступ к поездке завершен/).waitFor()
+    await viewer.getByText(/Доступ закрыт/).waitFor()
+    await checkNoAccess(viewer)
+    console.log('OK', width, 'px, позиция карты и отзыв доступа к копии')
   }
 
   async function savedText() {
@@ -548,11 +685,12 @@ async function check(width, scenario) {
   }
 
   try {
+    if (game) return await liveMap()
     if (scenario === 'baseline') return await baseline()
     if (scenario === 'text') return await savedText()
     if (scenario === 'game-only') return await gameOnly()
     if (scenario === 'denied-file' || scenario === 'newer-file') return await deniedFile()
-    checkout = { tripId: trip.tripId, current: scenario === 'owner' ? order : { ...order, documents: [] } }
+    checkout = { tripId: trip.tripId, current: ['owner', 'start', 'checkout-denied'].includes(scenario) ? order : { ...order, documents: [] } }
     await launch(false)
     await button('Сохранить поездку').waitFor()
     pdf = await page.pdf()
@@ -563,6 +701,33 @@ async function check(width, scenario) {
       checkout.tripId = undefined
     }
     await openOrder(page, checkout.tripId && 'order-01')
+    if (scenario === 'checkout-denied') {
+      const viewer = await viewDocument('Открыть и сохранить')
+      assert.ok(await button('Начать поездку').isEnabled())
+      checkout.expired = true
+      const response = viewer.waitForResponse(base + '/api/v1/session')
+      await viewer.reload()
+      assert.equal((await response).status(), 401)
+      await viewer.getByText(/Для доступа войдите в свой аккаунт|Доступ закрыт/).waitFor()
+      await page.waitForFunction(() => !localStorage.getItem('tutu:offline:v1'))
+      await page.getByText('Заказ № order-01', { exact: true }).waitFor({ state: 'detached' })
+      assert.equal(await button('Начать поездку').count(), 0)
+      assert.equal(await storedRecords(), 0)
+      assert.ok(calls.every(path => path.startsWith('GET ')))
+      console.log('OK', width, 'px, отзыв доступа к заказу из соседней вкладки')
+      return
+    }
+    if (scenario === 'start') {
+      const viewer = await viewDocument('Открыть и сохранить')
+      const before = calls.length
+      await button('Начать поездку').click()
+      await page.getByText(/Доступ к поездке завершен/).waitFor()
+      assert.deepEqual(calls.slice(before), ['POST /api/v1/adventure/start', 'GET /api/v1/session'])
+      await viewer.getByText(/Доступ закрыт/).waitFor()
+      await checkNoAccess(viewer)
+      console.log('OK', width, 'px, отзыв копии и документа при старте')
+      return
+    }
     if (scenario === 'owner') await changeOwner()
     else await lateOrder()
     assert.ok(calls.every(path => path.startsWith('GET ')))
@@ -579,7 +744,8 @@ async function check(width, scenario) {
 }
 
 async function main() {
-  const scenarios = ['baseline', 'owner', 'issued', 'revoked', 'text', 'denied-file', 'newer-file', 'game-only']
+  const scenarios = ['baseline', 'owner', 'issued', 'revoked', 'text', 'denied-file', 'newer-file', 'game-only',
+    'map', 'map-denied', 'map-account', 'map-sibling', 'start', 'checkout-denied']
   const selected = process.argv.slice(2)
   for (const scenario of selected.length ? selected : scenarios) {
     assert.ok(scenarios.includes(scenario), 'Неизвестный сценарий ' + scenario)

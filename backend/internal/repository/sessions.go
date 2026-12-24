@@ -40,7 +40,8 @@ func (s Sessions) Create(ctx context.Context, key [32]byte) (model.Session, erro
 	return session, err
 }
 
-const selectSession = `SELECT revision, schema_version, catalog_version, state
+// При записи сначала блокируем игру, привязку проверяем отдельно в lockedTrip.
+const selectSession = `SELECT revision, schema_version, catalog_version, state, '' AS trip_id
 	FROM adventures WHERE session_hash = ?`
 
 func (s Sessions) Read(ctx context.Context, key, token [32]byte) (model.Session, error) {
@@ -52,11 +53,13 @@ type rowReader interface {
 }
 
 func (s Sessions) read(ctx context.Context, db rowReader, key, token [32]byte) (model.Session, error) {
-	return s.scan(db.QueryRowContext(ctx, selectSession+` AND (
-		NOT EXISTS (SELECT 1 FROM account_trips WHERE session_hash=adventures.session_hash)
-		OR EXISTS (SELECT 1 FROM account_trips t JOIN account_sessions a
-			ON a.account_id=t.account_id AND a.trip_id=t.id
-			WHERE t.session_hash=adventures.session_hash AND a.token_hash=?
+	// Уникальный session_hash связывает игру максимум с одной поездкой.
+	// ID, состояние и доступ должны относиться к одному снимку.
+	return s.scan(db.QueryRowContext(ctx, `SELECT g.revision, g.schema_version, g.catalog_version, g.state, COALESCE(t.id, '')
+		FROM adventures g LEFT JOIN account_trips t ON t.session_hash=g.session_hash
+		WHERE g.session_hash=? AND (t.id IS NULL OR EXISTS (
+			SELECT 1 FROM account_sessions a
+			WHERE a.account_id=t.account_id AND a.trip_id=t.id AND a.token_hash=?
 			AND a.expires_at>UTC_TIMESTAMP(6) AND a.idle_expires_at>UTC_TIMESTAMP(6)))`, key[:], token[:]))
 }
 
@@ -85,7 +88,7 @@ func (s Sessions) scan(row *sql.Row) (model.Session, error) {
 	var session model.Session
 	var schema uint16
 	var data []byte
-	err := row.Scan(&session.Revision, &schema, &session.CatalogVersion, &data)
+	err := row.Scan(&session.Revision, &schema, &session.CatalogVersion, &data, &session.TripID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return model.Session{}, model.ErrSessionRequired
 	}
@@ -259,6 +262,9 @@ func (s Sessions) change(ctx context.Context, key, token [32]byte, revision uint
 	}
 	session.Revision++
 	session.State = next
+	if next.Stage != "form" {
+		session.TripID = tripID
+	}
 	return session, nil
 }
 
