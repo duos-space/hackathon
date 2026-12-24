@@ -1,5 +1,5 @@
-import { useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { ArrowRight, ChevronDown, Compass, MapPin, Sparkles, TrainFront } from 'lucide-react'
+import { useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { ArrowRight, CheckCircle2, ChevronDown, Compass, MapPin, Sparkles, TrainFront } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import {
   demoSearch, hasDemo, origins, readSearch, tripDays,
@@ -13,6 +13,8 @@ type Props = {
   blocked: boolean
   onSearch: (search: Search) => Promise<Errors | undefined>
 }
+
+const demoDates = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'short', timeZone: 'UTC' })
 
 function CityList({ name, title, cities, initial, error }: {
   name: 'excludedCityIds' | 'visitedCityIds'
@@ -51,14 +53,23 @@ function CityList({ name, title, cities, initial, error }: {
 export function SearchForm({ data, initial, busy, blocked, onSearch }: Props) {
   const disabled = busy || blocked
   const [demo, setDemo] = useState(0)
+  const [showSummary, setShowSummary] = useState(false)
   const values = demo ? demoSearch : initial
   const [dateFrom, setDateFrom] = useState(initial?.dateFrom ?? '')
   const [dateTo, setDateTo] = useState(initial?.dateTo ?? '')
   const [errors, setErrors] = useState<Errors>({})
   const notice = useRef<HTMLDivElement>(null)
   const form = useRef<HTMLFormElement>(null)
+  const searchButton = useRef<HTMLButtonElement>(null)
+
+  useLayoutEffect(() => {
+    if (!demo) return
+    searchButton.current?.focus({ preventScroll: true })
+    searchButton.current?.scrollIntoView?.({ block: 'nearest' })
+  }, [demo])
 
   function fillDemo() {
+    setShowSummary(true)
     setErrors({})
     setDateFrom(demoSearch.dateFrom)
     setDateTo(demoSearch.dateTo)
@@ -93,6 +104,7 @@ export function SearchForm({ data, initial, busy, blocked, onSearch }: Props) {
 
   function clearError(target: EventTarget) {
     if (!(target instanceof HTMLInputElement || target instanceof HTMLSelectElement)) return
+    setShowSummary(false)
     const { name } = target
     const dates = (name === 'dateFrom' || name === 'dateTo') && target.form
       ? readSearch(new FormData(target.form), data) : undefined
@@ -221,7 +233,16 @@ export function SearchForm({ data, initial, busy, blocked, onSearch }: Props) {
               initial={values?.visitedCityIds ?? []} error={errors.visitedCityIds} />
           </div>
         </fieldset>
-        <Button type="submit" className="mt-5 w-full max-sm:px-3 max-sm:text-base" disabled={disabled}>
+        {showSummary && (
+          <p id="demo-summary" className="trip-summary">
+            <strong><CheckCircle2 size={17} aria-hidden="true" /> Анкета заполнена</strong>
+            {data.cities.find(city => city.id === demoSearch.originCityId)?.label} ·{' '}
+            {demoDates.formatRange(new Date(demoSearch.dateFrom), new Date(demoSearch.dateTo))} ·{' '}
+            {demoSearch.budgetRub.toLocaleString('ru-RU')}&nbsp;₽
+          </p>
+        )}
+        <Button ref={searchButton} type="submit" className="trip-submit mt-5 w-full max-sm:px-3 max-sm:text-base"
+          aria-describedby={showSummary ? 'demo-summary' : undefined} disabled={disabled}>
           {busy
             ? <><Compass aria-hidden="true" className="animate-spin" /> Ищем направления</>
             : <>Найти направления <ArrowRight aria-hidden="true" /></>}

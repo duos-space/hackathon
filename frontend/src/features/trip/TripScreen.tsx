@@ -38,6 +38,8 @@ export function TripScreen({ page, geometry, positionTime, readVersion, paused, 
   const { route, position, passport } = page
   const { points } = route
   const arrived = position === points.length
+  const currentStop = points[position - 1]
+  const storyIsPrimary = currentStop && !passport.some(card => card.pointId === currentStop.pointId)
   const finishing = pending === 'finish'
   const heading = useRef<HTMLHeadingElement>(null)
   const finishButton = useRef<HTMLButtonElement>(null)
@@ -62,7 +64,13 @@ export function TripScreen({ page, geometry, positionTime, readVersion, paused, 
 
   if (arrived && running) setRunning(false)
 
-  useEffect(() => { heading.current?.focus({ preventScroll: true }) }, [])
+  useLayoutEffect(() => {
+    const title = heading.current
+    if (!title || title.closest('[aria-hidden="true"], [inert]')) return
+    title.focus({ preventScroll: true })
+    if (window.scrollY || window.scrollX) window.scrollTo(0, 0)
+  }, [])
+
   useEffect(() => {
     if (arrived && error) finishButton.current?.focus()
   }, [arrived, error])
@@ -155,10 +163,24 @@ export function TripScreen({ page, geometry, positionTime, readVersion, paused, 
       <div className="journey-layout">
         <div className="journey-board">
           <RouteMap points={points} geometry={geometry} position={position} disabled={finishing} onSelect={openStory} />
-          {positionTime && <p className="journey-time">
-            {recovery ? 'Последняя позиция' : 'Позиция подтверждена'}{' '}
-            <time dateTime={positionTime}>{new Date(positionTime).toLocaleString('ru-RU')}</time>
-          </p>}
+          <div className="journey-current">
+            {!arrived && <div aria-live="polite">
+              {currentStop ? (
+                <Button size="sm" variant={storyIsPrimary ? 'default' : 'outline'} aria-haspopup="dialog"
+                  onClick={event => openStory(currentStop.pointId, event.currentTarget)}>
+                  <BookOpen size={18} aria-hidden="true" />Открыть историю · {currentStop.name}
+                </Button>
+              ) : (
+                <p className="flex min-h-11 items-center gap-2 text-sm font-semibold sm:text-base">
+                  <BookOpen size={18} aria-hidden="true" />Первая история · {points[0]!.name}
+                </p>
+              )}
+            </div>}
+            {positionTime && <p className="journey-time">
+              {recovery ? 'Последняя позиция' : 'Позиция подтверждена'}{' '}
+              <time dateTime={positionTime}>{new Date(positionTime).toLocaleString('ru-RU')}</time>
+            </p>}
+          </div>
           {arrived ? (
             <div className="journey-arrival">
               <p role="status" className="w-full text-sm font-normal text-blue-100">
@@ -192,7 +214,7 @@ export function TripScreen({ page, geometry, positionTime, readVersion, paused, 
                     </button>
                   ))}
                 </div>
-                <Button disabled={blocked} onClick={() => setRunning(!running)}>
+                <Button variant={storyIsPrimary ? 'outline' : 'default'} disabled={blocked} onClick={() => setRunning(!running)}>
                   {running ? <Pause size={19} aria-hidden="true" /> : <Play size={19} aria-hidden="true" />}
                   {running ? 'Пауза' : position ? 'Продолжить' : 'Поехали'}
                 </Button>

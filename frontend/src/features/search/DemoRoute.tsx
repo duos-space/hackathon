@@ -49,10 +49,9 @@ export function DemoRoute({ children, blocked, starting, onBack, onStart, select
   return (
     <>
       <div ref={preview}>{children}</div>
-      <div className="mx-auto mt-5 max-w-xl space-y-3 rounded-3xl bg-[#0a2053]/95 p-5 text-center text-white">
-        <p className="text-sm text-blue-100">
-          {signedIn ? 'Поездка и открытки сохранятся в аккаунте.' : 'Войдите до начала поездки, чтобы сохранить открытки в аккаунте.'}
-        </p>
+      {/* Пока маршрут раскрывается, Tab ведет к условиям старта, не к ссылке внизу страницы. */}
+      <section className="mx-auto mt-3 max-w-xl space-y-3 rounded-3xl bg-[#0a2053]/95 p-4 text-center text-white sm:mt-5 sm:p-5"
+        aria-label="Начало поездки" tabIndex={ready ? undefined : 0}>
         {plan === 'legacy' ? (
           <Button disabled={disabled} onClick={onStart}>Начать путешествие</Button>
         ) : plan === 'failed' ? (
@@ -64,8 +63,8 @@ export function DemoRoute({ children, blocked, starting, onBack, onStart, select
           </>
         ) : (
           <PaymentDialog
-            trigger={<Button disabled={disabled || !plan} className="px-4 text-base">
-              {starting ? 'Начинаем путешествие…' : 'Перейти к тестовой оплате'}
+            trigger={<Button disabled={disabled || !plan} className="max-w-full px-4 text-base">
+              {starting ? 'Начинаем путешествие…' : plan ? 'Перейти к тестовой оплате' : 'Считаем стоимость…'}
             </Button>}
             description="Это демонстрация. Деньги не спишутся, билеты и брони не оформляются."
             amount={plan?.totalKopecks} disabled={disabled || !plan} onConfirm={onStart}
@@ -76,12 +75,15 @@ export function DemoRoute({ children, blocked, starting, onBack, onStart, select
             <p className="text-sm text-blue-900">Тестовая карта · без списания</p>
           </PaymentDialog>
         )}
+        <p className="text-sm text-blue-100">
+          {signedIn ? 'Поездка и открытки сохранятся в аккаунте.' : 'Можно играть без входа. Чтобы сохранить открытки в аккаунте, войдите до старта.'}
+        </p>
         {plan !== 'legacy' && <div>
           <Button variant="outline" size="sm" disabled={disabled} onClick={onBack}>
             Назад к конвертам
           </Button>
         </div>}
-      </div>
+      </section>
     </>
   )
 }

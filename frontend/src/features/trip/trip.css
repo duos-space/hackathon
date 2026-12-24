@@ -122,8 +122,26 @@
   text-decoration: underline;
 }
 
+.journey-current {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .6rem;
+  padding: 1rem 1.5rem 0;
+  overflow-wrap: anywhere;
+}
+
+.journey-current:empty {
+  display: none;
+}
+
+.journey-current button {
+  line-height: 1.25;
+  padding-block: .45rem;
+  text-wrap: balance;
+}
+
 .journey-time {
-  padding: .75rem 1rem 0;
   font-size: .85rem;
   color: #d5e4ff;
 }
@@ -193,7 +211,7 @@
 }
 
 .journey-controls {
-  padding: 1.25rem 1.5rem 0;
+  padding: .85rem 1.5rem 0;
   gap: .8rem;
 }
 
@@ -439,6 +457,26 @@ label.task-option {
 
   .route-map {
     aspect-ratio: 1.45;
+    min-height: clamp(18rem, 42svh, 22rem);
+  }
+
+  .journey-current {
+    flex-direction: column;
+    gap: .45rem;
+    padding: .75rem .65rem 0;
+  }
+
+  .journey-current > div, .journey-current button {
+    width: 100%;
+  }
+
+  .journey-current p {
+    justify-content: center;
+    text-align: center;
+  }
+
+  .journey-time {
+    font-size: .8rem;
   }
 
   .route-simulation {
@@ -508,5 +546,35 @@ label.task-option {
 
   .journey-stop {
     padding-block: .45rem;
+  }
+}
+
+@media (width < 40rem) and (height <= 37.5rem) {
+  .journey-title {
+    margin-bottom: .5rem;
+  }
+
+  .journey-current {
+    padding-top: .5rem;
+  }
+
+  .journey-current > div:has(p) {
+    display: none;
+  }
+
+  .journey-controls {
+    padding-top: .5rem;
+  }
+}
+
+@media (width < 22.5rem) {
+  .journey-time {
+    font-size: .75rem;
+  }
+
+  .journey-current button {
+    padding-inline: .35rem;
+    font-size: .875rem;
+    gap: .25rem;
   }
 }

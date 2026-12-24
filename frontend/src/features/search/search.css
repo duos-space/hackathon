@@ -104,6 +104,29 @@
   color: #526180;
 }
 
+.trip-submit {
+  scroll-margin-bottom: max(1.5rem, env(safe-area-inset-bottom));
+}
+
+.trip-summary {
+  margin-top: 0.875rem;
+  text-align: center;
+  font-size: 0.875rem;
+  color: #435b83;
+}
+
+.trip-summary strong {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.3rem;
+  color: #06644b;
+}
+
+.trip-summary + .trip-submit {
+  margin-top: 0.75rem;
+}
+
 .trip-fields,
 .trip-pair {
   display: grid;
@@ -303,6 +326,20 @@
 
   .trip-head {
     margin-bottom: 0.6rem;
+  }
+
+  .trip-moods label {
+    padding-inline: .55rem;
+    margin-right: .25rem;
+    font-size: .875rem;
+  }
+
+  .trip-summary {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: .25rem 1rem;
+    margin-top: .5rem;
   }
 }
 

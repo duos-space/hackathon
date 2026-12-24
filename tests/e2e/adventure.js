@@ -121,6 +121,7 @@ export async function reveal(page, index, mode) {
     } else {
       await expect(heading).toBeFocused()
       await page.keyboard.press('Tab')
+      await expect(page.getByRole('region', { name: 'Начало поездки' })).toBeFocused()
       await page.keyboard.press('Enter')
       await page.keyboard.press('Escape')
     }
