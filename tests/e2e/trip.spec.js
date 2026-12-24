@@ -151,6 +151,7 @@ async function travel(page, index, skipped) {
   expect(state).toMatchObject({ stage: 'travelling', position: 0, route: { destination } })
   expect(state.route.points.map(p => p.pointId)).toEqual(points.map(p => p.pointId))
   await expect(page.getByRole('heading', { name: 'Поездка идет' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Поездка идет' })).toBeInViewport({ ratio: 1 })
   expect(starts).toEqual(['POST'])
   // Останавливаем время до запуска поезда. Проверки карты и API могут идти дольше шага.
   const now = Date.now()
@@ -185,7 +186,9 @@ async function travel(page, index, skipped) {
         await expect(dialog.getByText(points[0].story)).toBeVisible()
         await activate(back)
       }
-      await activate(stops.nth(i))
+      const readStory = button(page, 'Открыть историю · ' + point.name)
+      if (i === 0) await expect(readStory).toBeInViewport({ ratio: 1 })
+      await activate(i === 0 ? readStory : stops.nth(i))
       await expect(dialog.getByText(point.story)).toBeVisible()
       await expect(dialog.getByText(point.task.question)).toHaveCount(0)
       await activate(button(dialog, 'К заданию'))
@@ -196,6 +199,7 @@ async function travel(page, index, skipped) {
         cards.push({ pointId: point.pointId, ...point.postcard })
       }
       await activate(back)
+      await expect(stops.nth(i)).toContainText(skipped.includes(i) ? 'Открыть историю и задание' : 'Открытка получена')
       expect((await snapshot(page)).state.passport).toEqual(cards)
       await activate(button(page, /^Паспорт/))
       await collection(dialog, cards)

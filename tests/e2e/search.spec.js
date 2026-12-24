@@ -88,9 +88,32 @@ test('Подсмотреть город и вернуться к тем же к�
   await button(page, /^Открыть конверт 1/).click()
   await expect(page.getByRole('heading', { name: cities[0], exact: true })).toBeVisible()
   await page.reload()
+  await expect(button(page, 'Назад к конвертам')).toBeEnabled()
+  await expect(button(page, 'Вернуться к подбору')).toHaveCount(0)
   await button(page, 'Назад к конвертам').click()
   await expect(button(page, /^Открыть конверт/)).toHaveCount(3)
   expect((await snapshot(page)).state).toEqual({ ...state, revision: state.revision + 2 })
   await button(page, /^Открыть конверт 2/).click()
   await expect(page.getByRole('heading', { name: cities[1], exact: true })).toBeVisible()
+})
+
+test('Демоанкета показывает условия и поиск без ручной прокрутки', async ({ page }) => {
+  const submit = button(page, 'Найти направления')
+  for (const [width, height] of [[320, 568], [375, 667], [390, 844], [1280, 720]]) {
+    await page.setViewportSize({ width, height })
+    await activate(button(page, 'Заполнить демоанкету'))
+    await expect(submit).toBeFocused()
+    await expect(submit).toBeInViewport({ ratio: 1 })
+    await expect(page.getByText('Анкета заполнена')).toBeInViewport({ ratio: 1 })
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
+  }
+  expect((await snapshot(page)).state.stage).toBe('form')
+})
+
+test('В гостевом демо из раздела без сети можно вернуться к игре', async ({ page }) => {
+  await page.getByRole('link', { name: 'Поездка без интернета' }).click()
+  await expect(page.getByText(/Для доступа войдите/)).toBeVisible()
+  await expect(page.getByText(/билет|оплаты|заказа/i)).toHaveCount(0)
+  await page.getByRole('link', { name: 'Вернуться к игре' }).click()
+  await expect(button(page, 'Заполнить демоанкету')).toBeVisible()
 })

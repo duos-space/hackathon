@@ -360,6 +360,11 @@
     padding-block: 0.6rem;
   }
 
+  .route-preview {
+    margin-top: .25rem;
+    padding-top: .5rem;
+  }
+
   .route-stops ol {
     flex-direction: column;
     text-align: left;
@@ -383,5 +388,19 @@
     left: 0.94rem;
     width: 3px;
     height: 100%;
+  }
+}
+
+@media (width < 49rem) and (height <= 44rem) {
+  .route-heading, .route-stops {
+    padding-block: .75rem;
+  }
+
+  .route-stops ol {
+    margin-block: .5rem 0;
+  }
+
+  .route-stops li {
+    padding-block: .15rem;
   }
 }
