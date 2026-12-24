@@ -31,7 +31,7 @@ func TestMySQLProfile(t *testing.T) {
 	versions := bundledCatalog(t)
 	holds := &testHolds{}
 	var now time.Time
-	h, _ := billingRoutesAt(db, versions, inventory.Demo, config.DefaultLimits(), holds, nil, nil, func() time.Time { return now })
+	h, _, _ := billingRoutesAt(db, versions, inventory.Demo, config.DefaultLimits(), holds, nil, nil, func() time.Time { return now })
 	game := service.Adventure{Catalog: versions}
 	store := repository.Accounts{DB: db, Games: repository.Sessions{DB: db, ValidState: game.ValidState}}
 	exec := func(q string, args ...any) {

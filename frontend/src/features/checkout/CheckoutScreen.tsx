@@ -1,3 +1,4 @@
+import { watchBinding } from '@/api/accountBinding'
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { ArrowRight, BedDouble, RefreshCw } from 'lucide-react'
@@ -186,7 +187,14 @@ export function CheckoutScreen({ page, session, checkoutDraft, generation, envel
     }
   })
 
+  const bindingChanged = useEffectEvent((value: string | null) => {
+    const current = view?.owner ?? currentSession.current
+    if (value && (!current || current.offlineBinding === value)) return
+    closeAccess()
+  })
+
   useEffect(() => {
+    const unwatch = watchBinding(value => bindingChanged(value))
     function offline() {
       checkoutDraft.clear()
       active.current?.abort()
@@ -211,6 +219,7 @@ export function CheckoutScreen({ page, session, checkoutDraft, generation, envel
     window.addEventListener('pageshow', transition)
     return () => {
       mounted = false
+      unwatch()
       active.current?.abort()
       active.current = null
       window.removeEventListener('offline', offline)
@@ -344,7 +353,7 @@ export function CheckoutScreen({ page, session, checkoutDraft, generation, envel
           </div>
           <div ref={summary} tabIndex={-1}>
             {order ? <>
-              <Summary key={[snapshot, editing].join(':')} order={order} route={route} onPay={() => void run(payment)}
+              <Summary disabled={disabled} key={[snapshot, editing].join(':')} order={order} route={route} onPay={() => void run(payment)}
                 onResume={() => void run(resumePayment)} onStart={onStart}
                 onDiscard={editing ? () => { setMessage(''); replace(state) } : undefined} />
               {state.options && <Passengers route={route} options={state.options} draft={draft} onEdit={setDraft}

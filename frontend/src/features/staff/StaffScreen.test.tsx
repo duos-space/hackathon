@@ -87,6 +87,7 @@ it('с view скрывает данные и команды, находит об
   expect(screen.queryByText(/DEMO-1|Пассажир 1|Открыть документ|Сохранить состав|Управление доступом/)).toBeNull()
   respond({ items: [{ ...cases.items[0], serviceId: 'other', status: 'closed' }], nextCursor: 'next' }, cases)
   await click('Обращение case-01')
+  expect(screen.getByRole('link', { name: 'Открыть карточку обращения' })).toHaveAttribute('href', '/?support=case-01')
   expect(screen.getByText(/В работе/)).toBeVisible()
   expect(api.mock.calls.map(([url]) => url)).toEqual([
     '/staff/trips?period=current', '/trips/trip-01', '/orders/order-01', '/staff/cases', '/staff/cases?cursor=next',
@@ -119,6 +120,8 @@ it('показывает в очереди возврат и причины об
   expect(screen.getByText(/Платеж p1 · Возврат r1/)).toBeVisible()
   expect(screen.getByText(/2\s?993,33 ₽ · Ошибка возврата/)).toBeVisible()
   expect(screen.getByText('Платеж p2')).toBeVisible()
+  expect(screen.getAllByRole('link', { name: 'Открыть карточку обращения' }).map(a => a.getAttribute('href')))
+    .toEqual(['/?support=payment-case', '/?support=case-01', '/?support=payment-unknown'])
   expect(screen.getByText(/Срок повтора истек/)).toBeVisible()
   await click('Следующая страница обращений')
   expect(screen.getByText('Снятие брони не подтверждено')).toBeVisible()

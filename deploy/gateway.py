@@ -13,7 +13,11 @@ def render(host, token, trip_key):
         raise ValueError("Для HTTP и WSS нужны разные ключи по 32 байта в hex")
     directory = Path(__file__).resolve().parent
     http = (directory / "gateway.yaml.in").read_text(encoding="utf-8")
-    events = (directory / "trip-events.yaml.in").read_text(encoding="utf-8")
+    template = Template((directory / "trip-events.yaml.in").read_text(encoding="utf-8"))
+    events = "".join(
+        template.safe_substitute(EVENT_PATH=path, EVENT_LABEL=label)
+        for path, label in (("trip-events", "поездки"), ("staff/access-events", "служебного доступа"))
+    )
     marker = "  /{path+}:"
     if http.count(marker) != 1:
         raise ValueError("Не найден единственный общий маршрут HTTP")

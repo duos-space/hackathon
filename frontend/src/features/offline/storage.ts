@@ -2,7 +2,7 @@ import type { Snapshot } from './snapshot'
 import type { Encrypted } from './vault'
 
 export type Access = { accountId: string; offlineBinding: string; until: number }
-export type Copy = { owner: Access; trip: Snapshot; savedAt: number; files: Encrypted[] }
+export type Copy = { owner: Access; trip: Snapshot; savedAt: number; files: Encrypted[]; held?: Encrypted[] }
 export const marker = 'tutu:offline:v1'
 export const accessChannel = 'tutu:offline:access-lost'
 
@@ -70,15 +70,18 @@ export async function readCopy() {
   await transaction('readonly', store => {
     const snapshot = store.get('snapshot')
     const files = store.get('files')
-    files.onsuccess = () => {
-      if (snapshot.result) copy = { ...snapshot.result, files: files.result ?? [] }
+    const held = store.get('held')
+    held.onsuccess = () => {
+      if (!snapshot.result) return
+      const { hasHeld, ...value } = snapshot.result
+      copy = { ...value, files: files.result ?? [], held: hasHeld ? held.result : undefined }
     }
   })
   if (copy && valid(copy)) return copy
 }
 
 export async function writeCopy(copy: Copy, signal?: AbortSignal) {
-  const { files, ...snapshot } = copy
+  const { files, held, ...snapshot } = copy
   const last = localStorage.getItem(marker)
   function guard() {
     signal?.throwIfAborted()
@@ -86,8 +89,10 @@ export async function writeCopy(copy: Copy, signal?: AbortSignal) {
   }
   await transaction('readwrite', store => {
     guard()
-    store.put(snapshot, 'snapshot')
+    store.put({ ...snapshot, hasHeld: !!held?.length }, 'snapshot')
     store.put(files, 'files')
+    if (held?.length) store.put(held, 'held')
+    else store.delete('held')
   })
   guard()
   localStorage.setItem(marker, binding(copy.owner) + ':' + crypto.randomUUID())
@@ -95,5 +100,11 @@ export async function writeCopy(copy: Copy, signal?: AbortSignal) {
 
 export async function clearCopy() {
   localStorage.removeItem(marker)
-  await transaction('readwrite', store => store.clear())
+  await transaction('readwrite', store => {
+    // Пока открывалась БД, в другой вкладке могла появиться новая копия.
+    const snapshot = store.get('snapshot')
+    snapshot.onsuccess = () => {
+      if (!localStorage.getItem(marker)) store.clear()
+    }
+  })
 }

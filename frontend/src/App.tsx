@@ -3,6 +3,7 @@ import type { Adventure } from '@/api/adventure'
 import { AppShell } from '@/components/AppShell'
 import { ConnectionStatus, type ConnectionState } from '@/components/ConnectionStatus'
 import { SearchScreen } from '@/features/search/SearchScreen'
+import { SupportScreen } from '@/features/support/SupportScreen'
 import { createAdventureClient } from '@/api/client'
 import { AccountMenu, LogoutStatus } from '@/features/account/AccountMenu'
 import { useAccount } from '@/features/account/useAccount'
@@ -12,6 +13,13 @@ import { StaffScreen } from '@/features/staff/StaffScreen'
 export function App() {
   const query = new URLSearchParams(window.location.search)
   if (query.has('staff')) return <StaffScreen />
+  if (query.has('support') || query.has('notifications')) {
+    const staff = query.has('support')
+    const screen = <SupportScreen staff={staff} orderId={query.get('notifications')} />
+    return <AppShell showBackground={false} account={<a href="/#/account">Аккаунт</a>}>
+      {staff ? screen : <OfflineBoundary offline={false}>{screen}</OfflineBoundary>}
+    </AppShell>
+  }
   const offline = query.has('offline')
   return <AdventureApp search={query.has('search') && !offline} startInCopy={offline || !navigator.onLine} />
 }

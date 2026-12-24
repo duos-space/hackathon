@@ -33,11 +33,20 @@ const gatewayKey = "X-Trip-Gateway-Key"
 
 var connectionID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,50}$`)
 
+func validGatewayRequest(r *http.Request, secret string) bool {
+	return len(secret) >= 32 && len(r.Header.Values(gatewayKey)) == 1 &&
+		subtle.ConstantTimeCompare([]byte(secret), []byte(r.Header.Get(gatewayKey))) == 1 &&
+		len(r.Header.Values(gatewayEvent)) == 1 && len(r.Header.Values(gatewayID)) == 1 &&
+		connectionID.MatchString(r.Header.Get(gatewayID))
+}
+
+func gatewayOrigin(r *http.Request) bool {
+	return len(r.Header.Values("Origin")) == 1 && r.Header.Get("Origin") == "https://nomads.devs.li"
+}
+
 func (g TripGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	id := r.Header.Get(gatewayID)
-	if len(g.Secret) < 32 || len(r.Header.Values(gatewayKey)) != 1 ||
-		subtle.ConstantTimeCompare([]byte(g.Secret), []byte(r.Header.Get(gatewayKey))) != 1 ||
-		len(r.Header.Values(gatewayEvent)) != 1 || len(r.Header.Values(gatewayID)) != 1 || !connectionID.MatchString(id) {
+	if !validGatewayRequest(r, g.Secret) {
 		w.WriteHeader(403)
 		return
 	}
@@ -46,7 +55,7 @@ func (g TripGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var err error
 	switch r.Header.Get(gatewayEvent) {
 	case "CONNECT":
-		if len(r.Header.Values("Origin")) != 1 || r.Header.Get("Origin") != "https://nomads.devs.li" {
+		if !gatewayOrigin(r) {
 			w.WriteHeader(403)
 			return
 		}
