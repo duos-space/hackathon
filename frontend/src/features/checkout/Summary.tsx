@@ -19,9 +19,9 @@ const reasons = {
   already_started: 'Поездка уже началась',
 }
 
-type Props = { order: Order; route: Itinerary; onPay: () => void; onResume: () => void; onStart: () => void; onDiscard?: () => void }
+type Props = { disabled: boolean; order: Order; route: Itinerary; onPay: () => void; onResume: () => void; onStart: () => void; onDiscard?: () => void }
 
-export function Summary({ order, route, onPay, onResume, onStart, onDiscard }: Props) {
+export function Summary({ disabled, order, route, onPay, onResume, onStart, onDiscard }: Props) {
   const { quote, payment, readiness } = order
   const [accepted, setAccepted] = useState(false)
   const [now, setNow] = useState(Date.now)
@@ -71,6 +71,7 @@ export function Summary({ order, route, onPay, onResume, onStart, onDiscard }: P
       </>}
       {order.notifications.length > 0 && <details>
         <summary>История уведомлений</summary>
+        {!disabled && <a className="underline" href={'/?notifications=' + encodeURIComponent(order.orderId)}>Открыть историю со статусами доставки</a>}
         {order.notifications.map(event =>
           <p key={event.eventId}>{date(event.occurredAt)} · {event.status}. {event.action}</p>)}
       </details>}

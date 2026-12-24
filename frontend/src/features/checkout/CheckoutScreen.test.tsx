@@ -752,6 +752,7 @@ it('после отказа обновляет брони и разрешает 
   expect(agree).not.toBeChecked()
   expect(button('Перейти к тестовой оплате')).toBeDisabled()
   fireEvent.click(screen.getByText('История уведомлений'))
+  expect(screen.getByRole('link', { name: /Открыть историю/ })).toHaveAttribute('href', '/?notifications=order-01')
   expect(screen.getByText(/Оплата отклонена\. Проверить заказ/)).toBeVisible()
   replies[base] = { ...paying, quote, acceptedVersion: 3, payment }
   fireEvent.click(agree)
@@ -889,7 +890,14 @@ it('после отказа заново бронирует тот же зака
   expect(screen.getByText(/Оплата отклонена. Проверить заказ/)).toBeVisible()
   fireEvent.click(accept)
   replies[base] = { ...next, status: 'paying', payment: { ...operation, status: 'checking', quoteVersion: 3 } }
+  const gate = Promise.withResolvers<Response>()
+  replies[base + '/payments'] = gate.promise
+  const link = { name: /Открыть историю/ }
+  expect(screen.getByRole('link', link)).toHaveAttribute('href', '/?notifications=order-01')
   click('Перейти к тестовой оплате')
+  await waitFor(() => expect(writes).toHaveLength(2))
+  expect(screen.queryByRole('link', link)).toBeNull()
+  await act(async () => gate.resolve(Response.json({ ...operation, status: 'checking', quoteVersion: 3 })))
   expect(await screen.findByText('Проверяем оплату')).toBeVisible()
   expect(writes.map(w => w.url)).toEqual([base + '/refresh', base + '/payments'])
   expect(writes[1]?.body).toEqual({ quoteVersion: 3, totalKopecks: 900000, currency: 'RUB' })
@@ -1159,6 +1167,22 @@ it('сохраняет старт по бесплатному билету по�
   expect(canStart(game)).toBe(true)
   game.readiness.canStart = false
   expect(canStart(game)).toBe(false)
+})
+
+it('при отзыве из другой вкладки закрывает заказ, прерывает загрузку и игнорирует поздний ответ', async () => {
+  const { request } = setup(ready)
+  await screen.findByText('Заказ № order-01')
+  const late = Promise.withResolvers<Response>()
+  request.mockImplementationOnce(() => late.promise)
+  click('Обновить заказ')
+  const signal = request.mock.calls.at(-1)?.[1]?.signal
+  const key = 'tutu:account:binding'
+  localStorage.setItem(key, '')
+  act(() => { window.dispatchEvent(new StorageEvent('storage', { key, newValue: '' })) })
+  expect(signal?.aborted).toBe(true)
+  expect(screen.queryByText('Заказ № order-01')).toBeNull()
+  await act(async () => late.resolve(Response.json(itinerary)))
+  expect(screen.queryByText('Заказ № order-01')).toBeNull()
 })
 
 it('сбрасывает старую игру только после подтверждения нового подбора', async () => {

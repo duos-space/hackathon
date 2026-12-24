@@ -394,8 +394,8 @@ it.each(['accountId', 'offlineBinding', 'tripId', 'orderId', 'version'] as const
   expect(write).not.toHaveBeenCalled()
 })
 
-it('при смене версии копии повторно читает только заказ перед удалением файлов', async () => {
-  const { write, request } = savedOrder()
+it('при смене версии копии блокирует файлы до повторного чтения заказа и возвращает подтвержденные версии', async () => {
+  const { copy, write, request } = savedOrder()
   request.mockImplementationOnce(async () => {
     localStorage.setItem(storage.marker, storage.ownerKey(owner) + '2:new')
     return Response.json({ ...ready, documents: [] })
@@ -405,7 +405,10 @@ it('при смене версии копии повторно читает то
   expect(request.mock.calls.map(([url]) => url)).toEqual([
     '/api/v1/trips/trip-01', '/api/v1/orders/order-01', '/api/v1/orders/order-01',
   ])
-  expect(write).not.toHaveBeenCalled()
+  expect(write).toHaveBeenCalledTimes(2)
+  expect(write).toHaveBeenNthCalledWith(1, { ...copy, files: [], held: copy.files })
+  expect(write).toHaveBeenNthCalledWith(2, { ...copy, held: undefined })
+  expect(await storage.readCopy()).toEqual(copy)
 })
 
 it('сохраняет разблокировку при обновлении профиля и закрывает документ при отзыве в той же вкладке', async () => {

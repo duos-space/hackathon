@@ -37,7 +37,7 @@ var templates = map[string]template{
 	"payment_failed":      {"payment", "Оплата отклонена", "Проверить заказ", false},
 	"issued":              {"issue", "Услуга оформлена", "Проверить услуги", false},
 	"waiting":             {"waiting", "Услуга в ожидании", "Следить за статусом", false},
-	"support":             {"support", "Передано менеджеру", "Открыть обращение", false},
+	"support":             {"support", "Передано менеджеру", "Проверить статус в заказе", false},
 	"document":            {"document", "Документы готовы", "Открыть документы", false},
 	"boarding":            {"boarding", "Посадка открыта", "Открыть билет", false},
 	"cancelling":          {"cancellation", "Отмена в обработке", "Проверить заказ", false},
@@ -47,9 +47,9 @@ var templates = map[string]template{
 	"refunded":            {"refund", "Возврат подтвержден", "Проверить заказ", false},
 	"delay":               {"delay", "Риск опоздания", "Проверить время отправления в заказе", true},
 	"rescheduled":         {"change", "Рейс перенесен", "Проверить изменения в заказе", true},
-	"flight_cancelled":    {"cancellation", "Рейс отменен", "Связаться с поддержкой", true},
-	"ticket_problem":      {"document", "Требуется проверка билета", "Связаться с поддержкой", true},
-	"reply_required":      {"support", "Менеджер ждет ответа", "Ответить менеджеру в заказе", true},
+	"flight_cancelled":    {"cancellation", "Рейс отменен", "Проверить статус в заказе", true},
+	"ticket_problem":      {"document", "Требуется проверка билета", "Проверить статус в заказе", true},
+	"reply_required":      {"support", "Менеджер запросил тестовый звонок", "Проверить статус в заказе", true},
 }
 
 type Notification struct {

@@ -100,9 +100,13 @@ func checkRefundCase(t *testing.T, b repository.Billing, provider *testProvider,
 		actions := "/staff/payment-cases/" + item.ID + "/actions"
 		request("POST", actions, `{"action":"claim"}`, "take-again", 200, nil)
 		queue := repository.Issuance{Accounts: b.Accounts}
+		session, err := b.Accounts.Session(t.Context(), supervisor)
+		if err != nil {
+			t.Fatal(err)
+		}
 		for _, result := range []string{"canceled", "succeeded"} {
 			calls = len(provider.calls)
-			if _, err := queue.HandleCase(t.Context(), supervisor, "check-"+result, item.ID, "refund"); err != nil {
+			if _, err := queue.HandleCase(t.Context(), supervisor, session.OfflineBinding, "check-"+result, item.ID, "refund", false); err != nil {
 				t.Fatal(err)
 			}
 			request("POST", path, body, "declined", 200, nil)

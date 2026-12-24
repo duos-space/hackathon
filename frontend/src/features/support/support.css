@@ -1,0 +1,55 @@
+.support {
+  width: min(62rem, 92vw);
+  margin: 1rem auto 4rem;
+  overflow-wrap: anywhere;
+}
+
+.support header a { float: right; text-decoration: underline; }
+.support header { margin-bottom: 1.25rem; }
+.support h1, .support h2, .support h3 { font-weight: 700; line-height: 1.2; }
+.support h1 { display: flex; align-items: center; gap: .6rem; font-size: clamp(1.5rem, 4vw, 2.4rem); }
+.support h1 svg { flex: none; color: #ffd36b; }
+.support h2 { font-size: 1.4rem; }
+.support h3 { font-size: 1.1rem; }
+.support p { margin: .35rem 0; }
+.support fieldset { min-width: 0; }
+.support section {
+  background: white;
+  color: #10214b;
+  border-radius: 1.5rem;
+  padding: clamp(1rem, 3vw, 2rem);
+}
+.support button:enabled { cursor: pointer; }
+.support button:disabled { cursor: default; }
+.support button:focus-visible { outline-color: #10214b; box-shadow: none; }
+.support-row, .support-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .75rem;
+  margin: .75rem 0;
+}
+.support-row { justify-content: space-between; margin-top: 0; }
+.support-link { color: #194b9a; text-decoration: underline; padding: .65rem .25rem; }
+.support-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 1.5rem; margin-top: 1.5rem; }
+.support-service { align-self: start; background: #eef4ff; padding: 1rem; border-radius: 1rem; }
+.support-option { border-top: 1px solid #c5d5ed; margin-top: 1rem; padding-top: .85rem; }
+.support-entry, .support-events li, .support-attempts li {
+  display: grid;
+  border-top: 1px solid #dde5f2;
+  padding: .85rem 0;
+}
+.support-attempts { margin-top: .75rem; }
+.support-attempts li { padding-left: 1rem; border-left: 3px solid #acc5eb; }
+.support-attempts li:first-child { border-left-color: #da8119; }
+.support-entry { width: 100%; text-align: left; grid-template-columns: 1fr 1fr 1fr; gap: .5rem; }
+.support-entry:enabled:hover { background: #eef4ff; }
+.support-events li { grid-template-columns: 12rem 1fr; gap: .5rem; }
+.support time, .support-muted { color: #47597b; font-size: .92rem; }
+.support-urgent, .support [role="alert"] { color: #a03309; }
+.support-feedback:not(:empty) { padding-bottom: .75rem; }
+@media (max-width: 44rem) {
+  .support-grid, .support-entry, .support-events li { grid-template-columns: 1fr; }
+  .support-service { grid-row: 1; }
+  .support header a { float: none; display: inline-block; padding: .55rem 0; }
+}

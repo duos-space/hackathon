@@ -88,7 +88,7 @@ func TestMySQLTripEvents(t *testing.T) {
 	exec(sessionSQL, hash[:], ownerID, tripID, rand.Text())
 	defer db.Exec("DELETE FROM account_sessions WHERE account_id IN (?,?)", ownerID, otherID)
 	exec(sessionSQL, otherHash[:], otherID, nil, rand.Text())
-	h := withTripEvents(t.Context(), routes(db, versions), db, versions, "")
+	h := withTripEvents(t.Context(), routes(db, versions), db, versions, "", handler.Accounts{})
 	server := httptest.NewServer(h)
 	defer server.Close()
 	dial := func(cookie, origin string, status int) *websocket.Conn {
@@ -328,5 +328,26 @@ func TestMySQLTripEvents(t *testing.T) {
 	waitRemoved()
 	if len(client.closed) != 0 || len(client.sent) != 0 {
 		t.Fatal("продолжение доставки после истечения срока закрытия")
+	}
+}
+
+func TestInternalEventRoutes(t *testing.T) {
+	// Обработчики должны отклонить отсутствие ключа до обращения к БД.
+	// Фоновая доставка в этом тесте не запускается.
+	ctx, stop := context.WithCancel(t.Context())
+	stop()
+	for _, key := range []string{"", strings.Repeat("k", 32)} {
+		api := withTripEvents(ctx, http.NotFoundHandler(), nil, nil, key, handler.Accounts{Events: &handler.AccessEvents{}})
+		for _, path := range []string{"/api/internal/trip-events", "/api/internal/staff/access-events"} {
+			w := httptest.NewRecorder()
+			api.ServeHTTP(w, httptest.NewRequest("POST", path, nil))
+			want := http.StatusForbidden
+			if key == "" {
+				want = http.StatusNotFound
+			}
+			if w.Code != want {
+				t.Fatalf("%s: получен %d вместо %d", path, w.Code, want)
+			}
+		}
 	}
 }

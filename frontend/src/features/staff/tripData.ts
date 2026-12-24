@@ -20,19 +20,28 @@ export type Service = {
     passengerId: string; carrier: string; ticketNumber?: string; segments: { from: string; to: string }[]
   }
 }
-const id = z.string().min(1)
+const id = z.string().refine(isText)
 const caseFields = {
   caseId: id, orderId: id, status: z.enum(['open', 'in_progress', 'closed']),
-  attempts: z.array(z.unknown()), replacements: z.array(z.unknown()),
+  attempts: z.array(z.strictObject({
+    number: z.int().min(0).max(5), occurredAt: z.iso.datetime({ offset: true }),
+    result: z.enum(['failed', 'unknown', 'confirmed']), providerReply: id,
+  })),
+  replacements: z.array(z.strictObject({
+    replacementId: id, description: id, validUntil: z.iso.datetime({ offset: true }),
+  })),
 }
-const serviceCase = z.strictObject({ ...caseFields, serviceId: id, deadline: z.iso.datetime({ offset: true }) })
+const serviceCase = z.strictObject({
+  ...caseFields, serviceId: id, deadline: z.iso.datetime({ offset: true }),
+  callStatus: z.enum(['created', 'accepted', 'delivered', 'failed', 'unknown']).optional(),
+}).refine(item => !item.callStatus || item.attempts.length > 0)
 const paymentCase = z.strictObject({
   ...caseFields,
   payment: z.strictObject({
     paymentId: id, reason: z.enum(['release_unknown', 'unknown_operation', 'payment_unconfirmed']),
   }),
 })
-const supportCase = z.union([serviceCase, paymentCase, z.strictObject({
+export const supportCase = z.union([serviceCase, paymentCase, z.strictObject({
   ...caseFields,
   refund: z.strictObject({
     refundId: id, paymentId: id, amountKopecks: z.int().nonnegative(),

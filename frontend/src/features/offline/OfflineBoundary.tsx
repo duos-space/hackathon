@@ -18,7 +18,7 @@ function notifyGame(detail: LostAccess) {
 export function OfflineBoundary({
   children, offline = !navigator.onLine || new URLSearchParams(location.search).has('offline'), mapOpen = false,
 }: { children: ReactNode; offline?: boolean; mapOpen?: boolean }) {
-  const [automatic, setAutomatic] = useState(false)
+  const [automatic, setAutomatic] = useState(() => !offline && !navigator.onLine)
   const open = offline || automatic
   const [model, setModel] = useState<Model>()
   const pending = useRef<AbortController | null>(null)
@@ -116,9 +116,11 @@ export function OfflineBoundary({
     function resume(event: PageTransitionEvent) { if (event.persisted) refresh() }
     const account = typeof BroadcastChannel === 'function' ? new BroadcastChannel('tutu:account') : null
     if (account) {
-      account.onmessage = () => {
+      account.onmessage = event => {
         window.dispatchEvent(new Event('offline-access-lost'))
-        logout()
+        // При адресном отзыве отправитель сам удаляет только прежнюю копию.
+        if (event.data === 'invalidated') hide()
+        else logout()
       }
       const channel = new BroadcastChannel(accessChannel)
       channel.onmessage = ({ data }: MessageEvent<LostAccess>) => {

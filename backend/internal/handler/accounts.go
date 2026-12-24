@@ -36,10 +36,7 @@ func (a Accounts) Register(root *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/session/activity", a.session)
 	mux.HandleFunc("DELETE /api/v1/session", a.session)
 	a.registerManagers(mux)
-	supplier, _ := a.Supplier.(repository.Issuer)
-	queue := repository.Issuance{Accounts: a.Store, Supplier: supplier}
-	registerCases(mux, "/api/v1/staff/cases", queue.Cases, queue.HandleCase)
-	registerCases(mux, "/api/v1/staff/payment-cases", a.Store.PaymentCases, a.Store.HandlePaymentCase)
+	a.registerCases(mux)
 	a.registerProfile(mux)
 	mux.HandleFunc("POST /api/v1/trips/{tripId}/orders", a.order)
 	mux.HandleFunc("GET /api/v1/orders/{orderId}", a.order)
