@@ -251,6 +251,19 @@ func TestMySQLProfile(t *testing.T) {
 		t.Helper()
 		request(c, "POST", "/adventure/"+action, fmt.Sprintf(`{"revision":%d}`, rev), "", want)
 	}
+	t.Run("game-demo с существующим заказом", func(t *testing.T) {
+		t.Setenv("ADVENTURE_MODE", "game-demo")
+		regular := h
+		defer func() { h = regular }()
+		h, _, _ = billingRoutesAt(db, versions, inventory.Demo, config.DefaultLimits(), nil, nil, nil, func() time.Time { return now })
+		command(one, "back", 2, 409)
+		command(one, "start", 2, 409)
+		var state service.View
+		read(request(one, "GET", "/adventure", "", "", 200), &state)
+		if state.Stage != "revealed" || state.Revision != 2 {
+			t.Fatal("отказ изменил поездку")
+		}
+	})
 	command(one, "start", 2, 409)
 	exec("UPDATE account_trips SET order_status='complete' WHERE id=?", trip.ID)
 	command(one, "start", 2, 409)

@@ -645,7 +645,7 @@ class MVPContract(unittest.TestCase):
                     if path == API:
                         self.assertEqual(security, [{}, {"guest": []}, {"guest": [], "account": []}])
                         continue
-                    if path in (API + "/search", API + "/reveal"):
+                    if path in (API + "/search", API + "/reveal", API + "/peek", API + "/back"):
                         self.assertEqual(security, [{"guest": []}])
                         continue
                     if path in (API + "/restart", API + "/itinerary"):

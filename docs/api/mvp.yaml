@@ -104,6 +104,35 @@ paths:
         '409': { $ref: './openapi.yaml#/components/responses/Conflict' }
         '422': { $ref: './openapi.yaml#/components/responses/Invalid' }
         '503': { $ref: './openapi.yaml#/components/responses/Unavailable' }
+  /api/v1/adventure/peek:
+    get:
+      operationId: peekDestination
+      summary: Посмотреть только город одного конверта без выбора
+      security: [{ guest: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/Generation' }
+        - { name: revision, in: query, required: true, schema: { $ref: './openapi.yaml#/components/schemas/Revision' } }
+        - { name: offerId, in: query, required: true, schema: { $ref: './openapi.yaml#/components/schemas/Id' } }
+      responses:
+        '200': { $ref: './openapi.yaml#/paths/~1api~1v1~1adventure~1peek/get/responses/200' }
+        '401': { $ref: './openapi.yaml#/components/responses/Unauthorized' }
+        '409': { $ref: './openapi.yaml#/components/responses/Conflict' }
+        '422': { $ref: './openapi.yaml#/components/responses/Invalid' }
+        '503': { $ref: './openapi.yaml#/components/responses/Unavailable' }
+  /api/v1/adventure/back:
+    post:
+      operationId: returnToEnvelopes
+      summary: Вернуться к выбору конверта до создания заказа
+      security: [{ guest: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/Generation' }
+      requestBody: { $ref: './openapi.yaml#/components/requestBodies/Command' }
+      responses:
+        '200': { $ref: './openapi.yaml#/paths/~1api~1v1~1adventure~1back/post/responses/200' }
+        '401': { $ref: './openapi.yaml#/components/responses/Unauthorized' }
+        '409': { $ref: './openapi.yaml#/components/responses/Conflict' }
+        '422': { $ref: './openapi.yaml#/components/responses/Invalid' }
+        '503': { $ref: './openapi.yaml#/components/responses/Unavailable' }
   /api/v1/adventure/reveal:
     post:
       operationId: revealDestination
