@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { RotateCcw } from 'lucide-react'
-import type { SearchPage } from '@/api/adventure'
+import type { Adventure, SearchPage } from '@/api/adventure'
 import type { createAdventureClient } from '@/api/client'
 import { RestartDialog } from '@/components/RestartDialog'
 import type { Errors, Search } from '@/api/search'
@@ -43,30 +43,33 @@ function SearchStep({ page, busy, onSearch, ...selection }: Props) {
   )
 }
 
-export function SearchScreen({ client, session, aboutOpen, onSearchActive }: {
+export function SearchScreen({ client, session, aboutOpen, onStageChange }: {
   client: ReturnType<typeof createAdventureClient>
   session?: Session
   aboutOpen: boolean
-  onSearchActive?: (active: boolean) => void
+  onStageChange?: (stage?: Adventure['stage']) => void
 }) {
-  const { adventure: page, generation, envelopeNumber, pending, paused, warning, sessionVersion, tripVersion, readVersion } = useSyncExternalStore(
-    client.subscribe, client.getSnapshot,
-  )
+  const {
+    adventure: page, generation, envelopeNumber, pending, paused, warning,
+    sessionVersion, tripVersion, readVersion, tracking, positionTime,
+  } = useSyncExternalStore(client.subscribe, client.getSnapshot)
   const alert = useRef<HTMLDivElement>(null)
   const [restartSession, setRestartSession] = useState<number>()
   const blocked = !!pending || !!warning
   const demo = import.meta.env.MODE === 'game-demo'
   const searching = page?.stage === 'form' || page?.stage === 'offers'
 
-  useEffect(() => { onSearchActive?.(searching) }, [onSearchActive, searching])
+  useEffect(() => { onStageChange?.(page?.stage) }, [onStageChange, page?.stage])
 
   useEffect(() => {
     let mounted = true
     queueMicrotask(() => { if (mounted) void client.load() })
     window.addEventListener('offline', client.disconnect)
+    window.addEventListener('online', client.reconnect)
     return () => {
       mounted = false
       window.removeEventListener('offline', client.disconnect)
+      window.removeEventListener('online', client.reconnect)
       client.dispose()
     }
   }, [client])
@@ -100,6 +103,7 @@ export function SearchScreen({ client, session, aboutOpen, onSearchActive }: {
           <TripScreen
             key={JSON.stringify([sessionVersion, tripVersion, page.route.destination, ...page.route.points.map(p => p.pointId)])} readVersion={readVersion}
             page={page} paused={paused || aboutOpen || restartSession === sessionVersion}
+            geometry={tracking?.map} positionTime={positionTime}
             pending={pending} recovery={recovery} recoveryRef={alert}
             onFinish={() => client.send(page, { action: 'finish' })}
             onAnswer={(pointId, answerIds) => client.send(page, { action: 'answer', data: { pointId, answerIds } })}
@@ -110,14 +114,14 @@ export function SearchScreen({ client, session, aboutOpen, onSearchActive }: {
         ) : demo ? (
           <DemoRoute key={[sessionVersion, page.revision].join(':')}
             blocked={blocked} starting={pending === 'start'}
-            onStart={() => void client.send(page, { action: 'start' })}>
+            onStart={() => void client.send(page, { action: 'start', demo: true })}>
             <RoutePreview route={page.route} envelopeNumber={envelopeNumber} demo />
           </DemoRoute>
         ) : (
           generation && <CheckoutScreen key={[sessionVersion, readVersion, page.revision].join(':')}
             checkoutDraft={client.checkoutDraft} page={page} session={session} generation={generation} envelopeNumber={envelopeNumber}
             blocked={blocked} onReload={() => void client.load()}
-            onStart={() => void client.send(page, { action: 'start' })}
+            onStart={checkout => void client.send(page, { action: 'start', checkout })}
             onRestart={() => client.send(page, { action: 'restart' })} />
         )
       )}

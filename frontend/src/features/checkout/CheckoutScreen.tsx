@@ -5,11 +5,13 @@ import {
   agree, changeOrder, CheckoutError, download, pay, readCheckout,
   type CheckoutView, type Selection,
 } from '@/api/checkout'
-import type { Journey } from '@/api/adventure'
+import type { CheckoutTrip, Journey } from '@/api/adventure'
 import type { Errors } from '@/api/search'
+import { atDeadline } from '@/api/session'
 import { RestartDialog } from '@/components/RestartDialog'
 import { accountSignal, deadline, sameSession, type Session } from '@/features/account/client'
 import { RoutePreview } from '@/features/envelopes/RoutePreview'
+import type { LostAccess } from '@/features/offline/sync'
 import { Button } from '@/components/ui/button'
 import { Passengers, type PassengerChoice } from './Passengers'
 import type { CheckoutDraft } from './checkoutDraft'
@@ -25,14 +27,22 @@ type Props = {
   generation: string
   envelopeNumber?: number
   blocked: boolean
-  onStart: () => void
+  onStart: (trip: CheckoutTrip) => void
   onRestart: () => Promise<Errors | undefined>
   onReload: () => void
 }
 
 type Operation = (signal: AbortSignal) => Promise<CheckoutView | void>
 
-export function CheckoutScreen({ page, session, checkoutDraft, generation, envelopeNumber, blocked, onStart, onRestart, onReload }: Props) {
+function matchesAccess(view: CheckoutView | undefined, lost: LostAccess) {
+  if (!view?.owner) return false
+  const { owner } = view
+  const tripId = 'gameOnly' in view ? owner.tripId : view.order?.tripId ?? view.bound?.tripId ?? owner.tripId
+  return owner.accountId === lost.accountId && owner.offlineBinding === lost.offlineBinding &&
+    (!lost.tripId || lost.tripId === tripId)
+}
+
+export function CheckoutScreen({ page, session, checkoutDraft, generation, envelopeNumber, blocked, onStart: startTrip, onRestart, onReload }: Props) {
   const selection: Selection = { generation, revision: page.revision, destination: page.route.destination }
   const [opening, setOpening] = useState(envelopeNumber)
   const [view, setView] = useState<CheckoutView>()
@@ -46,6 +56,7 @@ export function CheckoutScreen({ page, session, checkoutDraft, generation, envel
   const [snapshot, setSnapshot] = useState(0)
   const summary = useRef<HTMLDivElement>(null)
   const active = useRef<AbortController | null>(null)
+  const lostDuringRequest = useRef<LostAccess[]>([])
   const notice = useRef<HTMLDivElement>(null)
   const order = state?.order
   const currentSession = useRef(session)
@@ -56,6 +67,30 @@ export function CheckoutScreen({ page, session, checkoutDraft, generation, envel
       return checkoutDraft.track({ generation, revision: page.revision, destination: page.route.destination }, state, draft)
     }
   }, [checkoutDraft, draft, state, stale, blocked, generation, page.revision, page.route.destination])
+
+  function closeAccess() {
+    active.current?.abort()
+    active.current = null
+    lostDuringRequest.current = []
+    setBusy(false)
+    setView(undefined)
+    checkoutDraft.clear()
+    setDraft(undefined)
+    setOpening(undefined)
+    setSuspended(true)
+    setStale(true)
+    setMessage('Доступ к поездке закрыт. Проверьте вход и обновите данные.')
+  }
+
+  const accessLost = useEffectEvent((event: Event) => {
+    const lost = (event as CustomEvent<LostAccess>).detail
+    if (!lost || matchesAccess(view, lost)) {
+      if (view?.owner || active.current) closeAccess()
+    } else if (active.current) {
+      // При первом чтении и смене заказа привязка станет известна только из ответа.
+      lostDuringRequest.current.push(lost)
+    }
+  })
 
   function replace(next: CheckoutView) {
     setView(next)
@@ -70,11 +105,13 @@ export function CheckoutScreen({ page, session, checkoutDraft, generation, envel
     const controller = new AbortController()
     const signal = AbortSignal.any([controller.signal, accountSignal()])
     active.current = controller
+    lostDuringRequest.current = []
     setBusy(true)
     setMessage('')
     try {
       const next = await operation(signal)
       if (!next || signal.aborted) return
+      if (lostDuringRequest.current.some(lost => matchesAccess(next, lost))) return closeAccess()
       if (next.owner && currentSession.current && !sameSession(currentSession.current, next.owner)) {
         throw new CheckoutError(409, 'Сессия изменилась.')
       }
@@ -159,6 +196,7 @@ export function CheckoutScreen({ page, session, checkoutDraft, generation, envel
       setMessage('Нет связи. Обновим заказ при подключении.')
     }
     function online() { restore() }
+    function revoke(event: Event) { accessLost(event) }
     function transition(event: PageTransitionEvent) { cacheTransition(event) }
     let mounted = true
     queueMicrotask(() => {
@@ -168,6 +206,7 @@ export function CheckoutScreen({ page, session, checkoutDraft, generation, envel
     })
     window.addEventListener('offline', offline)
     window.addEventListener('online', online)
+    window.addEventListener('offline-access-lost', revoke)
     window.addEventListener('pagehide', transition)
     window.addEventListener('pageshow', transition)
     return () => {
@@ -176,6 +215,7 @@ export function CheckoutScreen({ page, session, checkoutDraft, generation, envel
       active.current = null
       window.removeEventListener('offline', offline)
       window.removeEventListener('online', online)
+      window.removeEventListener('offline-access-lost', revoke)
       window.removeEventListener('pagehide', transition)
       window.removeEventListener('pageshow', transition)
     }
@@ -194,16 +234,22 @@ export function CheckoutScreen({ page, session, checkoutDraft, generation, envel
   const expires = owner && deadline(owner, session)
   useEffect(() => {
     if (expires === undefined) return
-    const timeout = window.setTimeout(() => {
+    return atDeadline(expires, () => {
       active.current?.abort()
       active.current = null
       setBusy(false)
       setView(undefined)
       setDraft(undefined)
       setMessage('Время входа истекло. Войдите снова и обновите данные.')
-    }, Math.max(0, expires - Date.now()))
-    return () => window.clearTimeout(timeout)
+    })
   }, [expires])
+
+  function onStart() {
+    const tripId = view && 'gameOnly' in view ? owner?.tripId : order?.tripId
+    if (owner && tripId) {
+      startTrip({ accountId: owner.accountId, offlineBinding: owner.offlineBinding, tripId })
+    }
+  }
 
   async function payment(signal: AbortSignal) {
     if (editing || !order || !state || !canPay(order, state.route, Date.now())) throw new Error()

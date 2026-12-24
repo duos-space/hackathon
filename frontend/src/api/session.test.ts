@@ -2,7 +2,7 @@ import { locks } from 'node:worker_threads'
 import { afterEach, expect, it, vi } from 'vitest'
 import { parseAdventure } from './adventure'
 import { createAdventureClient } from './client'
-import { empty, form, generation, journey, newSessionResponse, readResponse } from '@/test/adventure'
+import { empty, form, generation, guestApi, journey, newSessionResponse, readResponse } from '@/test/adventure'
 import { readAdventure } from './session'
 
 afterEach(() => vi.unstubAllGlobals())
@@ -86,7 +86,7 @@ it('сохраняет поколение снимка при смене cookie 
     .mockResolvedValueOnce(new Response(null, { status: 409 }))
     .mockResolvedValueOnce(readResponse(after, other))
     .mockResolvedValueOnce(Response.json({ ...journey('finished', 5), revision: after.revision + 1, route: after.route }))
-  vi.stubGlobal('fetch', request)
+  vi.stubGlobal('fetch', guestApi(request))
   const a = createAdventureClient()
   const b = createAdventureClient()
   await a.load()
@@ -103,8 +103,8 @@ it('сохраняет поколение снимка при смене cookie 
 })
 
 it('принимает меньшую ревизию при смене сессии в другой вкладке', async () => {
-  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(readResponse(journey('travelling', 5)))
-    .mockResolvedValueOnce(readResponse(form, 'b'.repeat(43))))
+  vi.stubGlobal('fetch', guestApi(vi.fn().mockResolvedValueOnce(readResponse(journey('travelling', 5)))
+    .mockResolvedValueOnce(readResponse(form, 'b'.repeat(43)))))
   const client = createAdventureClient()
   await client.load()
   await client.load()
@@ -130,6 +130,17 @@ it('после поврежденной метки блокирует коман
   expect(client.getSnapshot().adventure).toBe(page)
   await client.load()
   expect(client.getSnapshot()).toMatchObject({ adventure: empty, sessionVersion: 0, warning: '' })
+})
+
+it('в обычной сборке отклоняет демостарт без заказа до отправки команды', async () => {
+  const request = vi.fn().mockResolvedValueOnce(readResponse(journey('revealed')))
+  vi.stubGlobal('fetch', request)
+  const client = createAdventureClient()
+  await client.load()
+  await client.send(client.getSnapshot().adventure!, { action: 'start', demo: true })
+  expect(request).toHaveBeenCalledTimes(1)
+  expect(client.getSnapshot().adventure?.stage).toBe('revealed')
+  client.dispose()
 })
 
 it('без метки сессии не разрешает запись', async () => {

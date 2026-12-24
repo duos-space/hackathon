@@ -158,7 +158,9 @@ it('сохраняет фокус, бюджет и состояние анкет
 })
 
 it.each(['travelling', 'finished'] as const)('оставляет статичный фон на этапе %s', async stage => {
-  guestFetch(vi.fn().mockResolvedValueOnce(readResponse(journey(stage, 5))))
+  const snapshot = readResponse(journey(stage, 5))
+  snapshot.headers.set('X-Adventure-Trip', 'guest')
+  guestFetch(vi.fn().mockResolvedValueOnce(snapshot))
   window.history.replaceState(null, '', '/?search')
   try {
     await act(async () => { render(<App />) })

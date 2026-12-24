@@ -1,5 +1,5 @@
 import { expect, it, onTestFinished, vi } from 'vitest'
-import { empty, form, generation, journey, newSessionResponse, offer, readResponse } from '@/test/adventure'
+import { empty, form, generation, guestApi, journey, newSessionResponse, offer, readResponse } from '@/test/adventure'
 import { demoSearch } from '@/features/search/search'
 import { createAdventureClient } from './client'
 import type { Command } from './adventure'
@@ -8,7 +8,7 @@ const endpoint = '/api/v1/adventure'
 
 function setup() {
   const request = vi.fn<typeof fetch>()
-  vi.stubGlobal('fetch', request)
+  vi.stubGlobal('fetch', guestApi(request))
   const client = createAdventureClient()
   onTestFinished(() => client.dispose())
   const current = () => client.getSnapshot().adventure!
@@ -16,6 +16,8 @@ function setup() {
 }
 
 it('подставляет подтвержденную ревизию для каждой команды и работает с cookie сайта', async () => {
+  vi.stubEnv('MODE', 'game-demo')
+  onTestFinished(() => { vi.unstubAllEnvs() })
   const { client, request, current } = setup()
   const route = journey('travelling', 5)
   const responses = [
@@ -38,7 +40,7 @@ it('подставляет подтвержденную ревизию для к
   await client.load()
   await client.send(current(), { action: 'search', data: empty.search })
   await client.send(current(), { action: 'reveal', data: { offerId: '1' } })
-  await client.send(current(), { action: 'start' })
+  await client.send(current(), { action: 'start', demo: true })
   await client.send(current(), { action: 'advance' })
   await client.send(current(), { action: 'answer', data: { pointId: 'p1', answerIds: ['a'] } })
   for (let i = 0; i < 4; i++) await client.send(current(), { action: 'advance' })
@@ -238,7 +240,7 @@ it('не принимает подтверждение движения, про�
 })
 
 it.each<[object, Command]>([
-  [form, { action: 'start' }],
+  [form, { action: 'start', checkout: { accountId: 'owner-1', offlineBinding: 'session-1', tripId: 'trip-01' } }],
   [empty, { action: 'reveal', data: { offerId: 'gone' } }],
   [journey('revealed'), { action: 'search', data: demoSearch }],
   [journey('travelling', 1), { action: 'answer', data: { pointId: 'p2', answerIds: ['a'] } }],

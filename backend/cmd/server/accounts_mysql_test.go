@@ -201,7 +201,7 @@ func TestMySQLAccounts(t *testing.T) {
 		check(blank, 200)
 		fresh := replacementCookie(t, blank)
 		defer removeGame(fresh)
-		if blank.Header().Get("X-Adventure-Session-Created") != "true" || !strings.Contains(blank.Body.String(), `"stage":"form"`) {
+		if blank.Header().Get("X-Adventure-Session-Created") != "true" || blank.Header().Get("X-Adventure-Trip") != "" || !strings.Contains(blank.Body.String(), `"stage":"form"`) {
 			t.Fatal("чужая поездка раскрыта")
 		}
 	}
@@ -210,7 +210,15 @@ func TestMySQLAccounts(t *testing.T) {
 	check(request("GET", path, "", "", active), 200)
 	check(request("GET", "/adventure/itinerary?revision=2", "", gen, game, active), 409)
 	check(request("POST", path+"/orders", `{"revision":2,"routeVersion":"demo-v1","mode":"checkout"}`, "", active), 409)
-	check(request("POST", "/adventure/start", `{"revision":2}`, gen, game, active), 200)
+	checkTrip := func(w *httptest.ResponseRecorder) {
+		t.Helper()
+		check(w, 200)
+		if w.Header().Get("X-Adventure-Trip") != s.TripID || strings.Contains(w.Body.String(), s.TripID) {
+			t.Fatal("нет привязки игры в заголовке или ID попал в тело")
+		}
+	}
+	checkTrip(request("POST", "/adventure/start", `{"revision":2}`, gen, game, active))
+	checkTrip(request("GET", "/adventure", "", "", game, active))
 	check(request("POST", "/adventure/restart", `{"revision":3}`, gen, game, active), 200)
 	if read(request("GET", "/session", "", "", game, active)).TripID != "" {
 		t.Fatal("после сброса сессия по-прежнему указывает на поездку")
@@ -233,6 +241,7 @@ func TestMySQLAccounts(t *testing.T) {
 	if read(request("GET", "/session", "", "", game, active)).TripID != s.TripID {
 		t.Fatal("после продолжения сессия не указывает на выбранную поездку")
 	}
+	checkTrip(request("GET", "/adventure", "", "", game, active))
 	check(request("POST", "/adventure/advance", `{"revision":5}`, gen, game, active), 200)
 	exit := request("DELETE", "/session", "", "", active)
 	check(exit, 204)

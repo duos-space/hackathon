@@ -9,6 +9,12 @@ export const form = {
 export const empty = { ...form, stage: 'offers', revision: 1, search: { ...demoSearch, budgetRub: 5999 } } satisfies Adventure
 
 export const generation = 'a'.repeat(43)
+export function guestApi(request: typeof fetch): typeof fetch {
+  return (url, options) => url === '/api/v1/session'
+    ? Promise.resolve(new Response(null, { status: 404 }))
+    : request(url, options)
+}
+
 export function readResponse(body: unknown, id = generation) {
   return Response.json(body, { headers: { 'X-Adventure-Generation': id } })
 }

@@ -1,6 +1,18 @@
 export class WebLocksUnavailable extends Error {}
 
-const generationKey = 'tutu:adventure:generation'
+// Длинные сессии могут превышать максимальную задержку таймера браузера.
+export function atDeadline(deadline: number, expire: () => void) {
+  let timer: number
+  function schedule() {
+    const remaining = deadline - Date.now()
+    if (remaining <= 0) return expire()
+    timer = window.setTimeout(schedule, Math.min(remaining, 2147483647))
+  }
+  schedule()
+  return () => window.clearTimeout(timer)
+}
+
+export const generationKey = 'tutu:adventure:generation'
 
 export function sessionMarker(): string | null {
   try {
