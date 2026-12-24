@@ -1,4 +1,5 @@
 import { isText } from '@/api/adventure'
+import { clearCopy, copyRevision, ownerKey } from '@/features/offline/storage'
 
 type Identity = { accountId: string; offlineBinding: string }
 type Session = Identity & {
@@ -38,7 +39,19 @@ function matches(left: Identity, right: Identity) {
 }
 
 // Один экземпляр на видимую вкладку и подтвержденную сессию.
-export function connect(staff: boolean, ready: (access: Access) => void, failed: () => void) {
+export function connect(staff: boolean, ready: (access: Access) => void, failed: () => void,
+  mismatch: () => void, notify: () => void, last?: Identity) {
+  let owner = last
+  // Запоздалый ответ старого окна не должен удалить новую привязку.
+  async function invalidate(revision: string | null) {
+    notify()
+    const current = copyRevision()
+    if (!current || (owner ? !current.startsWith(ownerKey(owner)) : current !== revision)) return
+    await clearCopy().catch(() => {
+      if (copyRevision() === current) throw new Error()
+    })
+  }
+
   const controller = new AbortController()
   const { signal } = controller
   let socket: WebSocket | undefined
@@ -59,6 +72,12 @@ export function connect(staff: boolean, ready: (access: Access) => void, failed:
     failed()
   }
 
+  function recheck() {
+    if (signal.aborted) return
+    dispose()
+    mismatch()
+  }
+
   function checkDeadline(reschedule = false) {
     const remaining = Math.min(heartbeatUntil, expires) - Date.now()
     if (signal.aborted || remaining <= 0 || document.hidden || !navigator.onLine) {
@@ -74,6 +93,7 @@ export function connect(staff: boolean, ready: (access: Access) => void, failed:
 
   async function request(path: string, command?: object): Promise<unknown> {
     if (!checkDeadline()) throw new Error()
+    const revision = copyRevision()
     const timeout = AbortSignal.any([signal, AbortSignal.timeout(8000)])
     const response = await fetch('/api/v1' + path, {
       credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal: timeout,
@@ -83,7 +103,11 @@ export function connect(staff: boolean, ready: (access: Access) => void, failed:
     })
     if (!checkDeadline()) throw new Error()
     timeout.throwIfAborted()
-    if (response.status === 401 || response.status === 403) deny()
+    if (response.status === 401) {
+      deny()
+      await invalidate(revision)
+    }
+    if (response.status === 403) deny()
     if (response.status === 409) throw new Conflict()
     if (command && response.status === 422) {
       const error = await response.json().catch(() => null)
@@ -99,14 +123,27 @@ export function connect(staff: boolean, ready: (access: Access) => void, failed:
   }
 
   async function verify(previous?: Session) {
+    const revision = copyRevision()
     const data = await request(previous ? '/session/activity' : '/session') as Session
     expires = Math.min(Date.parse(data?.expiresAt), Date.parse(data?.idleExpiresAt))
     if (!Number.isFinite(expires) || !checkDeadline(true) || !isText(data.accountId) || !isText(data.offlineBinding) ||
         !Array.isArray(data.permissions) || !data.permissions.every(isText) ||
-        (binding && !matches(binding, data)) ||
-        (staff ? !(data.role === 'supervisor' || (data.role === 'manager' && data.permissions.includes('view')))
-          : data.role !== 'user')) throw new Error()
-    if (previous && (previous.role !== data.role || !matches(previous, data) ||
+        !['user', 'supervisor', 'manager'].includes(data.role)) throw new Error()
+    if (binding && !matches(binding, data)) {
+      if (previous) notify()
+      recheck()
+      throw new Error()
+    }
+    const changed = owner && !matches(owner, data)
+    const stale = revision && (data.role !== 'user' || !revision.startsWith(ownerKey(data)))
+    if (changed || stale) {
+      await invalidate(revision)
+      if (!checkDeadline() || previous) throw new Error()
+    }
+    if (staff ? !(data.role === 'supervisor' || (data.role === 'manager' && data.permissions.includes('view')))
+      : data.role !== 'user') throw new Error()
+    owner = data
+    if (previous && (previous.role !== data.role ||
       previous.permissions.length !== data.permissions.length ||
       !previous.permissions.every(key => data.permissions.includes(key)))) throw new Error()
     return data
@@ -140,8 +177,8 @@ export function connect(staff: boolean, ready: (access: Access) => void, failed:
         if (!checkDeadline()) return
         try {
           const frame = JSON.parse(event.data)
-          if (frame.type !== 'active' || !isText(frame.accountId) || !isText(frame.offlineBinding) ||
-              (binding && !matches(binding, frame))) return deny()
+          if (frame.type !== 'active' || !isText(frame.accountId) || !isText(frame.offlineBinding)) return deny()
+          if (binding && !matches(binding, frame)) return recheck()
           heartbeatUntil = Date.now() + 10_000
           if (!checkDeadline(true)) return
           if (!binding) {

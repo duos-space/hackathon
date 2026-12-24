@@ -177,7 +177,7 @@ func checkCheckout(t *testing.T, outcome string) {
 	}
 	holds.schedule = demo()
 	clock := func() time.Time { return holds.schedule }
-	api, _ := billingRoutesAt(db, versions, holds.source, config.DefaultLimits(), holds, nil, nil, clock)
+	api, _, _ := billingRoutesAt(db, versions, holds.source, config.DefaultLimits(), holds, nil, nil, clock)
 	var cookies []*http.Cookie
 	var gen string
 	request := func(method, path, body, key string, want int, out any) {
@@ -453,7 +453,7 @@ func checkCheckout(t *testing.T, outcome string) {
 		if strings.HasPrefix(outcome, "payment-cancel") {
 			holds.schedule = holds.Services[0].Segments[0].Departure.Add(-time.Hour)
 		}
-		api, b = billingRoutesAt(db, versions, holds.source, config.DefaultLimits(), holds, provider, make(chan struct{}, 1), clock)
+		api, b, _ = billingRoutesAt(db, versions, holds.source, config.DefaultLimits(), holds, provider, make(chan struct{}, 1), clock)
 		checkPayment(t, api, b, provider, holds, token, id, order.Quote.TotalKopecks, outcome, request, func() {
 			if outcome == "payment-retry" || outcome == "payment-rejected" {
 				refresh(2, "retry-reserve", 200)

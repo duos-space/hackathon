@@ -13,7 +13,8 @@ const session = {
   ...example, expiresAt: new Date(Date.now() + 600000).toISOString(),
   idleExpiresAt: new Date(Date.now() + 300000).toISOString(),
 }
-const ticket = cases.items[0]!
+const ticket = { ...cases.items[0]!, deadline: new Date(Date.now() + 600000).toISOString() }
+const activePage = { items: [ticket] }
 const button = (name: string) => screen.getByRole('button', { name })
 const close = 'Закрыть обращение'
 const issue = 'Оформить вручную'
@@ -46,7 +47,7 @@ it('перечитывает заказ после обрыва, обновля�
 
 function staff(permissions = ['view', 'edit', 'issue'], role = 'manager', id = 'case-01') {
   const data = {
-    order: partial as unknown, page: cases as unknown, afterOrder: undefined as unknown, session: { ...session, role, permissions },
+    order: partial as unknown, page: activePage as unknown, afterOrder: undefined as unknown, session: { ...session, role, permissions },
     action: vi.fn<(command: unknown) => Promise<Response>>().mockImplementation(async () => Response.json(ticket)),
   }
   let socket: WebSocket
@@ -57,7 +58,7 @@ function staff(permissions = ['view', 'edit', 'issue'], role = 'manager', id = '
   const request = vi.fn(async (path: string, init: RequestInit) => {
     if (path.endsWith('/session') || path.endsWith('/activity')) return Response.json(data.session)
     if (path === '/api/v1/staff/cases') return Response.json(data.page)
-    if (path === '/api/v1/staff/cases?cursor=page%2B2') return Response.json(cases)
+    if (path === '/api/v1/staff/cases?cursor=page%2B2') return Response.json(activePage)
     if (path === '/api/v1/orders/order-01') {
       if (data.afterOrder) data.page = data.afterOrder
       return Response.json(data.order)
@@ -73,9 +74,9 @@ function staff(permissions = ['view', 'edit', 'issue'], role = 'manager', id = '
   history.replaceState({}, '', '/?support=' + id)
   render(<App />)
   expect(request).not.toHaveBeenCalled()
-  function frame(type: string, accountId = session.accountId) {
+  function frame(type: string, accountId = session.accountId, offlineBinding = session.offlineBinding) {
     act(() => socket.onmessage!(new MessageEvent('message', {
-      data: JSON.stringify({ type, accountId, offlineBinding: session.offlineBinding }),
+      data: JSON.stringify({ type, accountId, offlineBinding }),
     })))
   }
   return { data, frame, request }
@@ -440,11 +441,37 @@ it('скрывает историю в видимом окне и прерыва
   expect(screen.queryByText('Оплачено')).toBeNull()
 })
 
-it('не читает очередь при несовпадении аккаунта в канале и сессии', async () => {
-  const { frame, request } = staff()
-  frame('active', 'other')
-  expect(await screen.findByText(/Не удалось подтвердить доступ/)).toBeVisible()
+it.each(['accountId', 'offlineBinding'])('после расхождения %s заново сверяет канал и сессию', async key => {
+  const { frame, request, data } = staff()
+  await act(async () => frame('active', key === 'accountId' ? 'other' : session.accountId,
+    key === 'offlineBinding' ? 'other' : session.offlineBinding))
   expect(request).toHaveBeenCalledTimes(1)
+  frame('active')
+  expect(await screen.findByText('Демо-отель')).toBeVisible()
+  expect(request.mock.calls.slice(0, 2).map(([path]) => path)).toEqual(['/api/v1/session', '/api/v1/session'])
+  expect(data.action).not.toHaveBeenCalled()
+})
+
+it('после второго расхождения закрывает доступ без чтения очереди и новых попыток', async () => {
+  const { frame, request } = staff()
+  await act(async () => frame('active', 'other'))
+  await act(async () => frame('active', 'other'))
+  await act(async () => frame('active'))
+  expect(screen.getByText(/Не удалось подтвердить доступ/)).toBeVisible()
+  expect(request.mock.calls.map(([path]) => path)).toEqual(['/api/v1/session', '/api/v1/session'])
+})
+
+it('при возврате из кеша страницы проверяет права заново и не повторяет команду', async () => {
+  const { frame, data, request } = staff()
+  frame('active')
+  await screen.findByText('Демо-отель')
+  act(() => window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })))
+  expect(screen.queryByText('Демо-отель')).toBeNull()
+  act(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })))
+  frame('active')
+  expect(await screen.findByText('Демо-отель')).toBeVisible()
+  expect(request.mock.calls.filter(([path]) => path.endsWith('/session'))).toHaveLength(2)
+  expect(data.action).not.toHaveBeenCalled()
 })
 
 it('закрывает карточку через 10 секунд без подтверждения канала', async () => {
@@ -556,7 +583,9 @@ it('убирает звонок в момент истечения срока б
   expect(button(call)).toBeEnabled()
   await act(async () => vi.advanceTimersByTimeAsync(1))
   expect(screen.queryByText(call)).toBeNull()
-  expect(button('Уточнить сведения')).toBeEnabled()
+  expect(screen.queryByText('Уточнить сведения')).toBeNull()
+  expect(screen.queryByText(issue)).toBeNull()
+  expect(button('Сверить статус выписки')).toBeEnabled()
   expect(data.action).not.toHaveBeenCalled()
 })
 
@@ -584,5 +613,108 @@ it('после 409 учитывает уже истекший срок звон�
   fireEvent.click(await screen.findByText(call))
   await screen.findByText(/Состояние изменилось/)
   expect(screen.queryByText(call)).toBeNull()
+  expect(button('Сверить статус выписки')).toBeEnabled()
+  expect(screen.queryByText(issue)).toBeNull()
+  expect(screen.queryByText('Уточнить сведения')).toBeNull()
+  expect(data.action.mock.calls).toEqual([[{ action: 'call' }]])
+})
+
+it.each([
+  [['view'], null], [['view', 'edit'], 'clarify'], [['view', 'issue'], 'issue'], [['view', 'edit', 'issue'], 'clarify'],
+] as const)('после срока оставляет только разрешенную сверку для прав %j', async (permissions, action) => {
+  const { frame, data } = staff([...permissions])
+  data.page = { items: [{ ...ticket, deadline: new Date(Date.now() - 1).toISOString() }] }
+  frame('active')
+  await screen.findByText('Демо-отель')
+  expect(screen.queryByText(issue)).toBeNull()
+  expect(screen.queryByText('Уточнить сведения')).toBeNull()
+  const checks = screen.queryAllByRole('button', { name: 'Сверить статус выписки' })
+  expect(checks).toHaveLength(action ? 1 : 0)
+  if (action) {
+    fireEvent.click(checks[0]!)
+    await waitFor(() => expect(data.action.mock.calls).toEqual([[{ action, checkOnly: true }]]))
+  }
+})
+
+it.each(['успех', 'обрыв'])('исключает повтор звонка после запроса и повторного открытия (%s)', async outcome => {
+  const { frame, data } = staff()
+  data.action.mockImplementation(async () => {
+    const current = { ...ticket, callStatus: 'created' }
+    data.page = { items: [current] }
+    if (outcome === 'обрыв') throw new TypeError()
+    return Response.json(current)
+  })
+  frame('active')
+  fireEvent.click(await screen.findByText(call))
+  expect(await screen.findByText(/Тестовый звонок · в очереди/)).toBeVisible()
+  expect(screen.queryByRole('button', { name: call })).toBeNull()
+  fireEvent.click(button('К очереди'))
+  const entry = await screen.findByText('Обращение case-01', { selector: 'strong' })
+  data.page = { items: [{ ...ticket, callStatus: 'failed' }] }
+  fireEvent.click(entry)
+  expect(await screen.findByText(/Тестовый звонок · не доставлено/)).toBeVisible()
+  expect(screen.queryByRole('button', { name: call })).toBeNull()
+  expect(data.action.mock.calls).toEqual([[{ action: 'call' }]])
+})
+
+it.each([
+  ['invalid', 'Билет недействителен'], ['unknown', 'Статус билета неизвестен'],
+] as const)('показывает результат проверки посадки %s и время без реквизитов', async (verification, label) => {
+  const { frame, data } = staff()
+  const order = boardingOrder('s1')
+  data.page = { items: [{ ...boarding, serviceId: 's1' }] }
+  data.order = { ...order, services: order.services.map(s => s.serviceId === 's1'
+    ? { ...s, verification, details: { ...s.details, ticketNumber: 'secret-number' } } : s) }
+  frame('active')
+  await screen.findByText('Проверка посадки')
+  expect(screen.getByText(label)).toBeVisible()
+  expect(screen.getByText(/07:40:00/)).toBeVisible()
+  expect(screen.queryByText(/secret-number/)).toBeNull()
+})
+
+it.each(['успех', 'обрыв', 'конфликт'])('восстанавливает карточку при сбое контрольного чтения после команды (%s)', async outcome => {
+  const { frame, data } = staff()
+  data.action.mockImplementation(async () => {
+    data.order = null
+    if (outcome === 'обрыв') throw new TypeError()
+    if (outcome === 'конфликт') return new Response(null, { status: 409 })
+    return Response.json(ticket)
+  })
+  frame('active')
+  fireEvent.click(await screen.findByText(issue))
+  expect(await screen.findByRole('alert')).toHaveTextContent(ticket.caseId)
+  expect(location.search).toBe('?support=case-01')
+  expect(screen.queryByText(issue)).toBeNull()
+  fireEvent.click(button('Обновить карточку'))
+  await waitFor(() => expect(button('Обновить карточку')).toBeEnabled())
+  data.order = ready
+  fireEvent.click(button('Обновить карточку'))
+  expect(await screen.findByText('Услуга проверена')).toBeVisible()
+  expect(data.action.mock.calls).toEqual([[{ action: 'issue' }]])
+})
+
+it('после 409 сверки не обещает выписку и не повторяет команду', async () => {
+  const { frame, data } = staff(['view', 'issue'])
+  data.page = { items: [{ ...ticket, deadline: new Date(Date.now() - 1).toISOString() }] }
+  data.action.mockResolvedValue(new Response(null, { status: 409 }))
+  frame('active')
+  fireEvent.click(await screen.findByText('Сверить статус выписки'))
+  await waitFor(() => expect(button('Сверить статус выписки')).toBeEnabled())
+  expect(screen.getByRole('status')).toHaveTextContent(/Сверка не подтверждена/)
+  expect(screen.queryByText(issue)).toBeNull()
+  expect(data.action.mock.calls).toEqual([[{ action: 'issue', checkOnly: true }]])
+})
+
+it('уточняет статус звонка, если ответ команды еще не содержит его', async () => {
+  const { frame, data } = staff()
+  data.action.mockImplementation(async () => {
+    data.page = { items: [{ ...ticket, callStatus: 'accepted' }] }
+    return Response.json(ticket)
+  })
+  frame('active')
+  fireEvent.click(await screen.findByText(call))
+  await waitFor(() => expect(button('Обновить')).toBeEnabled())
+  expect(screen.queryByRole('button', { name: call })).toBeNull()
+  expect(screen.getByText(/Тестовый звонок · принято/)).toBeVisible()
   expect(data.action.mock.calls).toEqual([[{ action: 'call' }]])
 })

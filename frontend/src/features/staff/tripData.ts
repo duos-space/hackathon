@@ -31,7 +31,10 @@ const caseFields = {
     replacementId: id, description: id, validUntil: z.iso.datetime({ offset: true }),
   })),
 }
-const serviceCase = z.strictObject({ ...caseFields, serviceId: id, deadline: z.iso.datetime({ offset: true }) })
+const serviceCase = z.strictObject({
+  ...caseFields, serviceId: id, deadline: z.iso.datetime({ offset: true }),
+  callStatus: z.enum(['created', 'accepted', 'delivered', 'failed', 'unknown']).optional(),
+}).refine(item => !item.callStatus || item.attempts.length > 0)
 const paymentCase = z.strictObject({
   ...caseFields,
   payment: z.strictObject({

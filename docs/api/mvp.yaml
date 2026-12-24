@@ -928,6 +928,12 @@ components:
             action: { type: string, enum: [clarify, issue, reissue, cancel, refund, call, close] }
         - type: object
           additionalProperties: false
+          required: [action, checkOnly]
+          properties:
+            action: { type: string, enum: [clarify, issue] }
+            checkOnly: { type: boolean, enum: [true], description: Только сверка после срока обращения }
+        - type: object
+          additionalProperties: false
           required: [action, replacementId]
           properties:
             action: { type: string, enum: [replace] }
@@ -1439,11 +1445,17 @@ components:
       required: [caseId, orderId, status, attempts, replacements]
       oneOf:
         - required: [serviceId, deadline]
-          not: { anyOf: [{ required: [payment] }, { required: [refund] }] }
+          not:
+            anyOf:
+              - required: [payment]
+              - required: [refund]
+              - required: [callStatus]
+                properties:
+                  attempts: { type: array, maxItems: 0, items: { $ref: '#/components/schemas/Attempt' } }
         - required: [refund]
-          not: { anyOf: [{ required: [serviceId] }, { required: [deadline] }] }
+          not: { anyOf: [{ required: [serviceId] }, { required: [deadline] }, { required: [callStatus] }] }
         - required: [payment]
-          not: { anyOf: [{ required: [serviceId] }, { required: [deadline] }] }
+          not: { anyOf: [{ required: [serviceId] }, { required: [deadline] }, { required: [callStatus] }] }
       properties:
         payment:
           type: object
@@ -1457,6 +1469,10 @@ components:
         orderId: { $ref: '#/components/schemas/Id' }
         serviceId: { $ref: '#/components/schemas/Id' }
         deadline: { $ref: '#/components/schemas/Time' }
+        callStatus:
+          description: Статус единственного тестового звонка по обращению выписки, если звонок запрошен
+          type: string
+          enum: [created, accepted, delivered, failed, unknown]
         status: { type: string, enum: [open, in_progress, closed] }
         replacements: { type: array, uniqueItems: true, items: { $ref: '#/components/schemas/Replacement' } }
         attempts: { type: array, uniqueItems: true, items: { $ref: '#/components/schemas/Attempt' } }

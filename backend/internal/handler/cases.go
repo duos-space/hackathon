@@ -27,11 +27,13 @@ func (a Accounts) cases(w http.ResponseWriter, r *http.Request) {
 	}
 	key, err := operationKey(r)
 	var action string
-	if err != nil || r.URL.RawQuery != "" || decodeAccount(w, r, parameters{"action": &action}) != nil {
+	var checkOnly *bool
+	if err != nil || r.URL.RawQuery != "" || decodeAccount(w, r, parameters{"action": &action, "checkOnly": &checkOnly}, "checkOnly") != nil ||
+		(checkOnly != nil && (!*checkOnly || (action != "clarify" && action != "issue"))) {
 		accountError(w, model.ErrInvalidInput)
 		return
 	}
-	item, err := queue.HandleCase(r.Context(), accountToken(r), key, r.PathValue("caseId"), action)
+	item, err := queue.HandleCase(r.Context(), accountToken(r), key, r.PathValue("caseId"), action, checkOnly != nil)
 	if err != nil {
 		accountError(w, err)
 		return

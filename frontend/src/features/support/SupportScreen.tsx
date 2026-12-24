@@ -15,28 +15,39 @@ export function SupportScreen({ staff, orderId }: Props) {
 
   useEffect(() => {
     let stop: (() => void) | undefined
-    function restart(event?: Event) {
+    let last: Access['session'] | undefined
+    const channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('tutu:account') : null
+    function restart(event?: Event, autoRetry = true) {
       stop?.()
       setAccess(undefined)
-      if (event?.type === 'offline' || document.hidden || !navigator.onLine) {
+      if (event?.type === 'offline' || event?.type === 'pagehide' || document.hidden || !navigator.onLine) {
         setNotice('После восстановления связи и возврата на страницу проверим доступ заново.')
         return
       }
       setNotice('Проверяем доступ…')
-      stop = connect(staff, setAccess, () => {
+      function failed() {
         setAccess(undefined)
         setNotice('Не удалось подтвердить доступ. Проверьте соединение и вход в аккаунт.')
-      })
+      }
+      stop = connect(staff, access => {
+        last = access.session
+        setAccess(access)
+      }, failed, () => autoRetry ? restart(undefined, false) : failed(),
+      () => channel?.postMessage('invalidated'), last)
     }
     function accountChanged() {
       stop?.()
       setAccess(undefined)
       setNotice('Сессия изменилась. Проверьте доступ заново.')
     }
-    const channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('tutu:account') : null
+    function restore(event: PageTransitionEvent) {
+      if (event.persisted) restart()
+    }
     if (channel) channel.onmessage = accountChanged
     window.addEventListener('account-expired', accountChanged)
     restart()
+    window.addEventListener('pagehide', restart)
+    window.addEventListener('pageshow', restore)
     window.addEventListener('online', restart)
     window.addEventListener('offline', restart)
     document.addEventListener('visibilitychange', restart)
@@ -44,6 +55,8 @@ export function SupportScreen({ staff, orderId }: Props) {
       stop?.()
       channel?.close()
       window.removeEventListener('account-expired', accountChanged)
+      window.removeEventListener('pagehide', restart)
+      window.removeEventListener('pageshow', restore)
       window.removeEventListener('online', restart)
       window.removeEventListener('offline', restart)
       document.removeEventListener('visibilitychange', restart)

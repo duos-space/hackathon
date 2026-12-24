@@ -1,7 +1,7 @@
 import { isText } from '@/api/adventure'
 import { ensureOfflineShell } from '@/offlineShell'
 import { readOfflineOriginal } from './original'
-import { check, permitted, project, type Order, type Original, type Trip } from './snapshot'
+import { check, permitted, project, type DocumentOrder, type Order, type Original, type Trip } from './snapshot'
 import { clearCopy, copyRevision, ownerKey, readCopy, valid, writeCopy, type Access, type Copy } from './storage'
 import { identity, protect } from './vault'
 
@@ -112,7 +112,7 @@ function retainedFiles(copy: Copy, available: Original[]) {
 
 // Ответ оформления может отозвать файлы, но не добавляет их и не продлевает срок копии.
 export async function revokeUnavailableFiles(
-  owner: Pick<Access, 'accountId' | 'offlineBinding'>, order: Order,
+  owner: Pick<Access, 'accountId' | 'offlineBinding'>, order: DocumentOrder,
   source: { revision: string | null } | { denied: Original },
 ) {
   const key = ownerKey(owner)

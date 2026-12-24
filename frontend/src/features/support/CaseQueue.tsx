@@ -8,7 +8,7 @@ import {
 import { CaseCard, type Selection } from './CaseCard'
 import { formatTime } from './time'
 
-type View = { page: Page } | { card: Card; selection?: Selection } | { error: string }
+type View = { page: Page } | { card: Card; selection?: Selection } | { error: string; retry?: Ticket }
 const unavailable = { error: 'Обращение больше не доступно в очереди.' }
 
 async function openCard(access: Access, ticket: Ticket): Promise<View> {
@@ -46,7 +46,7 @@ export function CaseQueue({ access }: { access: Access }) {
     return () => { current = false }
   }, [access])
 
-  async function run(load: () => Promise<View>) {
+  async function run(load: () => Promise<View>, retry?: Ticket) {
     if (lock.current || access.signal.aborted) return
     lock.current = true
     setBusy(true)
@@ -62,7 +62,9 @@ export function CaseQueue({ access }: { access: Access }) {
       }
       setView(next)
     } catch {
-      if (!access.signal.aborted) setView({ error: 'Не удалось проверить состояние. Обновите очередь перед следующим действием.' })
+      if (!access.signal.aborted) setView(retry
+        ? { error: 'Не удалось проверить обращение ' + retry.caseId + '. Обновите карточку для проверки результата.', retry }
+        : { error: 'Не удалось проверить состояние. Обновите очередь перед следующим действием.' })
     } finally {
       lock.current = false
       if (!access.signal.aborted) setBusy(false)
@@ -71,6 +73,10 @@ export function CaseQueue({ access }: { access: Access }) {
 
   function showQueue() {
     void run(async () => ({ page: await readPage(access) }))
+  }
+
+  function refreshCard(ticket: Ticket) {
+    void run(() => reload(access, ticket.caseId, ticket), ticket)
   }
 
   function send(card: Card, command: Command) {
@@ -82,23 +88,31 @@ export function CaseQueue({ access }: { access: Access }) {
       } catch (error) {
         if (access.signal.aborted) throw error
         if (error instanceof InvalidCommand) return { card, selection: { command, fields: error.fields } }
+        const conflict = command.action === 'check'
+          ? 'Сверка не подтверждена. Проверьте обновленные данные услуги.'
+          : 'Состояние изменилось. Сверьте данные перед следующим действием.'
         setNotice(error instanceof Conflict
-          ? 'Состояние изменилось. Сверьте данные перед следующим действием.'
+          ? conflict
           : 'Ответ не подтвержден. Обновите карточку для проверки результата. Команда не повторялась.')
         return reload(access, ticket.caseId, ticket)
       }
       setNotice(command.action === 'refund'
         ? 'Сверка запрошена. Обновите карточку для проверки статуса.'
         : 'Команда принята. Проверьте результат по услуге.')
+      if (command.action === 'call' && !('callStatus' in result && result.callStatus)) {
+        return reload(access, ticket.caseId, ticket)
+      }
       return openCard(access, result)
-    })
+    }, ticket)
   }
 
+  const retry = view && 'error' in view ? view.retry : undefined
   return <>
     <p role="status" className="support-feedback">{busy ? 'Проверяем данные…' : notice}</p>
     <fieldset disabled={busy} aria-busy={busy}>
       {view && 'error' in view && <section>
         <p role="alert">{view.error}</p>
+        {retry && <Button size="sm" onClick={() => refreshCard(retry)}>Обновить карточку</Button>}
         <Button size="sm" onClick={showQueue}>Обновить очередь</Button>
       </section>}
       {view && 'page' in view && <section>
@@ -108,7 +122,7 @@ export function CaseQueue({ access }: { access: Access }) {
         </div>
         {view.page.items.length === 0 && <p>Обращений пока нет.</p>}
         {view.page.items.map(ticket => <button className="support-entry" key={ticket.caseId}
-          onClick={() => void run(() => reload(access, ticket.caseId, ticket))}>
+          onClick={() => refreshCard(ticket)}>
           <strong>Обращение {ticket.caseId}</strong>
           <span>Заказ {ticket.orderId} · {subject(ticket)}</span>
           <span>{caseStatus[ticket.status]}{'deadline' in ticket && ' · До ' + formatTime(ticket.deadline)}</span>
@@ -120,7 +134,7 @@ export function CaseQueue({ access }: { access: Access }) {
         })}>Показать еще</Button>}
       </section>}
       {view && 'card' in view && <CaseCard key={view.card.ticket.caseId} card={view.card} session={access.session}
-        back={showQueue} refresh={() => void run(() => reload(access, view.card.ticket.caseId, view.card.ticket))}
+        back={showQueue} refresh={() => refreshCard(view.card.ticket)}
         selection={busy ? undefined : view.selection}
         select={command => setView({ card: view.card, selection: command && { command } })}
         submit={command => send(view.card, command)} />}

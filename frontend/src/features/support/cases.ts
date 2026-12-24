@@ -1,5 +1,6 @@
 import { isText } from '@/api/adventure'
 import { supportCase, type QueueItem, type SupportCase } from '../staff/tripData'
+import { validTime } from './time'
 import { Conflict, pathId, type Access } from './access'
 
 export { cases as caseStatus } from '../staff/tripData'
@@ -15,6 +16,7 @@ type Service = {
   caseId?: string
   details: { property?: string; carrier?: string; segments?: { status: string }[] }
   status: keyof typeof services
+  checkedAt?: string
   verification: 'pending' | 'valid' | 'invalid' | 'unknown'
 }
 type Order = {
@@ -101,10 +103,12 @@ function serviceDetails(order: Order, ticket: SupportCase) {
   const confirmed = !pending && (used || verified || cancelledFree || (service.status === 'cancelled' && refunded))
   const waiting = order.paidKopecks > 0 && service.status === 'waiting' && !pending && !refunded &&
     !service.details.segments?.some(segment => segment.status === 'used')
-  return { name, status: services[service.status], waiting, confirmed, cancelledFree, refunded, verified, pending }
+  const checkedAt = validTime(service.checkedAt) ? service.checkedAt : undefined
+  return { name, status: services[service.status], waiting, confirmed, cancelledFree, refunded, verified, pending,
+    verification: service.verification, checkedAt }
 }
 
-export type Command = { action: 'clarify' | 'call' | 'issue' | 'refund' | 'close' }
+export type Command = { action: 'check' | 'clarify' | 'call' | 'issue' | 'refund' | 'close' }
 
 export function allowed({ ticket, service }: Card, session: Access['session'], action: Command['action']) {
   const can = (permission: string) => session.role === 'supervisor' || session.permissions.includes(permission)
@@ -113,14 +117,19 @@ export function allowed({ ticket, service }: Card, session: Access['session'], a
   // В очереди посадки нет задания выписки. Даже при ранней передаче выписки есть попытка 0.
   if (!service || !('serviceId' in ticket) || !ticket.attempts.length) return false
   if (action === 'close') return service.confirmed && can('edit')
-  if (action === 'call') return service.waiting && can('edit') && Date.now() < Date.parse(ticket.deadline)
-  return action !== 'refund' && service.waiting && can(action === 'issue' ? 'issue' : 'edit')
+  if (!service.waiting || action === 'refund') return false
+  if (Date.now() >= Date.parse(ticket.deadline)) return action === 'check' && (can('edit') || can('issue'))
+  if (action === 'call') return !ticket.callStatus && can('edit')
+  return action !== 'check' && can(action === 'issue' ? 'issue' : 'edit')
 }
 
 export async function execute(access: Access, card: Card, command: Command) {
   if (!allowed(card, access.session, command.action)) throw new Conflict()
   const path = '/staff/cases/' + pathId(card.ticket.caseId) + '/actions'
-  const result = supportCase.parse(await access.request(path, command))
+  // После срока обе команды только сверяют статус. Сохраняем разрешение, проверяемое сервером.
+  const canEdit = access.session.role === 'supervisor' || access.session.permissions.includes('edit')
+  const action = command.action === 'check' ? (canEdit ? 'clarify' : 'issue') : command.action
+  const result = supportCase.parse(await access.request(path, command.action === 'check' ? { action, checkOnly: true } : { action }))
   if (!sameTicket(card.ticket, result)) throw new Error()
   return result
 }

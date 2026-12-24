@@ -26,7 +26,9 @@ export function check(ok: unknown): asserts ok {
   if (!ok) throw new Error('Неполные данные поездки')
 }
 
-export function permitted(order: Order) {
+export type DocumentOrder = Pick<Order, 'orderId' | 'tripId' | 'services' | 'documents' | 'status'>
+
+export function permitted(order: DocumentOrder) {
   if (order.status === 'cancelled') return []
   return order.documents.filter(doc => {
     const s = order.services.find(item => item.serviceId === doc.serviceId)

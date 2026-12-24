@@ -8,8 +8,13 @@ import { formatTime } from './time'
 export type Selection = { command: Command; fields?: Record<string, string> }
 
 const labels = {
+  check: 'Сверить статус выписки',
   clarify: 'Уточнить сведения', call: 'Тестовый звонок', issue: 'Оформить вручную',
   refund: 'Повторить сверку возврата', close: 'Закрыть обращение',
+}
+
+const callStatus = {
+  created: 'в очереди', accepted: 'принято', delivered: 'доставлено', failed: 'не доставлено', unknown: 'уточняется',
 }
 
 type Props = {
@@ -60,14 +65,22 @@ export function CaseCard({ card, session, back, refresh, submit, selection, sele
           {!issuance && <h3>Проверка посадки</h3>}
           <h3>{service.name}</h3>
           <p>{service.status}</p>
+          {!issuance && <>
+            <strong>{service.verification === 'invalid' ? 'Билет недействителен' :
+              service.verification === 'unknown' ? 'Статус билета неизвестен' :
+              service.verification === 'valid' ? 'Билет действителен' : 'Проверка не завершена'}</strong>
+            {service.checkedAt && <p>Последняя проверка <time dateTime={service.checkedAt}>{formatTime(service.checkedAt)}</time> МСК</p>}
+          </>}
+          {issuance && ticket.callStatus && <p>Тестовый звонок · {callStatus[ticket.callStatus]}</p>}
           {issuance && <strong>{service.pending ? 'Возврат в обработке' :
             service.cancelledFree ? 'Отмена подтверждена, возврат не требуется' :
             service.refunded ? 'Возврат подтвержден' : service.verified ? 'Услуга проверена' :
             service.confirmed ? 'Использование подтверждено' : 'Результат не подтвержден'}</strong>}
         </>}
         {!('serviceId' in ticket) && <CaseDetails item={ticket} />}
+        {can('check') && <p>Срок истек. Доступна только сверка статуса у поставщика.</p>}
         <div className="support-actions">
-          {(['clarify', 'call', 'issue'] as const).filter(can).map(action =>
+          {(['clarify', 'call', 'issue', 'check'] as const).filter(can).map(action =>
             <Button size="sm" key={action} onClick={() => submit({ action })}>{labels[action]}</Button>)}
           {can('refund') && <Button size="sm" onClick={() => select({ action: 'refund' })}>{labels.refund}</Button>}
         </div>

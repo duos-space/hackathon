@@ -11,8 +11,19 @@ const expired = 'Доступ закрыт. Для просмотра снова
 const date = (time: number) => new Date(time).toLocaleString('ru-RU')
 
 export function OfflineBoundary({ children }: { children: ReactNode }) {
-  const [mode, setMode] = useState<'app' | 'automatic' | 'offline'>(() =>
-    !navigator.onLine || new URLSearchParams(location.search).has('offline') ? 'offline' : 'app')
+  const query = new URLSearchParams(location.search)
+  // Не показываем пассажирскую копию вместо служебного экрана.
+  if (query.has('support')) return children
+  return <PassengerBoundary>{children}</PassengerBoundary>
+}
+
+function PassengerBoundary({ children }: { children: ReactNode }) {
+  const [mode, setMode] = useState<'app' | 'automatic' | 'offline'>(() => {
+    const query = new URLSearchParams(location.search)
+    if (query.has('offline')) return 'offline'
+    if (navigator.onLine) return 'app'
+    return query.has('notifications') ? 'automatic' : 'offline'
+  })
   const open = mode !== 'app'
   const [model, setModel] = useState<Model>()
   const pending = useRef<AbortController | null>(null)
@@ -82,10 +93,16 @@ export function OfflineBoundary({ children }: { children: ReactNode }) {
       pending.current?.abort()
       setModel({ message: expired })
     }
-    function logout() { forget(expired) }
+    function logout() {
+      forget(expired)
+      account?.postMessage('invalidated')
+    }
     function resume(event: PageTransitionEvent) { if (event.persisted) refresh() }
     const account = typeof BroadcastChannel === 'function' ? new BroadcastChannel('tutu:account') : null
-    if (account) account.onmessage = logout
+    if (account) account.onmessage = event => {
+      if (event.data === 'invalidated') hide()
+      else forget(expired)
+    }
     window.addEventListener('account-expired', logout)
     window.addEventListener('offline', offline)
     window.addEventListener('online', refresh)

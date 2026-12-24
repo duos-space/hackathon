@@ -776,12 +776,28 @@ class MVPContract(unittest.TestCase):
         for reason in ("release_unknown", "unknown_operation", "payment_unconfirmed"):
             payment["payment"]["reason"] = reason
             check_mvp(schema, {"items": [issue, case, payment]})
-        for bad in (dict(issue, refund=refund), dict(case, deadline=issue["deadline"]),
+        for bad in (dict(case, callStatus="failed"), dict(payment, callStatus="created"),
+                    dict(issue, refund=refund), dict(case, deadline=issue["deadline"]),
                     dict(issue, payment=payment["payment"]), dict(case, payment=payment["payment"]),
                     dict(payment, payment={"paymentId": refund["paymentId"], "reason": "bad"}),
                     dict(case, serviceId=issue["serviceId"]), dict(case, refund=None)):
             with self.assertRaises(ValidationError):
                 check_mvp(schema, {"items": [bad]})
+
+    def test_case_call_and_deadline(self):
+        page = media(PATHS["/api/v1/staff/cases"]["get"]["responses"]["200"])["schema"]
+        ticket = sample("cases")["items"][0]
+        for status in ("created", "accepted", "delivered", "failed", "unknown"):
+            check_mvp(page, {"items": [dict(ticket, callStatus=status)]})
+        for bad in (dict(ticket, callStatus="retry"), dict(ticket, attempts=[], callStatus="created")):
+            with self.assertRaises(ValidationError):
+                check_mvp(page, {"items": [bad]})
+        schema = media(PATHS["/api/v1/staff/cases/{caseId}/actions"]["post"]["requestBody"])["schema"]
+        for action in ("clarify", "issue"):
+            check_mvp(schema, dict(action=action, checkOnly=True))
+        for bad in (dict(action="call", checkOnly=True), dict(action="issue", checkOnly=False)):
+            with self.assertRaises(ValidationError):
+                check_mvp(schema, bad)
 
     def test_case_replacement(self):
         command = PATHS["/api/v1/staff/cases/{caseId}/actions"]["post"]

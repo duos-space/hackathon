@@ -82,5 +82,11 @@ export async function writeCopy(copy: Copy, signal?: AbortSignal) {
 
 export async function clearCopy() {
   localStorage.removeItem(marker)
-  await transaction('readwrite', store => store.clear())
+  await transaction('readwrite', store => {
+    // Пока открывалась БД, в другой вкладке могла появиться новая копия.
+    const snapshot = store.get('snapshot')
+    snapshot.onsuccess = () => {
+      if (!localStorage.getItem(marker)) store.clear()
+    }
+  })
 }

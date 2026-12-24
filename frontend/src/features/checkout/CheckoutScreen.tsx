@@ -277,7 +277,7 @@ export function CheckoutScreen({ page, generation, envelopeNumber, blocked, onSt
           </div>
           <div ref={summary} tabIndex={-1}>
             {order ? <>
-              <Summary key={[snapshot, editing].join(':')} order={order} route={route} onPay={() => void run(payment)}
+              <Summary disabled={disabled} key={[snapshot, editing].join(':')} order={order} route={route} onPay={() => void run(payment)}
                 onResume={() => void run(resumePayment)} onStart={onStart}
                 onDiscard={editing ? () => { setMessage(''); replace(state) } : undefined} />
               {state.options && <Passengers route={route} options={state.options} draft={draft} onEdit={setDraft}

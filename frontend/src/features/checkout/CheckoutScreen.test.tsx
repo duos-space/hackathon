@@ -65,7 +65,7 @@ function setup(initial?: unknown, overrides: Record<string, unknown> = {}) {
     }
     const reply = replies[url]
     if (reply instanceof Error || reply === undefined) throw new Error(url)
-    return reply instanceof Response ? reply : Response.json(reply)
+    return reply instanceof Response || reply instanceof Promise ? reply : Response.json(reply)
   })
   vi.stubGlobal('fetch', request)
   const view = render(<SearchScreen />)
@@ -707,7 +707,14 @@ it('после отказа заново бронирует тот же зака
   expect(screen.getByText(/Оплата отклонена. Проверить заказ/)).toBeVisible()
   fireEvent.click(accept)
   replies[base] = { ...next, status: 'paying', payment: { ...operation, status: 'checking', quoteVersion: 3 } }
+  const gate = Promise.withResolvers<Response>()
+  replies[base + '/payments'] = gate.promise
+  const link = { name: /Открыть историю/ }
+  expect(screen.getByRole('link', link)).toHaveAttribute('href', '/?notifications=order-01')
   click('Перейти к тестовой оплате')
+  await waitFor(() => expect(writes).toHaveLength(2))
+  expect(screen.queryByRole('link', link)).toBeNull()
+  await act(async () => gate.resolve(Response.json({ ...operation, status: 'checking', quoteVersion: 3 })))
   expect(await screen.findByText('Проверяем оплату')).toBeVisible()
   expect(writes.map(w => w.url)).toEqual([base + '/refresh', base + '/payments'])
   expect(writes[1]?.body).toEqual({ quoteVersion: 3, totalKopecks: 900000, currency: 'RUB' })

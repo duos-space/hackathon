@@ -278,7 +278,7 @@
       "occurredAt": "2026-12-23T10:13:56+03:00",
       "kind": "support",
       "status": "Передано менеджеру",
-      "action": "Открыть обращение",
+      "action": "Проверить статус в заказе",
       "urgent": false,
       "deliveries": []
     },

@@ -95,7 +95,7 @@ func run() error {
 	if os.Getenv("SUPPLIER_URL") != "" {
 		reservations = supplier
 	}
-	h, billing := billingRoutesAt(db, routesCatalog, source, limits, reservations, provider, wake, clock)
+	h, billing, staff := billingRoutesAt(db, routesCatalog, source, limits, reservations, provider, wake, clock)
 	dist, err := os.OpenRoot("../frontend/dist")
 	if err == nil {
 		defer dist.Close()
@@ -112,7 +112,7 @@ func run() error {
 	if key != "" && len(key) < 32 {
 		return errors.New("TRIP_GATEWAY_KEY должен содержать не менее 32 байт")
 	}
-	h = withTripEvents(ctx, h, db, routesCatalog, key)
+	h = withTripEvents(ctx, h, db, routesCatalog, key, staff)
 	listener, err := net.Listen("tcp", ":"+cfg.Port)
 	if err != nil {
 		return err
@@ -202,11 +202,11 @@ func routes(db *sql.DB, versions *catalog.Catalog) http.Handler {
 }
 
 func routesWithInventory(db *sql.DB, versions *catalog.Catalog, source inventory.Source) http.Handler {
-	h, _ := billingRoutesAt(db, versions, source, config.DefaultLimits(), nil, nil, nil, time.Now)
+	h, _, _ := billingRoutesAt(db, versions, source, config.DefaultLimits(), nil, nil, nil, time.Now)
 	return h
 }
 
-func billingRoutesAt(db *sql.DB, versions *catalog.Catalog, source inventory.Source, limits config.SessionLimits, supplier checkout.Supplier, provider payments.Provider, wake chan<- struct{}, clock func() time.Time) (http.Handler, repository.Billing) {
+func billingRoutesAt(db *sql.DB, versions *catalog.Catalog, source inventory.Source, limits config.SessionLimits, supplier checkout.Supplier, provider payments.Provider, wake chan<- struct{}, clock func() time.Time) (http.Handler, repository.Billing, handler.Accounts) {
 	if versions == nil {
 		versions = &catalog.Catalog{}
 	}
@@ -225,10 +225,10 @@ func billingRoutesAt(db *sql.DB, versions *catalog.Catalog, source inventory.Sou
 	accounts.Register(mux)
 	adventure := handler.Adventure{Store: sessions, Game: game}
 	mux.Handle("/api/v1/", adventure.Handler())
-	return mux, repository.Billing{Checkout: repository.Checkout{Accounts: accounts.Store, Game: game, Supplier: supplier}, Provider: provider}
+	return mux, repository.Billing{Checkout: repository.Checkout{Accounts: accounts.Store, Game: game, Supplier: supplier}, Provider: provider}, accounts
 }
 
-func withTripEvents(ctx context.Context, app http.Handler, db *sql.DB, versions *catalog.Catalog, key string) http.Handler {
+func withTripEvents(ctx context.Context, app http.Handler, db *sql.DB, versions *catalog.Catalog, key string, staff handler.Accounts) http.Handler {
 	if versions == nil {
 		versions = &catalog.Catalog{}
 	}
@@ -241,6 +241,7 @@ func withTripEvents(ctx context.Context, app http.Handler, db *sql.DB, versions 
 	} else {
 		stream := handler.TripGateway{Positions: positions, Connections: repository.Connections{DB: db}, Client: gateway.New(), Secret: key}
 		mux.Handle("POST /api/internal/trip-events", stream)
+		mux.Handle("POST /api/internal/staff/access-events", staff.StaffGateway(ctx, key, stream.Client))
 		go stream.Run(ctx)
 	}
 	return mux
