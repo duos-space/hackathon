@@ -76,12 +76,12 @@ jobs:
           bash tests/publish.sh
           checkout=$(mktemp -d)
           catalog=backend/internal/catalog/data/current.txt
-          git ls-files -z -- 'deploy/*.sh' tests/release.sh tests/publish.sh "$catalog" | git -c core.autocrlf=true checkout-index --prefix="$checkout/" -z --stdin
+          git ls-files -z -- 'deploy/*.sh' tests/check-gateway.sh tests/release.sh tests/publish.sh "$catalog" | git -c core.autocrlf=true checkout-index --prefix="$checkout/" -z --stdin
           cmp "$checkout/$catalog" <(git show "HEAD:$catalog")
           RELEASE_CATALOG=$(cat "$checkout/$catalog")
           test -n "$RELEASE_CATALOG"
           jq -e --arg version "$RELEASE_CATALOG" '.dictionaries.catalogVersion == $version' "backend/internal/catalog/data/$RELEASE_CATALOG.json"
-          for script in "$checkout"/deploy/*.sh "$checkout"/tests/release.sh "$checkout"/tests/publish.sh; do
+          for script in "$checkout"/deploy/*.sh "$checkout"/tests/check-gateway.sh "$checkout"/tests/release.sh "$checkout"/tests/publish.sh; do
             if grep -q $'\r' "$script"; then
               echo "Use LF for $script"
               exit 1

@@ -2,6 +2,8 @@
   /api/v1/${EVENT_PATH}:
     x-yc-apigateway-websocket-connect:
       parameters:
+        - {name: X-Yc-Apigateway-Websocket-Connection-Id, in: header, required: false, schema: {type: string}}
+        - {name: X-Yc-Apigateway-Websocket-Event-Type, in: header, required: false, schema: {type: string}}
         - {name: Origin, in: header, required: true, schema: {type: string}}
         - {name: Cookie, in: header, required: true, schema: {type: string}}
       x-yc-apigateway-integration:
@@ -9,6 +11,8 @@
         method: POST
         url: https://${ORIGIN_HOST}/api/internal/${EVENT_PATH}
         headers:
+          X-Yc-Apigateway-Websocket-Connection-Id: '{X-Yc-Apigateway-Websocket-Connection-Id}'
+          X-Yc-Apigateway-Websocket-Event-Type: '{X-Yc-Apigateway-Websocket-Event-Type}'
           Authorization: '${GATEWAY_TOKEN}'
           X-Trip-Gateway-Key: '${TRIP_GATEWAY_KEY}'
           Origin: '{Origin}'
@@ -17,11 +21,16 @@
         default:
           description: CONNECT ${EVENT_LABEL}
     x-yc-apigateway-websocket-message:
+      parameters:
+        - {name: X-Yc-Apigateway-Websocket-Connection-Id, in: header, required: false, schema: {type: string}}
+        - {name: X-Yc-Apigateway-Websocket-Event-Type, in: header, required: false, schema: {type: string}}
       x-yc-apigateway-integration:
         type: http
         method: POST
         url: https://${ORIGIN_HOST}/api/internal/${EVENT_PATH}
         headers:
+          X-Yc-Apigateway-Websocket-Connection-Id: '{X-Yc-Apigateway-Websocket-Connection-Id}'
+          X-Yc-Apigateway-Websocket-Event-Type: '{X-Yc-Apigateway-Websocket-Event-Type}'
           Authorization: '${GATEWAY_TOKEN}'
           X-Trip-Gateway-Key: '${TRIP_GATEWAY_KEY}'
           Content-Type: application/json
@@ -29,11 +38,16 @@
         default:
           description: MESSAGE ${EVENT_LABEL}
     x-yc-apigateway-websocket-disconnect:
+      parameters:
+        - {name: X-Yc-Apigateway-Websocket-Connection-Id, in: header, required: false, schema: {type: string}}
+        - {name: X-Yc-Apigateway-Websocket-Event-Type, in: header, required: false, schema: {type: string}}
       x-yc-apigateway-integration:
         type: http
         method: POST
         url: https://${ORIGIN_HOST}/api/internal/${EVENT_PATH}
         headers:
+          X-Yc-Apigateway-Websocket-Connection-Id: '{X-Yc-Apigateway-Websocket-Connection-Id}'
+          X-Yc-Apigateway-Websocket-Event-Type: '{X-Yc-Apigateway-Websocket-Event-Type}'
           Authorization: '${GATEWAY_TOKEN}'
           X-Trip-Gateway-Key: '${TRIP_GATEWAY_KEY}'
       responses:

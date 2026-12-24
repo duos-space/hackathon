@@ -1,5 +1,6 @@
 """Проверка сборки маршрутов без доступа к облаку."""
 
+import json
 from pathlib import Path
 import sys
 import unittest
@@ -20,7 +21,6 @@ class Gateway(unittest.TestCase):
         for stream in (events, staff):
             self.assertEqual(stream.count("X-Trip-Gateway-Key: '" + "b" * 64 + "'"), 3)
             self.assertEqual(stream.count("Authorization: '" + "a" * 64 + "'"), 3)
-            self.assertNotIn("X-Yc-Apigateway-Websocket-", stream)
             connect, rest = stream.split("x-yc-apigateway-websocket-message:")
             self.assertIn("x-yc-apigateway-websocket-connect:", connect)
             self.assertIn("x-yc-apigateway-websocket-disconnect:", rest)
@@ -37,6 +37,42 @@ class Gateway(unittest.TestCase):
                      "X-Adventure-Generation", "X-Expected-Session-Binding", "Idempotency-Key"):
             self.assertIn(f"name: {name}, in: header, required: false", http)
             self.assertEqual(http.count(f"{name}: '{{{name}}}'"), 1)
+
+    def test_only_websocket_operations_forward_gateway_metadata(self):
+        spec = render("vm.example.org", "a" * 64, "b" * 64)
+        root, rest = spec.split("  /api/v1/trip-events:")
+        streams, http = rest.split("  /{path+}:")
+        trip, staff = streams.split("  /api/v1/staff/access-events:")
+        for path, events in (("trip-events", trip), ("staff/access-events", staff)):
+            for op in ("connect", "message", "disconnect"):
+                with self.subTest(path=path, operation=op):
+                    block = events.split(f"x-yc-apigateway-websocket-{op}:")[1]
+                    block = block.split("x-yc-apigateway-websocket-")[0]
+                    params, integration = block.split("x-yc-apigateway-integration:")
+                    self.assertEqual(params.count("X-Yc-Apigateway-Websocket-"), 2)
+                    self.assertEqual(integration.count("X-Yc-Apigateway-Websocket-"), 4)
+                    for suffix in ("Connection-Id", "Event-Type"):
+                        name = "X-Yc-Apigateway-Websocket-" + suffix
+                        self.assertEqual(params.count(f"name: {name}, in: header"), 1)
+                        self.assertEqual(integration.count(f"{name}: '{{{name}}}'"), 1)
+                        self.assertNotIn(name, root + http)
+                    self.assertNotIn("*", integration)
+
+    def test_generation_limit_before_http_integration(self):
+        spec = render("vm.example.org", "a" * 64, "b" * 64)
+        http = spec.split("  /{path+}:")[1]
+        self.assertIn("x-yc-apigateway-validator:", http)
+        self.assertIn("validateRequestParameters: true", http)
+        self.assertIn("name: X-Adventure-Generation, in: header, required: false, "
+                      "schema: {type: string, maxLength: 43}", http)
+        handler = http.split("validationErrorHandler:")[1].split("      parameters:")[0]
+        self.assertIn("statusCode: 409", handler)
+        self.assertIn("type: dummy", handler)
+        self.assertIn("http_code: 200", handler)
+        response = handler.split("application/json: '")[1].split("'")[0]
+        self.assertEqual(json.loads(response)["code"], "revision_conflict")
+        headers = http.split("        headers:")[1].split("        omitEmptyHeaders:")[0]
+        self.assertNotIn("*", headers)
 
     def test_invalid_settings(self):
         for host, key in (("nomads.devs.li", "b" * 64), ("vm.example.org", ""),
