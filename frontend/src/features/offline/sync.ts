@@ -14,6 +14,7 @@ export type Model = {
   session?: Session; copy?: Copy; opened?: ArrayBuffer; available?: Original[]; message?: string
 }
 export type Action = { session: Session; browse?: Page; selected?: string; add?: { doc: Original; password: string } }
+export type LostAccess = Pick<Access, 'accountId' | 'offlineBinding'> & { tripId?: string }
 
 export function ownerOf(raw: Record<string, unknown>): Session {
   const { accountId, role, offlineBinding, expiresAt, idleExpiresAt, tripId } = raw
@@ -31,7 +32,14 @@ export function context(owner: Access, tripId: string, orderId: string) {
   return JSON.stringify([owner.accountId, owner.offlineBinding, tripId, orderId])
 }
 
-class Denied extends Error {}
+class Denied extends Error {
+  readonly scope: 'session' | 'trip' | 'local'
+
+  constructor(scope: Denied['scope']) {
+    super()
+    this.scope = scope
+  }
+}
 
 function path(id: string) {
   check(isText(id) && id !== '.' && id !== '..')
@@ -45,8 +53,9 @@ async function get(url: string, signal: AbortSignal, scope: 'session' | 'saved' 
   })
   signal.throwIfAborted()
   // Отказ по списку, отдельному файлу или другой поездке не отзывает сохраненную поездку.
-  if (response.status === 401 || (scope !== 'other' && [403, 404, 410].includes(response.status))) {
-    throw new Denied()
+  if (response.status === 401) throw new Denied('session')
+  if (scope !== 'other' && [403, 404, 410].includes(response.status)) {
+    throw new Denied(scope === 'saved' ? 'trip' : 'session')
   }
   check(response.status === 200)
   return response
@@ -59,7 +68,9 @@ async function confirm(signal: AbortSignal) {
   try {
     return ownerOf(raw)
   } catch {
-    throw new Denied()
+    // Ошибка формата закрывает копию, но не подтверждает потерю прав на игру.
+    const expired = [raw?.expiresAt, raw?.idleExpiresAt].some(value => Date.parse(value) <= Date.now())
+    throw new Denied(expired || (isText(raw?.role) && raw.role !== 'user') ? 'session' : 'local')
   }
 }
 
@@ -139,7 +150,7 @@ export async function revokeUnavailableFiles(
 }
 
 // Повторное чтение и запись сериализованы между вкладками. Выход отменяет и ожидающие операции.
-export async function synchronize(signal: AbortSignal, action?: Action): Promise<Model> {
+export async function synchronize(signal: AbortSignal, action: Action | undefined, onLost: (detail: LostAccess) => void): Promise<Model> {
   return navigator.locks.request('tutu:offline', { signal }, async () => {
     let copy = await readCopy()
     signal.throwIfAborted()
@@ -147,7 +158,9 @@ export async function synchronize(signal: AbortSignal, action?: Action): Promise
     let session: Session | undefined
     try {
       session = await confirm(signal)
-      if ((copy && !same(copy.owner, session)) || (action && !same(action.session, session))) throw new Denied()
+      if (copy && !same(copy.owner, session)) throw new Denied('session')
+      // За время ожидания блокировки другая вкладка могла сохранить новую копию.
+      if (action && !same(action.session, session)) return { message: login }
       if (copy && session.until < copy.owner.until) {
         copy = { ...copy, owner: { ...copy.owner, until: session.until } }
         await writeCopy(copy, signal)
@@ -155,7 +168,7 @@ export async function synchronize(signal: AbortSignal, action?: Action): Promise
       if (action?.browse) {
         const page = await choices(action.browse, signal)
         const owner = await confirm(signal)
-        if (!same(owner, session) || session.until <= Date.now()) throw new Denied()
+        if (!same(owner, session) || session.until <= Date.now()) throw new Denied('session')
         return { session: owner, copy, ...page }
       }
       if (!copy && !action) return { session }
@@ -183,7 +196,7 @@ export async function synchronize(signal: AbortSignal, action?: Action): Promise
         try {
           await writeCopy(copy, signal)
         } catch {
-          throw new Denied()
+          throw new Denied('local')
         }
       }
       const snapshot = project(trip, order)
@@ -202,7 +215,7 @@ export async function synchronize(signal: AbortSignal, action?: Action): Promise
       }
       if (action && !add) await ensureOfflineShell()
       const owner = await confirm(signal)
-      if (!same(owner, session) || session.until <= Date.now()) throw new Denied()
+      if (!same(owner, session) || session.until <= Date.now()) throw new Denied('session')
       const { accountId, offlineBinding, until } = owner
       const saved = { owner: { accountId, offlineBinding, until }, savedAt: Date.now(), files, trip: snapshot }
       await writeCopy(saved, signal)
@@ -210,6 +223,12 @@ export async function synchronize(signal: AbortSignal, action?: Action): Promise
     } catch (error) {
       signal.throwIfAborted()
       if (error instanceof Denied) {
+        if (copy && error.scope !== 'local') {
+          const { accountId, offlineBinding } = copy.owner
+          const detail: LostAccess = { accountId, offlineBinding }
+          if (error.scope === 'trip') detail.tripId = copy.trip.tripId
+          onLost(detail)
+        }
         await clearCopy()
         return { message: login }
       }

@@ -22,7 +22,7 @@ async function check(width, scenario) {
   let issued = false
   let cancelled = false
   let checkout
-  let game = scenario === 'map' ? trip.adventure : undefined
+  let game = scenario.startsWith('map') ? trip.adventure : undefined
   let signedOut = false
   let cutSession = 0
   let denyTrip = ''
@@ -32,6 +32,7 @@ async function check(width, scenario) {
   let staff = false
   let expires = Date.now() + 600_000
   const calls = []
+  const failedRead = Promise.withResolvers()
   const server = createServer((req, res) => {
     const path = new URL(req.url, 'http://localhost').pathname
     const send = value => {
@@ -41,6 +42,11 @@ async function check(width, scenario) {
     if (path.startsWith('/api/')) calls.push(req.method + ' ' + path)
     if (game) {
       if (path === '/api/v1/adventure') {
+        if (signedOut && scenario === 'map-denied') {
+          res.writeHead(503).end()
+          failedRead.resolve()
+          return
+        }
         res.setHeader('X-Adventure-Generation', 'a'.repeat(43))
         return send(game)
       }
@@ -52,6 +58,8 @@ async function check(width, scenario) {
       }
       if (path === '/api/v1/session' && signedOut) {
         res.statusCode = 401
+        // Иначе соседняя вкладка может отозвать доступ до начала GET игры.
+        if (scenario === 'map-denied') return failedRead.promise.then(() => send({ code: 'login_required' }))
         return send({ code: 'login_required' })
       }
       if (path === '/api/v1/trips/trip-01' || path === '/api/v1/trips/trip-01/position') {
@@ -261,6 +269,35 @@ async function check(width, scenario) {
     assert.equal(await button('Дальше').isDisabled(), true)
     await page.locator('.journey-stop').first().click()
     await page.getByText('Какого цвета был фонарь?').waitFor()
+    if (scenario === 'map-denied' || scenario === 'map-account') {
+      const before = calls.length
+      if (scenario === 'map-denied') {
+        // На телефоне отказ получает сама карта, на широком экране синхронизируются обе вкладки.
+        if (width === 390) await viewer.close()
+        signedOut = true
+        await context.setOffline(false)
+      } else {
+        await viewer.evaluate(() => {
+          const account = new BroadcastChannel('tutu:account')
+          account.postMessage('changed')
+          account.close()
+        })
+      }
+      await page.waitForFunction(() => !localStorage.getItem('tutu:offline:v1'))
+      await page.locator('.journey').waitFor({ state: 'detached' })
+      await page.getByText('Какого цвета был фонарь?').waitFor({ state: 'detached' })
+      assert.equal(await storedRecords(), 0)
+      assert.deepEqual(subscriptions, [0])
+      const requests = calls.slice(before)
+      if (scenario === 'map-account') assert.deepEqual(requests, [])
+      else {
+        assert.ok(requests.includes('GET /api/v1/session'))
+        assert.ok(requests.includes('GET /api/v1/adventure'))
+        assert.ok(requests.every(path => path.startsWith('GET ')))
+      }
+      console.log('OK', width, 'px, отзыв доступа к открытой истории и копии', scenario)
+      return
+    }
     await page.keyboard.press('Escape')
     await layout()
     await context.setOffline(false)
@@ -617,7 +654,7 @@ async function check(width, scenario) {
   }
 
   try {
-    if (scenario === 'map') return await liveMap()
+    if (game) return await liveMap()
     if (scenario === 'baseline') return await baseline()
     if (scenario === 'text') return await savedText()
     if (scenario === 'game-only') return await gameOnly()
@@ -660,7 +697,8 @@ async function check(width, scenario) {
 }
 
 async function main() {
-  const scenarios = ['baseline', 'owner', 'issued', 'revoked', 'text', 'denied-file', 'newer-file', 'game-only', 'map', 'start']
+  const scenarios = ['baseline', 'owner', 'issued', 'revoked', 'text', 'denied-file', 'newer-file', 'game-only',
+    'map', 'map-denied', 'map-account', 'start']
   const selected = process.argv.slice(2)
   for (const scenario of selected.length ? selected : scenarios) {
     assert.ok(scenarios.includes(scenario), 'Неизвестный сценарий ' + scenario)

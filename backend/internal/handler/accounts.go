@@ -174,6 +174,6 @@ func accountError(w http.ResponseWriter, err error) {
 	case errors.Is(err, model.ErrInvalidInput):
 		invalidBody(w, "Проверьте параметры запроса.")
 	default:
-		Adventure{}.respond(w, model.Session{}, err)
+		adventureError(w, err)
 	}
 }

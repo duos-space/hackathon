@@ -522,3 +522,221 @@ it.each([200, 401])('при замене игровой сессии в сосе
     client.dispose()
   }
 })
+
+it.each([409, 503])('при возврате к карте после %i сверяет сессию без повтора шага', async status => {
+  const { client, state, calls, server } = setup(2)
+  await client.load()
+  vi.mocked(fetch).mockResolvedValueOnce(new Response(null, { status }))
+  await client.send(state().adventure!, { action: 'advance' })
+  server.status = 401
+  document.dispatchEvent(new Event('visibilitychange'))
+  await vi.advanceTimersByTimeAsync(0)
+  expect(state().adventure).toBeUndefined()
+  expect(calls().filter(path => path.endsWith('/advance'))).toHaveLength(1)
+  client.dispose()
+})
+
+it.each(['finish', 'read'])('возврат во время перехода к финалу отменяет показ старой карточки (%s)', async mode => {
+  const { client, state, calls, server } = setup(5)
+  await client.load()
+  server.game = { ...journey('finished', 5), revision: server.game.revision + 1 }
+  const sent = Promise.withResolvers<void>()
+  const reply = Promise.withResolvers<Response>()
+  if (mode === 'read') {
+    vi.mocked(fetch).mockResolvedValueOnce(readResponse(server.game)).mockResolvedValueOnce(Response.json(session))
+  }
+  vi.mocked(fetch).mockImplementationOnce(() => { sent.resolve(); return reply.promise })
+  const visible: string[] = []
+  client.subscribe(() => { if (state().adventure) visible.push(state().adventure!.stage) })
+  const result = mode === 'read' ? client.load() : client.send(state().adventure!, { action: 'finish' })
+  await sent.promise
+  server.status = 401
+  document.dispatchEvent(new Event('visibilitychange'))
+  reply.resolve(readResponse(server.game))
+  await result
+  await vi.advanceTimersByTimeAsync(0)
+  expect(visible).not.toContain('finished')
+  expect(state().adventure).toBeUndefined()
+  expect(calls().filter(path => path.endsWith('/finish'))).toHaveLength(mode === 'read' ? 0 : 1)
+  client.dispose()
+})
+
+it('при 503 во время подтверждения финала оставляет возможность повторной проверки', async () => {
+  const { client, server, state } = setup(5)
+  server.game = journey('finished', 5)
+  vi.mocked(fetch).mockResolvedValueOnce(readResponse(server.game)).mockResolvedValueOnce(Response.json(session))
+    .mockResolvedValueOnce(new Response(null, { status: 503 }))
+  await client.load()
+  expect(state().adventure).toBeUndefined()
+  expect(state().warning).toMatch(/соединение|временно/)
+  document.dispatchEvent(new Event('visibilitychange'))
+  await vi.advanceTimersByTimeAsync(0)
+  expect(state().adventure?.stage).toBe('finished')
+  client.dispose()
+})
+
+it('закрывает только соответствующую поездку при отзыве прав офлайн-копии', async () => {
+  const { client, state } = setup()
+  await client.load()
+  const deny = (detail: unknown) => window.dispatchEvent(new CustomEvent('offline-access-lost', { detail }))
+  deny({ ...session, tripId: 'other' })
+  deny({ ...session, offlineBinding: 'new' })
+  expect(state().adventure).toBeDefined()
+  deny(session)
+  expect(state().adventure).toBeUndefined()
+  expect(Socket.all[0]!.close).toHaveBeenCalledOnce()
+  client.dispose()
+})
+
+it('не прерывает шаг при запоздалом кадре и принимает время текущей позиции', async () => {
+  const { client, state, server, calls } = setup()
+  await client.load()
+  for (const n of [1, 2]) {
+    server.game = journey('travelling', n)
+    await client.send(state().adventure!, { action: 'advance' })
+  }
+  const ws = Socket.all[0]!
+  const previous = state()
+  ws.emit(event)
+  expect(state()).toBe(previous)
+  const { lat, lon } = server.map.points[1]!
+  ws.emit({ ...event, position: 2, sequence: 2, revision: 5, pointId: 'p2', coordinates: { lat, lon } })
+  expect(state().tracking?.sequence).toBe(2)
+  expect(state().positionTime).toBe(event.occurredAt)
+  expect(ws.close).not.toHaveBeenCalled()
+  expect(calls()).toHaveLength(6)
+  client.dispose()
+})
+
+it('ждет фактического истечения длинной сессии', async () => {
+  const { server, client, state } = setup()
+  const ttl = 30 * 86400000
+  server.session.expiresAt = server.session.idleExpiresAt = new Date(Date.now() + ttl).toISOString()
+  await client.load()
+  await vi.advanceTimersByTimeAsync(ttl - 1)
+  expect(state().adventure).toBeDefined()
+  await vi.advanceTimersByTimeAsync(1)
+  expect(state().adventure).toBeUndefined()
+  client.dispose()
+})
+
+it('дает отдельное время на чтение каждого снимка при медленной связи', async () => {
+  const { server, client, state } = setup()
+  delete server.session.tripId
+  const original = vi.mocked(fetch).getMockImplementation()!
+  vi.mocked(fetch).mockImplementation(async (url, options) => {
+    await new Promise(resolve => setTimeout(resolve, 1700))
+    return original(url, options)
+  })
+  const loaded = client.load()
+  await vi.advanceTimersByTimeAsync(9000)
+  await loaded
+  expect(state().paused).toBe(false)
+  expect(Socket.all).toHaveLength(1)
+  client.dispose()
+})
+
+function withTrip(game: unknown, tripId: string) {
+  const response = readResponse(game)
+  response.headers.set('X-Adventure-Trip', tripId)
+  return response
+}
+
+it('восстанавливает поездку по привязке игры без поиска по городу', async () => {
+  const { server, client, calls, state } = setup()
+  delete server.session.tripId
+  vi.mocked(fetch).mockResolvedValueOnce(withTrip(server.game, trip.tripId))
+  await client.load()
+  expect(calls()).toEqual(reads)
+  expect(state().tracking?.tripId).toBe(trip.tripId)
+  client.dispose()
+})
+
+it.each([401, 404, 200])('не переводит личную игру в гостевую при несовместимом ответе сессии %s', async status => {
+  const { server, client, state } = setup()
+  vi.mocked(fetch).mockResolvedValueOnce(withTrip(server.game, 'trip-02'))
+    .mockResolvedValueOnce(Response.json(status === 200 ? session : { code: 'login_required' }, { status }))
+  await client.load()
+  expect(state().adventure).toBeUndefined()
+  expect(state().warning).toContain('Доступ')
+  expect(Socket.all).toHaveLength(0)
+  client.dispose()
+})
+
+it.each(['guest', 'trip-02'])('отклоняет чужую привязку %s при старте из заказа', async id => {
+  const { server, client, state } = setup()
+  vi.mocked(fetch).mockResolvedValueOnce(readResponse(journey('revealed')))
+    .mockResolvedValueOnce(withTrip(server.game, id))
+  await client.load()
+  await client.send(state().adventure!, { action: 'start', checkout: session })
+  expect(state().adventure).toBeUndefined()
+  expect(state().warning).toContain('Доступ')
+  expect(Socket.all).toHaveLength(0)
+  client.dispose()
+})
+
+it('при активном входе запускает и восстанавливает гостевую игру без поездок аккаунта', async () => {
+  vi.stubEnv('MODE', 'game-demo')
+  const { server, client, state, calls } = setup()
+  try {
+    delete server.session.tripId
+    vi.mocked(fetch).mockResolvedValueOnce(readResponse(journey('revealed')))
+      .mockResolvedValueOnce(withTrip(server.game, 'guest'))
+      .mockResolvedValueOnce(withTrip(server.game, 'guest'))
+    await client.load()
+    await client.send(state().adventure!, { action: 'start', demo: true })
+    expect(state().adventure?.stage).toBe('travelling')
+    await client.load()
+    expect(state().adventure?.stage).toBe('travelling')
+    expect(calls()).toEqual(['/api/v1/adventure', '/api/v1/adventure/start', '/api/v1/adventure'])
+    expect(Socket.all).toHaveLength(0)
+  } finally {
+    client.dispose()
+    vi.unstubAllEnvs()
+  }
+})
+
+it.each([true, false])('без заголовка требует единственного совпадения снимка в одном городе (дубль %s)', async duplicate => {
+  const { server, client, state, calls } = setup()
+  delete server.session.tripId
+  const items = ['trip-02', trip.tripId].map(tripId => ({
+    tripId, destination: server.game.route.destination, stage: 'travelling',
+  }))
+  vi.mocked(fetch).mockResolvedValueOnce(readResponse(server.game))
+    .mockResolvedValueOnce(Response.json(server.session))
+    .mockResolvedValueOnce(Response.json({ items }))
+    .mockResolvedValueOnce(Response.json({ ...trip, tripId: 'trip-02', sequence: 0,
+      adventure: { ...server.game, revision: server.game.revision + Number(!duplicate) } }))
+  await client.load()
+  expect(calls().filter(path => path === reads[2])).toHaveLength(1)
+  if (duplicate) {
+    expect(state().adventure).toBeUndefined()
+    expect(Socket.all).toHaveLength(0)
+  } else {
+    expect(state().tracking?.tripId).toBe(trip.tripId)
+    expect(Socket.all).toHaveLength(1)
+  }
+  client.dispose()
+})
+
+it.each([true, false])('подписывается на новую поездку после перезапуска в другой вкладке (заголовок %s)', async header => {
+  const { server, client, state, calls } = setup(1)
+  await client.load()
+  const next = journey('travelling')
+  next.revision = 8
+  next.route.destination = 'Тула'
+  const tripId = 'trip-02'
+  const api = vi.mocked(fetch)
+  api.mockResolvedValueOnce(header ? withTrip(next, tripId) : readResponse(next))
+    .mockResolvedValueOnce(Response.json({ ...session, tripId: undefined }))
+  if (!header) api.mockResolvedValueOnce(Response.json({ items: [{ tripId, stage: 'travelling', destination: 'Тула' }] }))
+  api.mockResolvedValueOnce(Response.json({ ...trip, tripId, adventure: next, sequence: 0 }))
+    .mockResolvedValueOnce(Response.json({ ...server.position, tripId, revision: next.revision,
+      updatedAt: trip.updatedAt, map: server.map, sequence: 0 }))
+  await client.load()
+  expect(calls().slice(-2)).toEqual(['/api/v1/trips/trip-02', '/api/v1/trips/trip-02/position'])
+  expect(state().tracking).toMatchObject({ tripId, sequence: 0 })
+  expect(Socket.all[0]!.close).toHaveBeenCalledOnce()
+  expect(Socket.all[1]!.send).toHaveBeenCalledWith(JSON.stringify({ type: 'subscribe', tripId, after: 0 }))
+  client.dispose()
+})

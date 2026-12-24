@@ -1,6 +1,38 @@
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
+import { parseAdventure } from '@/api/adventure'
+import { readTracking } from '@/api/tripEvents'
 import { layout, localGeometry } from './map'
 import { routes } from '../../../../backend/internal/catalog/data/demo-v1.json'
+import trip from '../../../../docs/api/fixtures/mvp/trip.json'
+
+it.each(['нулевая длина', 'пропущенная точка', 'обратный порядок', 'округление'] as const)(
+  'проверяет линию снимка до подписки (%s)', async scenario => {
+    const game = parseAdventure(trip.adventure)
+    if (game.stage !== 'travelling') throw new Error('Для проверки нужна начатая поездка')
+    const owner = { accountId: 'owner', offlineBinding: 'binding', expires: Date.now() + 60000, tripId: trip.tripId }
+    const points = trip.map.points.map(({ pointId }, i) => ({ pointId, lat: 55, lon: 38 + i / 10 }))
+    const line = [{ lat: 55, lon: 37.9 }, { lat: 55, lon: 38.4 }]
+    if (scenario === 'нулевая длина') line[1] = line[0]!
+    if (scenario === 'пропущенная точка') points[2]!.lat += .1
+    if (scenario === 'обратный порядок') line.reverse()
+    if (scenario === 'округление') points[2]!.lat += 1e-8
+    const request = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(Response.json(trip))
+      .mockResolvedValueOnce(Response.json({ ...trip, revision: game.revision, map: { points, line } }))
+    try {
+      const result = readTracking(game, new AbortController().signal, owner)
+      if (scenario === 'округление') {
+        const { tracking } = await result
+        const map = layout(tracking.map, 368, 352)
+        expect(map.progress).toHaveLength(5)
+        expect(map.progress.every(Boolean)).toBe(true)
+      } else {
+        await expect(result).rejects.toThrow()
+      }
+    } finally {
+      request.mockRestore()
+    }
+  })
 
 it('подсвечивает путь до каждой из пяти остановок на одном отрезке', () => {
   const points = [1, 2, 3, 4, 5].map(i => ({ lat: 55 + i / 10, lon: 38 - i / 10, pointId: String(i) }))

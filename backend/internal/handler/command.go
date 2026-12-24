@@ -133,7 +133,7 @@ func (a Adventure) command(prepare func(context.Context, parameters) action) htt
 			if len(r.CookiesNamed(sessionCookie)) > 1 && sameOrigin(r) {
 				clearOverlappingCookies(w, r)
 			}
-			a.respond(w, model.Session{}, model.ErrSessionRequired)
+			adventureError(w, model.ErrSessionRequired)
 			return
 		}
 		if !sameOrigin(r) {
@@ -144,12 +144,12 @@ func (a Adventure) command(prepare func(context.Context, parameters) action) htt
 		fields := parameters{"revision": &revision}
 		cmd := prepare(r.Context(), fields)
 		if problems := readCommand(w, r, fields); len(problems) > 0 {
-			a.respond(w, model.Session{}, problems)
+			adventureError(w, problems)
 			return
 		}
 		if revision > model.MaxRevision {
 			const message = "Ревизия не должна превышать 9007199254740991."
-			a.respond(w, model.Session{}, service.ValidationError{"revision": message, "body": message})
+			adventureError(w, service.ValidationError{"revision": message, "body": message})
 			return
 		}
 		// После смены общей cookie ревизии двух разных поездок могут совпасть.
@@ -160,16 +160,16 @@ func (a Adventure) command(prepare func(context.Context, parameters) action) htt
 			// ревизию после получения блокировки, в том числе после перезапуска игры.
 			current, err := a.Store.Read(r.Context(), key, accountToken(r))
 			if err != nil {
-				a.respond(w, model.Session{}, err)
+				adventureError(w, err)
 				return
 			}
 			if current.Revision != revision || len(values) != 1 || values[0] != generation(key) {
-				a.respond(w, model.Session{}, model.ErrRevisionConflict)
+				adventureError(w, model.ErrRevisionConflict)
 				return
 			}
 			next, err := cmd.apply(current)
 			if err != nil {
-				a.respond(w, model.Session{}, err)
+				adventureError(w, err)
 				return
 			}
 			cmd.apply = func(s model.Session) (model.State, error) {
@@ -185,7 +185,7 @@ func (a Adventure) command(prepare func(context.Context, parameters) action) htt
 			}
 			return cmd.apply(s)
 		})
-		a.respond(w, session, err)
+		a.respond(w, session, err, r.Pattern == "POST /api/v1/adventure/start")
 	}
 }
 

@@ -1,4 +1,5 @@
 import type { Coordinate, Geometry } from '@/api/tripEvents'
+import { stopSegments } from '@/api/routeGeometry'
 import { places, rivers, roads } from './osm.json'
 
 type Point = { x: number; y: number }
@@ -53,27 +54,8 @@ export function layout(map: Geometry, width: number, height: number) {
         labels.some(p => Math.abs(p.x - x) < radius + p.name.length * 4 && Math.abs(p.y - y) < 32)) continue
     labels.push({ x, y, name: place.name })
   }
-  // На обратном пути та же точка может встретиться снова. Ищем только вперед
-  // от предыдущей остановки, включая остаток ее отрезка.
-  const line = map.line.map(project)
-  let cursor = 0
-  const progress = stops.map((stop, index) => {
-    for (let i = Math.floor(cursor); i < line.length - 1; i++) {
-      const a = line[i]!
-      const b = line[i + 1]!
-      const dx = b.x - a.x
-      const dy = b.y - a.y
-      if (!dx && !dy) continue
-      const t = Math.abs(dx) > Math.abs(dy) ? (stop.x - a.x) / dx : (stop.y - a.y) / dy
-      if (t < 0 || t > 1 || i + t < cursor) continue
-      // Учитываем погрешность проекции в пикселях.
-      if (Math.hypot(a.x + t * dx - stop.x, a.y + t * dy - stop.y) > 1e-6) continue
-      cursor = i + t
-      const prefix = map.line.slice(0, i + 1)
-      return path(t === 0 ? prefix : [...prefix, map.points[index]!])
-    }
-    return undefined
-  })
+  const progress = stopSegments(map)?.map((segment, index) =>
+    path([...map.line.slice(0, segment + 1), map.points[index]!])) ?? []
   return { stops, pins, start, originName: map.originName, labels, progress,
     route: path(map.line), roads: roads.map(path), rivers: rivers.map(path) }
 }

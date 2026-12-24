@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useEffectEvent, useRef, useState, type ReactNode } from 'react'
 import { CloudDownload, RefreshCw, Trash2 } from 'lucide-react'
+import { atDeadline } from '@/api/session'
 import { Button } from '@/components/ui/button'
-import { clearCopy, marker, ownerKey, readCopy, valid } from './storage'
-import { synchronize, type Action, type Model } from './sync'
+import { binding, clearCopy, copyRevision, marker, ownerKey, readCopy, valid } from './storage'
+import { synchronize, type Action, type LostAccess, type Model } from './sync'
 import { Documents } from './Documents'
 import { TripSnapshot } from './TripSnapshot'
 
@@ -10,12 +11,17 @@ const storageError = 'Хранилище недоступно. Разрешит�
 const expired = 'Доступ закрыт. Для просмотра снова войдите с подключением к интернету.'
 const date = (time: number) => new Date(time).toLocaleString('ru-RU')
 
+function notifyGame(detail: LostAccess) {
+  window.dispatchEvent(new CustomEvent('offline-access-lost', { detail }))
+}
+
 export function OfflineBoundary({ children, mapOpen }: { children: ReactNode; mapOpen: boolean }) {
   const [mode, setMode] = useState<'app' | 'automatic' | 'offline'>(() =>
     !navigator.onLine || new URLSearchParams(location.search).has('offline') ? 'offline' : 'app')
   const open = mode !== 'app'
   const [model, setModel] = useState<Model>()
   const pending = useRef<AbortController | null>(null)
+  const revocations = useRef<BroadcastChannel | null>(null)
 
   const run = useCallback((action?: Action, local = false) => {
     pending.current?.abort()
@@ -23,7 +29,11 @@ export function OfflineBoundary({ children, mapOpen }: { children: ReactNode; ma
     pending.current = controller
     const { signal } = controller
     setModel(undefined)
-    const load = local ? readCopy().then(copy => ({ copy })) : synchronize(signal, action)
+    // Только первая вкладка под Web Lock прочитает копию до ее удаления.
+    const load = local ? readCopy().then(copy => ({ copy })) : synchronize(signal, action, detail => {
+      notifyGame(detail)
+      revocations.current?.postMessage(detail)
+    })
     void load.then(result => {
       if (!signal.aborted) setModel(result)
     }).catch(() => {
@@ -87,7 +97,17 @@ export function OfflineBoundary({ children, mapOpen }: { children: ReactNode; ma
     function logout() { forget(expired) }
     function resume(event: PageTransitionEvent) { if (event.persisted) refresh() }
     const account = typeof BroadcastChannel === 'function' ? new BroadcastChannel('tutu:account') : null
-    if (account) account.onmessage = logout
+    if (account) {
+      account.onmessage = () => {
+        window.dispatchEvent(new Event('offline-access-lost'))
+        logout()
+      }
+      const channel = new BroadcastChannel('tutu:offline:access-lost')
+      channel.onmessage = ({ data }: MessageEvent<LostAccess>) => {
+        if (data?.accountId && data.offlineBinding) notifyGame(data)
+      }
+      revocations.current = channel
+    }
     window.addEventListener('account-expired', logout)
     window.addEventListener('offline', offline)
     window.addEventListener('online', refresh)
@@ -98,6 +118,8 @@ export function OfflineBoundary({ children, mapOpen }: { children: ReactNode; ma
     return () => {
       pending.current?.abort()
       account?.close()
+      revocations.current?.close()
+      revocations.current = null
       window.removeEventListener('account-expired', logout)
       window.removeEventListener('offline', offline)
       window.removeEventListener('online', refresh)
@@ -113,12 +135,15 @@ export function OfflineBoundary({ children, mapOpen }: { children: ReactNode; ma
     if (!until) return
     const deadline = until
     function verify() {
-      if (Date.now() >= deadline || (copy && !valid(copy))) forget(expired)
+      if (Date.now() < deadline && (!copy || valid(copy))) return
+      // Событие storage может прийти после таймера прежнего владельца.
+      if (copy && copyRevision()?.startsWith(binding(copy.owner) + ':')) forget(expired)
+      else setModel({ message: expired })
     }
-    const timer = setTimeout(verify, Math.max(0, until - Date.now()))
+    const cancel = atDeadline(deadline, verify)
     document.addEventListener('visibilitychange', verify)
     return () => {
-      clearTimeout(timer)
+      cancel()
       document.removeEventListener('visibilitychange', verify)
     }
   }, [copy, until, forget])

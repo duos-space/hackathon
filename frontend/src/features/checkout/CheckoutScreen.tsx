@@ -7,6 +7,7 @@ import {
 } from '@/api/checkout'
 import type { CheckoutTrip, Journey } from '@/api/adventure'
 import type { Errors } from '@/api/search'
+import { atDeadline } from '@/api/session'
 import { RestartDialog } from '@/components/RestartDialog'
 import { RoutePreview } from '@/features/envelopes/RoutePreview'
 import { Button } from '@/components/ui/button'
@@ -181,16 +182,14 @@ export function CheckoutScreen({ page, generation, envelopeNumber, blocked, onSt
   const owner = state?.owner
   useEffect(() => {
     if (!owner) return
-    const expires = expiresAt(owner)
-    const timeout = window.setTimeout(() => {
+    return atDeadline(expiresAt(owner), () => {
       active.current?.abort()
       active.current = null
       setBusy(false)
       setState(undefined)
       setDraft(undefined)
       setMessage('Время входа истекло. Войдите снова и обновите данные.')
-    }, Math.max(0, expires - Date.now()))
-    return () => window.clearTimeout(timeout)
+    })
   }, [owner])
 
   function onStart() {

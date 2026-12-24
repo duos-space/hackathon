@@ -1,11 +1,12 @@
-import { canSend, isText, parseAdventure, resultStage, type Adventure, type Command, type OwnerBinding } from './adventure'
-import { generationKey, readAdventure, sessionMarker, WebLocksUnavailable, withSessionLock } from './session'
+import { canSend, isText, parseAdventure, resultStage, type Adventure, type CheckoutTrip, type Command, type OwnerBinding } from './adventure'
+import { atDeadline, generationKey, readAdventure, sessionMarker, WebLocksUnavailable, withSessionLock } from './session'
 import type { Errors } from './search'
 import { AccessLost, AccountLost, openEvents, positionEvent, readOwner, readTracking, type OwnerAccess, type Tracking } from './tripEvents'
 import { copyRevision, ownerKey, readCopy } from '@/features/offline/storage'
 
 const endpoint = '/api/v1/adventure'
 const generationHeader = 'X-Adventure-Generation'
+const tripHeader = 'X-Adventure-Trip'
 type Pending = 'read' | Command['action'] | null
 type Snapshot = {
   adventure?: Adventure
@@ -73,7 +74,8 @@ type Trip = Extract<Adventure, { stage: 'travelling' }>
 
 function continuesTrip(before: Trip, after: Trip) {
   // В одной поездке каждую новую ревизию дает один шаг или одна попытка ответа.
-  if (after.position < before.position) return false
+  if (after.position < before.position || before.route.destination !== after.route.destination ||
+      before.route.points.some((p, i) => p.pointId !== after.route.points[i]?.pointId)) return false
   let changes = after.position - before.position
   for (const [index, point] of before.route.points.entries()) {
     const task = point.task
@@ -130,7 +132,8 @@ export function createAdventureClient() {
   let active: AbortController | undefined
   let stream: ReturnType<typeof openEvents> | undefined
   let owner: OwnerAccess | undefined
-  let expiry: number | undefined
+  let cancelExpiry: (() => void) | undefined
+  let starting: CheckoutTrip | undefined
   let retry: number | undefined
   let retryDelay = 0
   const listeners = new Set<() => void>()
@@ -159,17 +162,26 @@ export function createAdventureClient() {
     if (owner && replacedByAnotherTab()) invalidateSession()
   }
 
+  function accessLost(event: Event) {
+    const binding = starting ?? owner
+    if (!binding) return
+    const lost = (event as CustomEvent<OwnerBinding & { tripId?: string }>).detail
+    if (lost && (ownerKey(lost) !== ownerKey(binding) ||
+        (lost.tripId && lost.tripId !== (binding.tripId ?? state.tracking?.tripId)))) return
+    revoke()
+  }
+
   function setOwner(access?: OwnerAccess) {
-    window.clearTimeout(expiry)
+    cancelExpiry?.()
     owner = access
     if (owner) {
       window.addEventListener('storage', checkOwnerSession)
-      document.addEventListener('visibilitychange', returnToFinal)
+      document.addEventListener('visibilitychange', returnToTrip)
       window.addEventListener('pageshow', restorePage)
-      expiry = window.setTimeout(revoke, owner.expires - Date.now())
+      cancelExpiry = atDeadline(owner.expires, revoke)
     } else {
       window.removeEventListener('storage', checkOwnerSession)
-      document.removeEventListener('visibilitychange', returnToFinal)
+      document.removeEventListener('visibilitychange', returnToTrip)
       window.removeEventListener('pageshow', restorePage)
     }
   }
@@ -189,16 +201,23 @@ export function createAdventureClient() {
     return owner && (!state.adventure || state.adventure.stage === 'finished')
   }
 
-  function returnToFinal() {
-    if (!document.hidden && personalFinal()) {
-      // load отменит прежнее чтение, но не прервет и не повторит команду.
+  function returnToTrip() {
+    if (document.hidden || !owner) return
+    if (owner.expires <= Date.now()) return revoke()
+    if (state.pending === 'finish') {
+      // Дожидаемся единственного POST. Его ответ нельзя показывать без новой проверки.
+      publish({ adventure: undefined, tracking: undefined, positionTime: undefined })
+      return
+    }
+    // После ошибки команды подписка уже закрыта и больше не сообщит об отзыве.
+    if (personalFinal() || (!stream && state.adventure?.stage === 'travelling')) {
       if (navigator.onLine) void load()
       else disconnect()
     }
   }
 
   function restorePage(event: PageTransitionEvent) {
-    if (event.persisted) returnToFinal()
+    if (event.persisted) returnToTrip()
   }
 
   function reconnect() {
@@ -271,6 +290,7 @@ export function createAdventureClient() {
     const action = command?.action
     // До первого GET /session владельца знаем только из показанного заказа.
     const checkout = command?.action === 'start' && 'checkout' in command ? command.checkout : undefined
+    starting = checkout
     // Номер относится только к этому выбору. После GET маршрут показывается сразу.
     const envelopeNumber = command?.action === 'reveal' && previous
       ? previous.offers.findIndex(offer => offer.offerId === command.data.offerId) + 1
@@ -280,14 +300,23 @@ export function createAdventureClient() {
     } else {
       publish({ pending: action ?? 'read', envelopeNumber })
     }
-    const timeout = window.setTimeout(() => {
+    let timeout: number | undefined
+    function timedOut() {
       if (active !== controller) return
       active = undefined
       readingGeneration = undefined
+      starting = undefined
       controller.abort()
       closeStream()
       publish({ pending: null, warning: failureMessage(action) })
-    }, 8000)
+    }
+    // У каждого запроса и подключения свой срок, включая чтение тела.
+    function renew() {
+      controller.signal.throwIfAborted()
+      window.clearTimeout(timeout)
+      timeout = window.setTimeout(timedOut, 8000)
+    }
+    renew()
     controller.signal.addEventListener('abort', () => window.clearTimeout(timeout), { once: true })
     try {
       const options: RequestInit = {
@@ -375,7 +404,16 @@ export function createAdventureClient() {
         publish({ warning: 'Получен устаревший ответ. Обновите данные. Если сессия завершилась, перезагрузите страницу.' })
         return
       }
-      let tracking = state.tracking
+      if (action === 'finish' && owner && !state.adventure) {
+        // Вкладка вернулась до получения ответа. Перечитываем итог без повтора команды.
+        active = undefined
+        void load()
+        return
+      }
+      const tripId = response.headers.get(tripHeader)
+      const restarted = !command && !replaced && previous?.stage === 'travelling' && next.stage === 'travelling' &&
+        (!continuesTrip(previous, next) || (!!tripId && !!state.tracking && tripId !== state.tracking.tripId))
+      let tracking = restarted ? undefined : state.tracking
       let positionTime = state.positionTime
       if (next.stage !== 'travelling' && next.stage !== 'finished') {
         setOwner()
@@ -384,19 +422,30 @@ export function createAdventureClient() {
         // Вход в другой вкладке меняет cookie аккаунта без смены локальной метки игры.
         // Для финала нет снимка движения, поэтому подтверждаем игру после чтения прав.
         const confirmGame = async () => {
+          renew()
           const { response: check } = await readAdventure(controller.signal)
-          if (check.status !== 200 || check.headers.get(generationHeader) !== nextGeneration ||
-              check.headers.get('X-Adventure-Session-Created') === 'true') throw new AccessLost()
+          if (check.status === 401 || check.status === 403) throw new AccessLost()
+          if (check.status !== 200) throw new Error()
+          if (check.headers.get(generationHeader) !== nextGeneration ||
+              check.headers.get('X-Adventure-Session-Created') === 'true' ||
+              (tripId && check.headers.get(tripHeader) !== tripId)) throw new AccessLost()
           const confirmed = parseAdventure(await check.json())
           if (confirmed.stage !== next.stage || confirmed.revision !== next.revision) throw new AccessLost()
           next = confirmed
         }
-        const access = await readOwner(controller.signal, checkout ?? owner, checkout ? undefined : confirmGame)
+        // Только сервер знает, привязана ли эта игра к аккаунту. Старые версии
+        // не возвращают заголовок, поэтому для них сохраняем проверку по сессии.
+        const guest = tripId === 'guest'
+        if (guest && (checkout || owner)) throw new AccessLost()
+        renew()
+        const access = guest ? undefined : await readOwner(controller.signal, checkout ?? owner,
+          checkout || tripId !== null ? undefined : confirmGame)
         if (active !== controller) return
-        if (checkout) {
-          if (!access || (access.tripId !== undefined && access.tripId !== checkout.tripId)) throw new AccessLost()
-          // В GET /session может не быть tripId. Берем его из подтвержденного заказа.
-          access.tripId = checkout.tripId
+        const expectedId = tripId ?? checkout?.tripId
+        if (!guest && expectedId !== undefined) {
+          if (!access || !isText(expectedId) || (checkout && checkout.tripId !== expectedId) ||
+              (access.tripId !== undefined && access.tripId !== expectedId)) throw new AccessLost()
+          access.tripId = expectedId
         }
         // Обработчик storage должен сравнивать с меткой именно этого чтения.
         if (access && replacedByAnotherTab(marker)) return invalidateSession()
@@ -415,7 +464,7 @@ export function createAdventureClient() {
         tracking = undefined
         positionTime = undefined
       } else if (!command || action === 'start') {
-        const trip = owner && await readTracking(next, controller.signal, owner, tracking)
+        const trip = owner && await readTracking(next, controller.signal, owner, tracking, renew)
         if (active !== controller) return
         if (trip && !confirmsTripChange(next, trip.snapshot, 'unchanged')) throw new Error()
         if (!tracking || trip?.tracking.sequence !== tracking.sequence) retryDelay = 0
@@ -424,8 +473,6 @@ export function createAdventureClient() {
       } else if (action === 'advance') {
         positionTime = new Date().toISOString()
       }
-      const restarted = !command && !replaced && previous?.stage === 'travelling' &&
-        next.stage === 'travelling' && !continuesTrip(previous, next)
       // Пока читали права и позицию, другая вкладка могла создать новую сессию.
       if (owner && replacedByAnotherTab(marker)) return invalidateSession()
       localMarker = marker
@@ -436,6 +483,7 @@ export function createAdventureClient() {
       })
 
       if (tracking && !stream) {
+        renew()
         stream = openEvents(tracking, receive, interrupted)
         await stream.ready
       }
@@ -449,6 +497,7 @@ export function createAdventureClient() {
       publish({ warning: error instanceof WebLocksUnavailable ? error.message : failureMessage(action) })
     } finally {
       window.clearTimeout(timeout)
+      if (starting === checkout) starting = undefined
       if (active === controller) {
         active = undefined
         if (state.warning) closeStream()
@@ -461,6 +510,7 @@ export function createAdventureClient() {
   function load() {
     if (active && state.pending !== 'read') return
     closeStream()
+    window.addEventListener('offline-access-lost', accessLost)
     if (!channel) {
       channel = sessionChannel()
       if (channel) channel.onmessage = sessionChanged
@@ -501,6 +551,7 @@ export function createAdventureClient() {
       return () => { listeners.delete(listener) }
     },
     dispose() {
+      window.removeEventListener('offline-access-lost', accessLost)
       closeStream()
       setOwner()
       channel?.close()

@@ -76,6 +76,9 @@ paths:
               required: true
               description: Сохранить вместе со снимком до следующего успешного чтения.
               schema: { $ref: '#/components/schemas/Generation' }
+            X-Adventure-Trip:
+              description: Обязателен только для travelling и finished. Привязка относится к тому же снимку игры.
+              schema: { $ref: './openapi.yaml#/components/schemas/TripBinding' }
             X-Adventure-Session-Created:
               description: Только при создании гостевой сессии, включая замену без 401.
               schema: { type: string, enum: ['true'] }
@@ -204,6 +207,11 @@ paths:
       responses:
         '200':
           description: Поездка началась с нулем открытых точек
+          headers:
+            X-Adventure-Trip:
+              required: true
+              description: ID поездки, подтвержденный при старте из заказа.
+              schema: { $ref: './openapi.yaml#/components/schemas/TripBinding' }
           content:
             application/json:
               schema: { $ref: './openapi.yaml#/components/schemas/Started' }

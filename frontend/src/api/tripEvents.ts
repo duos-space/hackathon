@@ -1,4 +1,5 @@
 import { isText, parseAdventure, type Journey, type OwnerBinding } from './adventure'
+import { stopSegments } from './routeGeometry'
 
 export type Coordinate = { lat: number; lon: number }
 export type Geometry = { points: (Coordinate & { pointId: string })[]; line: Coordinate[]; originName?: string }
@@ -33,7 +34,8 @@ function coordinate(point: Coordinate) {
 function validMap(map: Geometry, game: Travelling) {
   return Array.isArray(map?.line) && map.line.length >= 2 && map.line.every(coordinate) &&
     Array.isArray(map.points) && map.points.length === game.route.points.length &&
-    map.points.every((p, i) => coordinate(p) && p.pointId === game.route.points[i]?.pointId)
+    map.points.every((p, i) => coordinate(p) && p.pointId === game.route.points[i]?.pointId) &&
+    stopSegments(map) !== undefined
 }
 
 type AccessCheck = { confirmGuest?: () => Promise<void>; tripId?: string }
@@ -55,25 +57,50 @@ async function get(path: string, signal: AbortSignal, { confirmGuest, tripId }: 
   return response.json()
 }
 
-// После перезагрузки сессия может не содержать ID, возвращенный при привязке.
-// Не выбираем первую поездку, если у владельца несколько поездок в один город.
-async function currentTrip(destination: string, signal: AbortSignal) {
-  let id: string | undefined
+// Для серверов без X-Adventure-Trip проверяем ревизии всех одноименных поездок.
+// При неоднозначности не подписываемся на случайную поездку.
+async function currentTrip(game: Travelling, signal: AbortSignal, renew: () => void) {
+  const candidates = new Set<string>()
   let path = 'trips?period=current'
   const cursors = new Set<string>()
   for (;;) {
+    renew()
     const { items, nextCursor } = await get(path, signal)
     if (!Array.isArray(items)) throw new Error()
     for (const item of items) {
-      if (item.stage !== 'travelling' || item.destination !== destination) continue
-      if (id || !isText(item.tripId)) throw new AccessLost()
-      id = item.tripId
+      if (item.stage !== 'travelling' || item.destination !== game.route.destination) continue
+      if (!validId(item.tripId)) throw new AccessLost()
+      candidates.add(item.tripId)
     }
-    if (nextCursor === undefined) return id
+    if (nextCursor === undefined) break
     if (!isText(nextCursor) || cursors.has(nextCursor)) throw new Error()
     cursors.add(nextCursor)
     path = 'trips?period=current&cursor=' + encodeURIComponent(nextCursor)
   }
+  let match: Awaited<ReturnType<typeof readTrip>> | undefined
+  for (const tripId of candidates) {
+    const candidate = await readTrip(tripId, signal, renew)
+    if (candidates.size === 1) return candidate
+    const { trip } = candidate
+    if (trip.adventure?.stage !== 'travelling' || trip.adventure.revision !== game.revision ||
+        trip.sequence !== game.position) continue
+    if (match) throw new AccessLost()
+    match = candidate
+  }
+  return match
+}
+
+async function readTrip(tripId: string, signal: AbortSignal, renew: () => void) {
+  if (!validId(tripId)) throw new AccessLost()
+  renew()
+  const path = 'trips/' + encodeURIComponent(tripId)
+  const trip = await get(path, signal, { tripId })
+  if (trip.tripId !== tripId) throw new AccessLost()
+  return { tripId, path, trip }
+}
+
+function validId(id: unknown): id is string {
+  return isText(id) && id !== '.' && id !== '..'
 }
 
 export async function readOwner(signal: AbortSignal, previous?: OwnerBinding, confirmGuest?: () => Promise<void>): Promise<OwnerAccess | undefined> {
@@ -89,19 +116,21 @@ export async function readOwner(signal: AbortSignal, previous?: OwnerBinding, co
   return { accountId, offlineBinding, expires, tripId: session.tripId }
 }
 
-export async function readTracking(game: Travelling, signal: AbortSignal, owner: OwnerAccess, previous?: Tracking) {
-  const tripId = owner.tripId ?? previous?.tripId ?? await currentTrip(game.route.destination, signal)
-  if (!isText(tripId) || tripId === '.' || tripId === '..' || (previous && previous.tripId !== tripId)) {
-    throw new AccessLost()
-  }
-  const path = 'trips/' + encodeURIComponent(tripId)
-  const trip = await get(path, signal, { tripId })
-  if (trip.tripId !== tripId || owner.expires <= Date.now()) throw new AccessLost()
+export async function readTracking(
+  game: Travelling, signal: AbortSignal, owner: OwnerAccess, previous?: Tracking,
+  renew: () => void = () => signal.throwIfAborted(),
+) {
+  const id = owner.tripId ?? previous?.tripId
+  if (previous && previous.tripId !== id) throw new AccessLost()
+  const current = id === undefined ? await currentTrip(game, signal, renew) : await readTrip(id, signal, renew)
+  if (!current || owner.expires <= Date.now()) throw new AccessLost()
+  const { tripId, path, trip } = current
   const snapshot = parseAdventure(trip.adventure)
   if (snapshot.stage !== 'travelling' || snapshot.revision !== game.revision ||
       !isText(trip.routeVersion) || trip.sequence !== game.position) throw new Error()
 
   // Полный снимок может округлять координаты. Карта и кадры используют одну геометрию движения.
+  renew()
   const position = await get(path + '/position', signal, { tripId })
   if (position.tripId !== tripId || owner.expires <= Date.now()) throw new AccessLost()
   const { map, updatedAt, sequence } = position
@@ -118,11 +147,12 @@ export function positionEvent(data: string, trip: Tracking, game: Travelling) {
   const event = JSON.parse(data)
   if (event?.tripId !== trip.tripId || event.type !== 'position') return
   if (!Number.isSafeInteger(event.sequence)) throw new Error()
-  if (event.sequence <= trip.sequence) return
+  // HTTP мог уже подтвердить несколько шагов до первого кадра.
+  if (event.sequence <= trip.sequence || event.sequence < game.position) return
   const point = trip.map.points[game.position - 1]
   // Событие может опередить ответ POST или прийти из другой вкладки.
   // Принимаем только метаданные уже подтвержденного шага, иначе перечитываем игру.
-  if (event.sequence !== trip.sequence + 1 || event.sequence !== game.position || event.revision !== game.revision ||
+  if (event.sequence !== game.position || event.revision !== game.revision ||
       event.position !== game.position || !point || event.pointId !== point.pointId ||
       event.coordinates?.lat !== point.lat || event.coordinates?.lon !== point.lon ||
       !Number.isFinite(time(event.occurredAt))) throw new Error()

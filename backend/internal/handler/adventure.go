@@ -104,7 +104,7 @@ func (a Adventure) get(w http.ResponseWriter, r *http.Request) {
 	cookies := r.CookiesNamed(sessionCookie)
 	if len(cookies) > 1 {
 		clearOverlappingCookies(w, r)
-		a.respond(w, model.Session{}, model.ErrSessionRequired)
+		adventureError(w, model.ErrSessionRequired)
 		return
 	}
 	if key, ok := sessionKey(r); ok {
@@ -113,7 +113,7 @@ func (a Adventure) get(w http.ResponseWriter, r *http.Request) {
 			if err == nil {
 				w.Header().Set(generationHeader, generation(key))
 			}
-			a.respond(w, session, err)
+			a.respond(w, session, err, true)
 			return
 		}
 	}
@@ -133,7 +133,7 @@ func (a Adventure) get(w http.ResponseWriter, r *http.Request) {
 			clearOverlappingCookies(w, r)
 		}
 	}
-	a.respond(w, session, err)
+	a.respond(w, session, err, true)
 }
 
 type apiError struct {
@@ -148,12 +148,28 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 	json.NewEncoder(w).Encode(value)
 }
 
-func (a Adventure) respond(w http.ResponseWriter, session model.Session, err error) {
-	var view service.View
-	var fields service.ValidationError
-	if err == nil {
-		view, err = a.Game.View(session)
+func (a Adventure) respond(w http.ResponseWriter, session model.Session, err error, includeTrip bool) {
+	if err != nil {
+		adventureError(w, err)
+		return
 	}
+	view, err := a.Game.View(session)
+	if err != nil {
+		adventureError(w, err)
+		return
+	}
+	if includeTrip && (view.Stage == "travelling" || view.Stage == "finished") {
+		id := session.TripID
+		if id == "" {
+			id = "guest"
+		}
+		w.Header().Set("X-Adventure-Trip", id)
+	}
+	writeJSON(w, 200, view)
+}
+
+func adventureError(w http.ResponseWriter, err error) {
+	var fields service.ValidationError
 	switch {
 	case errors.Is(err, model.ErrSessionRequired):
 		writeJSON(w, 401, apiError{Code: "session_required", Message: "Сессия потеряна. Обновите страницу."})
@@ -163,9 +179,7 @@ func (a Adventure) respond(w http.ResponseWriter, session model.Session, err err
 		writeJSON(w, 409, apiError{Code: "action_unavailable", Message: "Действие недоступно. Обновите страницу."})
 	case errors.As(err, &fields):
 		writeJSON(w, 422, apiError{Code: "validation_error", Message: "Проверьте запрос.", Fields: fields})
-	case err != nil:
-		writeJSON(w, 503, apiError{Code: "unavailable", Message: "Сервис временно недоступен"})
 	default:
-		writeJSON(w, 200, view)
+		writeJSON(w, 503, apiError{Code: "unavailable", Message: "Сервис временно недоступен"})
 	}
 }

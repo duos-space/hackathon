@@ -48,6 +48,9 @@ paths:
               description: Поколение сессии. Сохранить вместе с полученным снимком до следующего GET.
               required: true
               schema: { $ref: '#/components/schemas/Generation' }
+            X-Adventure-Trip:
+              description: Обязателен только на этапах travelling и finished. В остальных состояниях отсутствует.
+              schema: { $ref: '#/components/schemas/TripBinding' }
             X-Adventure-Session-Created:
               description: Только при создании новой гостевой сессии, включая замену потерянной сессии без промежуточного 401.
               schema: { type: string, enum: ['true'] }
@@ -156,6 +159,11 @@ paths:
       responses:
         '200':
           description: Поездка началась. Все пять точек закрыты, паспорт пуст.
+          headers:
+            X-Adventure-Trip:
+              required: true
+              description: Привязка игры после успешного старта.
+              schema: { $ref: '#/components/schemas/TripBinding' }
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Started' }
@@ -358,6 +366,11 @@ components:
           examples:
             '503': { externalValue: ./fixtures/503.json }
   schemas:
+    TripBinding:
+      type: string
+      description: ID поездки владельца для текущей игры. Значение guest зарезервировано для игры без привязки к аккаунту.
+      minLength: 1
+      maxLength: 128
     Generation:
       type: string
       pattern: '^[A-Za-z0-9_-]{43}$'
