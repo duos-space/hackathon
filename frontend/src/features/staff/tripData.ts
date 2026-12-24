@@ -55,7 +55,7 @@ export type Original = { documentId: string; serviceId: string; version: number 
 type Order = {
   orderId: string; tripId: string; status: keyof typeof orders
   quote: { version: number; totalKopecks: number }
-  paidKopecks: number; payment?: unknown; gameServiceId: string; services: Service[]
+  canCancel?: boolean; paidKopecks: number; payment?: unknown; gameServiceId: string; services: Service[]
   passengers: { passengerId: string; displayName: string }[]; documents: Original[]
 }
 type Trip = { tripId: string; orderId?: string; adventure: Journey }
@@ -106,6 +106,7 @@ export async function readCard(access: StaffContext, tripId: string, response?: 
   if (trip.orderId === undefined) return { trip }
   const order: Order = await (await request(access, '/orders/' + pathId(trip.orderId))).json()
   if (order?.orderId !== trip.orderId || order.tripId !== tripId || !Object.hasOwn(orders, order.status) ||
+      (order.canCancel !== undefined && typeof order.canCancel !== 'boolean') ||
       !positive(order.quote?.version) || !positive(order.quote.totalKopecks) ||
       !Array.isArray(order.services) || !order.services.every(validService) ||
       !order.services.some(service => service.serviceId === order.gameServiceId) ||
@@ -125,7 +126,7 @@ export async function readCard(access: StaffContext, tripId: string, response?: 
   return { trip, order: {
     tripId, orderId: order.orderId, status: order.status, gameServiceId: order.gameServiceId, services,
     quote: { version: order.quote.version, totalKopecks: order.quote.totalKopecks },
-    paidKopecks: order.paidKopecks, paymentStarted: order.payment !== undefined,
+    canCancel: order.canCancel, paidKopecks: order.paidKopecks, paymentStarted: order.payment !== undefined,
     labels: passengerLabels(order, privateAccess), documents: privateAccess ? order.documents : [],
   } }
 }

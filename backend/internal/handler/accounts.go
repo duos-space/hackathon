@@ -36,8 +36,7 @@ func (a Accounts) Register(root *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/session/activity", a.session)
 	mux.HandleFunc("DELETE /api/v1/session", a.session)
 	a.registerManagers(mux)
-	mux.HandleFunc("GET /api/v1/staff/cases", a.cases)
-	mux.HandleFunc("POST /api/v1/staff/cases/{caseId}/actions", a.cases)
+	a.registerCases(mux)
 	a.registerProfile(mux)
 	mux.HandleFunc("POST /api/v1/trips/{tripId}/orders", a.order)
 	mux.HandleFunc("GET /api/v1/orders/{orderId}", a.order)
@@ -66,6 +65,7 @@ func (a Accounts) Register(root *http.ServeMux) {
 	for _, path := range []string{
 		"/api/v1/staff/trips", "/api/v1/orders/", "/api/v1/checkout", "/api/v1/travellers", "/api/v1/travellers/", "/api/v1/trips", "/api/v1/trips/",
 		"/api/v1/accounts", "/api/v1/session", "/api/v1/session/activity", "/api/v1/staff/managers", "/api/v1/staff/managers/", "/api/v1/staff/cases", "/api/v1/staff/cases/",
+		"/api/v1/staff/payment-cases", "/api/v1/staff/payment-cases/",
 	} {
 		root.Handle(path, serve)
 	}
@@ -142,6 +142,7 @@ func (a Accounts) session(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	token := accountToken(r)
+	guest, _ := sessionKey(r)
 	var s model.AccountSession
 	var err error
 	switch r.Method {
@@ -156,9 +157,8 @@ func (a Accounts) session(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	case "POST":
-		s, err = a.Store.Activity(r.Context(), token)
+		s, err = a.Store.Activity(r.Context(), token, guest)
 	default:
-		guest, _ := sessionKey(r)
 		s, err = a.Store.SessionForGame(r.Context(), token, guest)
 	}
 	if err != nil {

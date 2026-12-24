@@ -94,6 +94,13 @@ it('с view скрывает данные и команды, находит об
   ])
 })
 
+it('показывает сотруднику ограничение отмены вместо условий возврата по тарифу', async () => {
+  const { open } = await setup(['view'])
+  await open(trip, { ...order, canCancel: false })
+  expect(screen.getByText('Отмена для этого заказа недоступна.')).toBeVisible()
+  expect(screen.queryAllByText(/без штрафа/i)).toHaveLength(0)
+})
+
 const refundCase = {
   caseId: 'payment-case', orderId: order.orderId, status: 'open', attempts: [], replacements: [],
   refund: { refundId: 'r1', paymentId: 'p1', serviceIds: ['s4'], amountKopecks: 299333, status: 'failed' },
@@ -316,6 +323,18 @@ it('создает без прав, меняет только выбранног
   expect(JSON.parse(String(api.mock.calls[2]![1].body))).toEqual({ permissions: ['view'], permissionsVersion: 1 })
 })
 
+it('перед выдачей edit сообщает супервайзеру о доступе к платежным обращениям', async () => {
+  const { api, respond } = await setup([], true)
+  await click('Управление доступом')
+  respond({ items: [{ ...manager, permissions: ['view'] }] }, { ...manager, permissions: ['view', 'edit'], permissionsVersion: 2 })
+  await click('Все менеджеры')
+  const edit = screen.getByLabelText(/Изменение состава.*платежных обращений/)
+  expect(edit).not.toBeChecked()
+  fireEvent.click(edit)
+  await click('Сохранить права')
+  expect(JSON.parse(String(api.mock.lastCall?.[1].body))).toEqual({ permissions: ['view', 'edit'], permissionsVersion: 1 })
+})
+
 it('после конфликта прав заменяет черновик актуальным набором, при 403 закрывает экран', async () => {
   const { api, respond } = await setup([], true)
   await click('Управление доступом')
@@ -421,4 +440,96 @@ it('не дает редактировать билет с неизвестны�
   await open(revealed, { ...draft, passengers: group.slice(1) })
   expect(screen.getByRole('alert')).toBeVisible()
   expect(screen.queryByText('Сохранить состав')).toBeNull()
+})
+
+const openPaymentCase = {
+  caseId: 'pc1', orderId: 'order-01', reason: 'payment_unconfirmed', occurredAt: '2026-12-23T12:00:00Z',
+  status: 'open', mine: false, resolved: false,
+}
+const claimed = { ...openPaymentCase, status: 'in_progress', mine: true }
+
+it('с правом просмотра читает платежные обращения постранично без команд записи', async () => {
+  const { respond, api } = await setup(['view'])
+  respond({ items: [openPaymentCase], nextCursor: 'pc1' }, {
+    items: [{ ...claimed, caseId: 'pc2', reason: 'refund_unconfirmed', resolved: true }],
+  }, { items: [] })
+  await click('Платежные обращения')
+  expect(screen.getByText('Оплата не подтверждена')).toBeVisible()
+  expect(screen.queryByText('Взять в работу')).toBeNull()
+  await click('Следующая страница')
+  expect(screen.getByText('Возврат не подтвержден')).toBeVisible()
+  expect(screen.queryByText('Закрыть обращение')).toBeNull()
+  await click('Обновить список')
+  expect(screen.getByText('Обращений нет.')).toBeVisible()
+  await click('К поездкам')
+  expect(screen.getByText('Найти поездки')).toBeVisible()
+  expect(api.mock.calls.map(([url]) => url)).toEqual([
+    '/staff/payment-cases', '/staff/payment-cases?cursor=pc1', '/staff/payment-cases?cursor=pc1',
+  ])
+})
+
+it('берет платежное обращение один раз и закрывает только свое после сверки', async () => {
+  const { respond, api } = await setup(['view', 'edit'])
+  const resolved = { ...claimed, resolved: true }
+  const other = { ...resolved, mine: false, caseId: 'pc2', reason: 'release_unknown' }
+  respond({ items: [openPaymentCase, other] }, claimed, { items: [resolved, other] }, { ...resolved, status: 'closed' })
+  await click('Платежные обращения')
+  const take = screen.getByRole('button', { name: 'Взять в работу pc1' })
+  fireEvent.click(take)
+  fireEvent.click(take)
+  expect(await screen.findByText('Обращение принято в работу.')).toBeVisible()
+  expect(screen.queryByText('Закрыть обращение')).toBeNull()
+  await click('Обновить список')
+  expect(screen.queryByRole('button', { name: 'Закрыть обращение pc2' })).toBeNull()
+  await click('Закрыть обращение pc1')
+  expect(screen.getByText('Обращение закрыто.')).toBeVisible()
+  expect(screen.queryByText('Закрыть обращение')).toBeNull()
+  const writes = api.mock.calls.filter(([, init]) => init.method === 'POST')
+  expect(writes.map(([url, init]) => [url, JSON.parse(String(init.body))])).toEqual([
+    ['/staff/payment-cases/pc1/actions', { action: 'claim' }],
+    ['/staff/payment-cases/pc1/actions', { action: 'close' }],
+  ])
+  expect(new Set(writes.map(([, init]) => new Headers(init.headers).get('Idempotency-Key')).filter(Boolean))).toHaveLength(2)
+})
+
+it('после отзыва прав прежнего исполнителя берет сверенный возврат и закрывает его без новой операции', async () => {
+  const { respond, api } = await setup(['view', 'edit'])
+  const refund = { ...openPaymentCase, reason: 'refund_unconfirmed', resolved: true }
+  const assigned = { ...refund, status: 'in_progress', mine: true }
+  respond({ items: [{ ...assigned, mine: false }] }, { items: [refund] }, assigned, { ...assigned, status: 'closed' })
+  await click('Платежные обращения')
+  expect(screen.queryByText('Взять в работу')).toBeNull()
+  expect(screen.queryByText('Закрыть обращение')).toBeNull()
+  await click('Обновить список')
+  expect(screen.getByText('Результат подтвержден')).toBeVisible()
+  await click('Взять в работу pc1')
+  await click('Закрыть обращение pc1')
+  expect(screen.getByText('Обращение закрыто.')).toBeVisible()
+  expect(api.mock.calls.filter(([, init]) => init.method === 'POST').map(([url, init]) =>
+    [url, JSON.parse(String(init.body))])).toEqual([
+    ['/staff/payment-cases/pc1/actions', { action: 'claim' }],
+    ['/staff/payment-cases/pc1/actions', { action: 'close' }],
+  ])
+})
+
+it('после конфликта обновляет список платежных обращений, не повторяя команду', async () => {
+  const { respond, api } = await setup([], true)
+  respond({ items: [openPaymentCase] }, conflict(), { items: [{ ...claimed, mine: false }] })
+  await click('Платежные обращения')
+  await click('Взять в работу pc1')
+  expect(screen.getByRole('status')).toHaveTextContent(/Конфликт/)
+  expect(screen.queryByText('Взять в работу')).toBeNull()
+  expect(api.mock.calls.map(([, init]) => init.method)).toEqual(['GET', 'POST', 'GET'])
+})
+
+it('при 422 показывает причину отказа, при потере ответа блокирует повтор платежной команды', async () => {
+  const { respond, api } = await setup(['view', 'edit'])
+  respond({ items: [openPaymentCase] }, Response.json({ fields: { action: 'Неверная команда' } }, { status: 422 }))
+  await click('Платежные обращения')
+  await click('Взять в работу pc1')
+  expect(screen.getByRole('status')).toHaveTextContent('Неверная команда')
+  api.mockRejectedValueOnce(new Error())
+  await click('Взять в работу pc1')
+  expect(screen.getByRole('alert')).toHaveTextContent(/проверьте их перед повтором/)
+  expect(screen.queryByText('Взять в работу')).toBeNull()
 })

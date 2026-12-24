@@ -19,7 +19,7 @@ type Attempt struct {
 	Reply  string    `json:"providerReply"`
 }
 
-type PaymentCase struct {
+type CasePayment struct {
 	PaymentID string `json:"paymentId"`
 	Reason    string `json:"reason"`
 }
@@ -28,7 +28,7 @@ type IssueCase struct {
 	ID           string       `json:"caseId"`
 	Order        string       `json:"orderId"`
 	Service      string       `json:"serviceId,omitempty"`
-	Payment      *PaymentCase `json:"payment,omitempty"`
+	Payment      *CasePayment `json:"payment,omitempty"`
 	Refund       *refundView  `json:"refund,omitempty"`
 	CallStatus   string       `json:"callStatus,omitempty"`
 	Deadline     *time.Time   `json:"deadline,omitempty"`
@@ -113,7 +113,7 @@ func readCases(ctx context.Context, tx *sql.Tx, cursor, id string) (Cases, error
 			if refund.ID != "" {
 				item.Refund = &refund
 			} else if refund.PaymentID != "" {
-				item.Payment = &PaymentCase{PaymentID: refund.PaymentID, Reason: reason}
+				item.Payment = &CasePayment{PaymentID: refund.PaymentID, Reason: reason}
 			}
 			item.Attempts = []Attempt{}
 			item.Replacements = []struct{}{}

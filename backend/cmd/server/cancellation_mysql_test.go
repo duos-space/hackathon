@@ -47,7 +47,7 @@ func TestMySQLCancellation(t *testing.T) {
 		"payment-cancel-card", "payment-cancel-reissued", "payment-cancel-exchanged",
 		"payment-cancel-segment", "payment-cancel-recovered", "payment-cancel-repriced",
 		"payment-cancel-issued", "payment-cancel-lost", "payment-cancel-unknown",
-		"payment-cancel-declined", "payment-cancel-usedcase", "payment-cancel-free-game",
+		"payment-cancel-declined", "payment-cancel-reassigned", "payment-cancel-usedcase", "payment-cancel-free-game",
 	} {
 		t.Run(scenario, func(t *testing.T) { checkCheckout(t, scenario) })
 	}
@@ -75,6 +75,7 @@ func (p *cancellationProbe) CancelService(_ context.Context, trip model.Trip, bo
 }
 
 type cancellationOrder struct {
+	CanCancel bool
 	paidOrder
 	Quote                 checkout.Quote
 	TripID, GameServiceID string
@@ -382,8 +383,11 @@ func checkCancellation(t *testing.T, b repository.Billing, provider *testProvide
 		}
 		t.Fatal("нет билета")
 	}
-	if outcome == "payment-cancel-declined" {
-		checkRefundCase(t, b, provider, id, request, advance, cancel, run)
+	if outcome == "payment-cancel-declined" || outcome == "payment-cancel-reassigned" {
+		if !read().CanCancel {
+			t.Error("внешняя бронь не допускает отмену")
+		}
+		checkRefundCase(t, b, provider, id, request, advance, cancel, run, outcome == "payment-cancel-reassigned")
 		return
 	}
 	if outcome == "payment-cancel-manual" || outcome == "payment-cancel-usedcase" {

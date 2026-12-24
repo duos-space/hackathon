@@ -220,7 +220,7 @@ func billingRoutesAt(db *sql.DB, versions *catalog.Catalog, source inventory.Sou
 	}
 	mux.Handle("GET /health", handler.Health(checkSchema, versions.Ready))
 	game := service.Adventure{Catalog: versions, Inventory: source}
-	sessions := repository.Sessions{Supplier: supplier, BoardingTime: clock, DB: db, CatalogVersion: versions.CurrentVersion(), ValidState: game.ValidState}
+	sessions := repository.Sessions{Supplier: supplier, BoardingTime: clock, DB: db, SearchVersion: versions.SearchVersion, CatalogVersion: versions.CurrentVersion(), ValidState: game.ValidState}
 	accounts := handler.Accounts{Provider: provider, Wake: wake, Supplier: supplier, Game: game, Store: repository.Accounts{DB: db, Limits: limits, Games: sessions}, Events: &handler.AccessEvents{}}
 	accounts.Register(mux)
 	adventure := handler.Adventure{Store: sessions, Game: game}

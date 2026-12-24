@@ -3,7 +3,6 @@ package inventory
 import (
 	"context"
 	"errors"
-	"slices"
 	"time"
 
 	"github.com/duos-space/hackathon/backend/internal/model"
@@ -117,34 +116,12 @@ type issueRef struct {
 // Снимок симулятора под блокировкой маршрута охватывает и те операции,
 // чей ответ не дошел до исполнителя. При отмене выданный номер сохраняется.
 func (r issueRef) released(b Booking) bool {
-	if b.Version != r.trip.SupplierVersion || !b.ExpiresAt.Truncate(time.Microsecond).Equal(r.trip.ExpiresAt.Truncate(time.Microsecond)) {
-		return false
-	}
-	expected := map[string]bool{"hotel": true}
-	for _, id := range r.guests {
-		expected["ticket-"+id] = true
-	}
-	pending, complete := b.pendingRelease(expected)
-	if !complete || len(pending) != 0 {
-		return false
-	}
-	for _, s := range b.Services {
-		if s.Number != "" || len(s.Documents) != 0 {
-			return false
-		}
-		slot := ""
-		if s.ID != "hotel" {
-			i := slices.Index(r.guests, s.Passenger)
-			if i < 0 {
-				return false
-			}
-			slot = r.trip.Slots[i].ID
-		}
-		if done, err := s.cancellationState(r.trip, r.guests, slot); err != nil || !done {
+	for _, service := range b.Services {
+		if service.Status != "cancelled" && service.Status != "expired" {
 			return false
 		}
 	}
-	return true
+	return b.Unissued(r.trip)
 }
 
 func (r issueRef) inspect(b Booking) (string, error) {
@@ -180,7 +157,14 @@ func (r issueRef) inspect(b Booking) (string, error) {
 			return "", ErrUnavailable
 		}
 	} else {
-		if "ticket-"+s.Passenger != r.remote || s.checkRoute(t, r.slot) != nil {
+		if "ticket-"+s.Passenger != r.remote {
+			return "", ErrUnavailable
+		}
+		if s.Status == "reserved" {
+			if s.checkTicket(t, r.slot) != nil {
+				return "", ErrUnavailable
+			}
+		} else if s.checkRoute(t, r.slot) != nil || !s.validLegs(time.Now()) {
 			return "", ErrUnavailable
 		}
 		var err error

@@ -25,7 +25,7 @@ import (
 	"github.com/duos-space/hackathon/backend/internal/service"
 )
 
-const demoTime = "2026-12-24T07:40:00+03:00"
+const demoTime = "2026-12-26T07:40:00+03:00"
 
 func TestScheduleClock(t *testing.T) {
 	before := time.Now()
@@ -247,6 +247,7 @@ func checkCheckout(t *testing.T, outcome string) {
 		for _, table := range []string{"boarding_cases", "boarding_documents", "boarding_checks", "checkout_events", "checkout_holds", "checkout_versions", "passengers", "fee_allocations", "discount_allocations", "fees", "discounts", "fare_lines", "room_nights", "hotel_stays", "ticket_segments", "tickets", "service_slots", "rail_segments", "flight_segments", "segments", "order_slots", "services", "quotes", "orders"} {
 			cleanup("DELETE FROM "+table+" WHERE order_id=?", order.OrderID)
 		}
+		cleanup("DELETE FROM manager_operations WHERE actor_id=?", account.AccountID)
 		cleanup("DELETE FROM profile_operations WHERE owner_id=?", account.AccountID)
 		cleanup("DELETE FROM travellers WHERE owner_id=?", account.AccountID)
 		cleanup("DELETE FROM account_sessions WHERE account_id=?", account.AccountID)
@@ -458,7 +459,7 @@ func checkCheckout(t *testing.T, outcome string) {
 			holds.schedule = holds.Services[0].Segments[0].Departure.Add(-time.Hour)
 		}
 		api, b, _ = billingRoutesAt(db, versions, holds.source, config.DefaultLimits(), holds, provider, make(chan struct{}, 1), clock)
-		checkPayment(t, api, b, provider, holds, token, id, order.Quote.TotalKopecks, outcome, request, func() {
+		checkPayment(t, api, b, provider, holds, token, id, order.Quote.TotalKopecks, outcome, request, refresh, func() {
 			if outcome == "payment-retry" || outcome == "payment-rejected" {
 				refresh(2, "retry-reserve", 200)
 				if order.Status != "reserved" || order.Quote.Version != 3 {

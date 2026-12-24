@@ -757,6 +757,47 @@ paths:
         '409': { $ref: '#/components/responses/Conflict' }
         '422': { $ref: './openapi.yaml#/components/responses/Invalid' }
         '503': { $ref: './openapi.yaml#/components/responses/Unavailable' }
+  /api/v1/staff/payment-cases:
+    get:
+      operationId: listPaymentCases
+      description: Требуется view. До 50 обращений по возрастанию caseId.
+      summary: Получить платежные обращения
+      parameters:
+        - { $ref: '#/components/parameters/Cursor' }
+      responses:
+        '200':
+          description: Актуальное состояние
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PaymentCases' }
+        '401': { $ref: '#/components/responses/Authentication' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: './openapi.yaml#/components/responses/Invalid' }
+        '503': { $ref: './openapi.yaml#/components/responses/Unavailable' }
+  /api/v1/staff/payment-cases/{caseId}/actions:
+    post:
+      operationId: handlePaymentCase
+      description: Требуются view и edit. Взять свободное обращение или закрыть свое после подтверждения результата операции. При отзыве любого из этих прав незакрытые платежные обращения возвращаются в open с сохранением resolved.
+      summary: Взять в работу или закрыть платежное обращение
+      parameters:
+        - { name: caseId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
+        - { $ref: '#/components/parameters/Key' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PaymentCaseCommand' }
+      responses:
+        '200':
+          description: Актуальное состояние
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PaymentCase' }
+        '401': { $ref: '#/components/responses/Authentication' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: './openapi.yaml#/components/responses/Invalid' }
+        '503': { $ref: './openapi.yaml#/components/responses/Unavailable' }
   /api/v1/staff/managers:
     get:
       operationId: listManagers
@@ -1413,6 +1454,9 @@ components:
         documents: { type: array, uniqueItems: true, items: { $ref: '#/components/schemas/Document' } }
         payment: { $ref: '#/components/schemas/Payment' }
         refunds: { type: array, uniqueItems: true, items: { $ref: '#/components/schemas/Refund' } }
+        canCancel:
+          type: boolean
+          description: Допуск к отмене на уровне оплаченного заказа. Для синтетической оплаты всегда false. Для каждой услуги дополнительно проверяются ее статус и использование.
         paidKopecks: { $ref: '#/components/schemas/Money' }
         refundedKopecks: { $ref: '#/components/schemas/Money' }
         balanceKopecks: { $ref: '#/components/schemas/Money' }
@@ -1444,6 +1488,31 @@ components:
         replacementId: { $ref: '#/components/schemas/Id' }
         description: { $ref: '#/components/schemas/Id' }
         validUntil: { $ref: '#/components/schemas/Time' }
+    PaymentCaseCommand:
+      type: object
+      additionalProperties: false
+      required: [action]
+      properties:
+        action: { type: string, enum: [claim, close] }
+    PaymentCase:
+      type: object
+      additionalProperties: false
+      required: [caseId, orderId, reason, occurredAt, status, resolved, mine]
+      properties:
+        caseId: { $ref: '#/components/schemas/Id' }
+        orderId: { $ref: '#/components/schemas/Id' }
+        reason: { type: string, enum: [payment_unconfirmed, refund_unconfirmed, release_unknown, unknown_operation] }
+        occurredAt: { $ref: '#/components/schemas/Time' }
+        status: { type: string, enum: [open, in_progress, closed] }
+        resolved: { type: boolean, description: Подтвержден результат исходной операции }
+        mine: { type: boolean, description: Обращение назначено текущему сотруднику }
+    PaymentCases:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items: { type: array, maxItems: 50, uniqueItems: true, items: { $ref: '#/components/schemas/PaymentCase' } }
+        nextCursor: { $ref: '#/components/schemas/Id' }
     Case:
       type: object
       additionalProperties: false

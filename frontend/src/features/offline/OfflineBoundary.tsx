@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useEffectEvent, useRef, useState, type ReactNode } from 'react'
 import { CloudDownload, RefreshCw, Trash2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { clearCopy, marker, ownerKey, readCopy, valid } from './storage'
+import { clearCopy, copyRevision, marker, ownerKey, readCopy, valid } from './storage'
 import { synchronize, type Action, type Model } from './sync'
 import { Documents } from './Documents'
 import { TripSnapshot } from './TripSnapshot'
@@ -10,23 +10,15 @@ const storageError = 'Хранилище недоступно. Разрешит�
 const expired = 'Доступ закрыт. Для просмотра снова войдите с подключением к интернету.'
 const date = (time: number) => new Date(time).toLocaleString('ru-RU')
 
-export function OfflineBoundary({ children }: { children: ReactNode }) {
-  const query = new URLSearchParams(location.search)
-  // Не показываем пассажирскую копию вместо служебного экрана.
-  if (query.has('support')) return children
-  return <PassengerBoundary>{children}</PassengerBoundary>
-}
-
-function PassengerBoundary({ children }: { children: ReactNode }) {
-  const [mode, setMode] = useState<'app' | 'automatic' | 'offline'>(() => {
-    const query = new URLSearchParams(location.search)
-    if (query.has('offline')) return 'offline'
-    if (navigator.onLine) return 'app'
-    return query.has('notifications') ? 'automatic' : 'offline'
-  })
-  const open = mode !== 'app'
+export function OfflineBoundary({ children, offline }: { children: ReactNode; offline: boolean }) {
+  const [automatic, setAutomatic] = useState(() => !offline && !navigator.onLine)
+  const open = offline || automatic
   const [model, setModel] = useState<Model>()
   const pending = useRef<AbortController | null>(null)
+  // Обновление срока сессии не должно прерывать разблокировку файла.
+  const closeDocument = useCallback(() => {
+    setModel(previous => ({ ...previous, opened: undefined }))
+  }, [])
 
   const run = useCallback((action?: Action, local = false) => {
     pending.current?.abort()
@@ -62,8 +54,8 @@ function PassengerBoundary({ children }: { children: ReactNode }) {
     let hadCopy = false
     function refresh() {
       // После временного показа копии экран заново прочитает текущий заказ без повтора команд.
-      if (mode === 'automatic' && navigator.onLine) {
-        setMode('app')
+      if (automatic && navigator.onLine) {
+        setAutomatic(false)
         return
       }
       try {
@@ -73,14 +65,14 @@ function PassengerBoundary({ children }: { children: ReactNode }) {
         setModel({ message: storageError })
       }
     }
-    function offline() {
+    function disconnect() {
       // Без сохраненной копии игра сама останавливает движение и предлагает восстановление.
       if (open) run()
       else {
         try {
-          if (hadCopy || localStorage.getItem(marker)) setMode('automatic')
+          if (hadCopy || localStorage.getItem(marker)) setAutomatic(true)
         } catch {
-          setMode('automatic')
+          setAutomatic(true)
         }
       }
     }
@@ -93,19 +85,29 @@ function PassengerBoundary({ children }: { children: ReactNode }) {
       pending.current?.abort()
       setModel({ message: expired })
     }
-    function logout() {
-      forget(expired)
-      account?.postMessage('invalidated')
+    function logout() { forget(expired) }
+    function revoked() {
+      if (!open) return
+      const revision = copyRevision()
+      if (revision) acceptUpdate(revision)
+      else hide()
     }
     function resume(event: PageTransitionEvent) { if (event.persisted) refresh() }
     const account = typeof BroadcastChannel === 'function' ? new BroadcastChannel('tutu:account') : null
     if (account) account.onmessage = event => {
-      window.dispatchEvent(new Event('account-closed'))
-      if (event.data === 'invalidated') hide()
-      else forget(expired)
+      if (event.data === 'invalidated') {
+        window.dispatchEvent(new Event('account-closed'))
+        hide()
+      } else {
+        // changed получает и вкладка, только что выполнившая вход.
+        // Переключение аккаунта обрабатывает useAccount.
+        forget(expired)
+      }
     }
     window.addEventListener('account-expired', logout)
-    window.addEventListener('offline', offline)
+    window.addEventListener('offline-owner-changed', logout)
+    window.addEventListener('offline-files-revoked', revoked)
+    window.addEventListener('offline', disconnect)
     window.addEventListener('online', refresh)
     window.addEventListener('storage', changed)
     window.addEventListener('pagehide', hide)
@@ -115,13 +117,15 @@ function PassengerBoundary({ children }: { children: ReactNode }) {
       pending.current?.abort()
       account?.close()
       window.removeEventListener('account-expired', logout)
-      window.removeEventListener('offline', offline)
+      window.removeEventListener('offline-owner-changed', logout)
+      window.removeEventListener('offline-files-revoked', revoked)
+      window.removeEventListener('offline', disconnect)
       window.removeEventListener('online', refresh)
       window.removeEventListener('storage', changed)
       window.removeEventListener('pagehide', hide)
       window.removeEventListener('pageshow', resume)
     }
-  }, [forget, mode, open, run])
+  }, [forget, automatic, open, run])
 
   const { copy, session, available = [], message, choices, next } = model ?? {}
   const until = copy && session ? Math.min(copy.owner.until, session.until) : copy?.owner.until ?? session?.until
@@ -196,8 +200,8 @@ function PassengerBoundary({ children }: { children: ReactNode }) {
       {copy && <>
         <p className="text-sm text-blue-100">Состояние маршрута на {date(Date.parse(copy.trip.updatedAt))}. Движение поезда смоделировано.</p>
         <TripSnapshot trip={copy.trip} />
-        <Documents copy={copy} available={available} opened={model?.opened}
-          onClose={() => setModel(previous => ({ ...previous, opened: undefined }))}
+        <Documents key={copy.files.length} copy={copy} available={available} opened={model?.opened}
+          onClose={closeDocument}
           onAdd={(doc, password) => session && run({ session, add: { doc, password } })} />
       </>}
       <aside className="grid gap-1 text-sm text-blue-100">

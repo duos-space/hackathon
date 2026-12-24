@@ -1,4 +1,5 @@
 import { isText, parseAdventure, type Journey } from '@/api/adventure'
+import { cancellationUnavailable } from '@/features/checkout/rules'
 
 type Coordinate = { lat: number; lon: number }
 type Leg = { from: string; to: string; departure: string; arrival: string; number: string }
@@ -14,7 +15,7 @@ type Service = {
   details: { passengerId?: string; carrier?: string; property?: string; guestIds?: string[] }
 }
 export type Order = {
-  tripId: string; orderId: string; status: string; services: Service[]; documents: Original[]
+  tripId: string; orderId: string; status: string; canCancel?: boolean; services: Service[]; documents: Original[]
   quote: { totalKopecks: number; lines: { serviceId: string; totalKopecks: number }[] }
   paidKopecks: number; refundedKopecks: number; balanceKopecks: number
 }
@@ -94,6 +95,7 @@ export function project(trip: Trip, order?: Order) {
   const { tripId, updatedAt, map, itinerary } = trip
   check(isText(tripId) && isText(updatedAt) && Number.isFinite(Date.parse(updatedAt)) && order?.orderId === trip.orderId &&
     (!order || order.tripId === tripId))
+  check(order?.canCancel === undefined || typeof order.canCancel === 'boolean')
   const adventure = gameView(trip.adventure)
   const { hotel, checkIn, checkOut, cancellationTerms, totalKopecks } = itinerary
   check([hotel, cancellationTerms, checkIn, checkOut].every(isText) && Date.parse(checkOut) > Date.parse(checkIn)
@@ -108,7 +110,10 @@ export function project(trip: Trip, order?: Order) {
   })
   return {
     tripId, updatedAt, adventure, map: { points, line: map.line.map(coordinates) },
-    itinerary: { legs, hotel, checkIn, checkOut, cancellationTerms, totalKopecks: money(totalKopecks) },
+    itinerary: {
+      legs, hotel, checkIn, checkOut, totalKopecks: money(totalKopecks),
+      cancellationTerms: order?.canCancel === false ? cancellationUnavailable : cancellationTerms,
+    },
     order: order && orderView(order),
   }
 }

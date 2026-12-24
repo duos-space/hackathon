@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import userEvent from '@testing-library/user-event'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { App } from '@/App'
+import { guestFetch } from '@/test/guest'
 import { generation, readResponse } from '@/test/adventure'
 import itinerary from '../../../../docs/api/fixtures/mvp/itinerary.json'
 import none from '../../../../docs/api/fixtures/offers-0.json'
@@ -25,7 +26,7 @@ function open(state: object = three) {
     if (url === '/api/v1/session') return new Response(null, { status: 401 })
     throw new Error('Неожиданный запрос ' + url)
   }).mockResolvedValueOnce(readResponse(state))
-  vi.stubGlobal('fetch', request)
+  guestFetch(request)
   render(<StrictMode><App /></StrictMode>)
   return request
 }

@@ -1,5 +1,7 @@
 import { editableOrder, type Itinerary, type Order, type Payment } from '@/api/order'
 
+export const cancellationUnavailable = 'Отмена для этого заказа недоступна.'
+
 const rub = new Intl.NumberFormat('ru-RU')
 export function price(kopecks: number) {
   const cents = kopecks % 100
