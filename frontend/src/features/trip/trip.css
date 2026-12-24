@@ -3,11 +3,6 @@
   margin: 1vh auto 0;
 }
 
-.trip-screen:has(.journey)::before {
-  background: linear-gradient(#071844c7, #0c205bc2 55%, #091c4b91),
-    url("../../styles/winter-railway.webp") center bottom / cover;
-}
-
 .journey-title, .journey-city, .journey-cards, .journey-controls, .journey-status,
 .journey-speeds, .journey-speeds button, .journey-progress, .journey-tip, .route-simulation {
   display: flex;
@@ -163,6 +158,7 @@
   width: 2rem;
   height: 2rem;
   color: white;
+  font-weight: 700;
   background: #09715c;
   border: 3px solid white;
   box-shadow: 0 2px 5px #09265355;
@@ -317,6 +313,7 @@
 }
 
 .journey-stop[aria-current] .stop-number {
+  border: 2px solid var(--color-foreground);
   color: var(--color-foreground);
   background: var(--color-primary);
 }

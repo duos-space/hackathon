@@ -1,6 +1,6 @@
 .trip-screen {
   flex: 1;
-  padding: 0 5vw 3rem;
+  padding: 0 5vw 1rem;
 }
 
 .trip-screen::before {
@@ -9,6 +9,11 @@
   inset: 0;
   z-index: -1;
   background: url("../../styles/winter-railway.webp") 65% center / cover;
+}
+
+.trip-screen:has(.journey, .checkout)::before {
+  background: linear-gradient(#071844c7, #0c205bc2 55%, #091c4b91),
+    url("../../styles/winter-railway.webp") center bottom / cover;
 }
 
 #root:has(.winter-background) .trip-screen::before {
@@ -38,11 +43,11 @@
   text-shadow: 0 2px 12px #0b20526b;
 }
 
-.trip-screen h1 {
+.trip-screen :where(h1) {
   font-size: clamp(2.6rem, 4.7vw, 4.9rem);
-  font-weight: 780;
-  line-height: 1.04;
-  letter-spacing: -0.045em;
+  font-weight: 700;
+  line-height: 1.08;
+  letter-spacing: -0.025em;
   text-wrap: balance;
 }
 
@@ -307,7 +312,7 @@
   }
 
   #root:has(.trip-layout) .winter-background {
-    height: 29rem;
+    height: 26rem;
     mask-image: linear-gradient(#0009 0%, #000b 57%, transparent 100%);
   }
 
@@ -337,7 +342,19 @@
     padding: 1.1rem;
   }
 
-  .trip-pair:not(.travelers) {
+  .trip-pair {
+    column-gap: 0.625rem;
+  }
+
+  .trip-field > label {
+    font-size: 0.85rem;
+  }
+
+  .trip-field input {
+    padding-inline: 0.55rem;
+  }
+
+  .trip-pair:has(.travelers), .city-groups {
     grid-template-columns: minmax(0, 1fr);
   }
 
@@ -350,12 +367,18 @@
     font-size: 0.86rem;
   }
 
-  .trip-screen h1 {
+  .trip-intro h1, .route-heading h1 {
     font-size: 2.25rem;
   }
 
   .trip-intro p {
     padding-inline: 0.5rem;
     text-wrap: balance;
+  }
+}
+
+@media (width < 22.5rem) {
+  .trip-pair:not(.travelers) {
+    grid-template-columns: minmax(0, 1fr);
   }
 }

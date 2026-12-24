@@ -12,8 +12,9 @@ test('TC-01. Даты и нулевые значения не отправляю
   await expect(page.locator('#durationDays')).toHaveValue('1')
   await page.locator('#dateTo').fill(catalog.demo.dateTo)
   await expect(page.locator('#durationDays')).toHaveValue('3')
+  const shiftDate = (date, days) => new Date(Date.parse(date) + days * 86_400_000).toISOString().slice(0, 10)
   for (const [field, value, invalid] of [
-    ['dateTo', '2026-12-23', 'dateTo'], ['dateFrom', '2026-12-29', 'dateTo'],
+    ['dateTo', shiftDate(catalog.demo.dateFrom, -1), 'dateTo'], ['dateFrom', shiftDate(catalog.demo.dateTo, 1), 'dateTo'],
     ...['budgetRub', 'adults'].map(id => [id, '0', id]),
   ]) {
     await page.locator('#' + field).fill(value)

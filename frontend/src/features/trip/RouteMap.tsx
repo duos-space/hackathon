@@ -1,4 +1,4 @@
-import { Check, LockKeyhole } from 'lucide-react'
+import { LockKeyhole } from 'lucide-react'
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { Journey } from '@/api/adventure'
 import type { Geometry } from '@/api/tripEvents'
@@ -53,10 +53,12 @@ export function RouteMap({ points, geometry, position, disabled, onSelect }: Pro
     const track = image.parentElement!
     function placeTrain() {
       const area = track.getBoundingClientRect()
-      const pins = Array.from(track.querySelectorAll('button'), pin => pin.getBoundingClientRect())
-      for (const label of container.querySelectorAll('.route-simulation, .route-credit')) pins.push(label.getBoundingClientRect())
+      const obstacles = Array.from(
+        container.querySelectorAll('.route-pin, .route-simulation, .route-credit, .route-rails text'),
+        element => element.getBoundingClientRect(),
+      )
       const offset = trainOffset(area.left + (map ? x : area.width * x), area.top + (map ? y : area.height * y),
-        image.getBoundingClientRect(), container.getBoundingClientRect(), pins)
+        image.getBoundingClientRect(), container.getBoundingClientRect(), obstacles)
       image.style.transform = `translate(${offset.x}px, ${offset.y}px)`
     }
     placeTrain()
@@ -107,7 +109,7 @@ export function RouteMap({ points, geometry, position, disabled, onSelect }: Pro
               tabIndex={-1} disabled={closed || disabled} aria-current={active ? 'step' : undefined}
               aria-label={'На карте, ' + point.name + ', ' + label}
               onClick={event => onSelect(point.pointId, event.currentTarget)}>
-              <span>{closed ? <LockKeyhole size={14} /> : active ? i + 1 : <Check size={17} strokeWidth={3} />}</span>
+              <span>{closed ? <LockKeyhole size={14} /> : i + 1}</span>
             </button>
           )
         })}

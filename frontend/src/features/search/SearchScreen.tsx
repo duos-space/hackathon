@@ -136,7 +136,7 @@ export function SearchScreen({ client, session, checkingAccount, aboutOpen, onSt
           <RestartDialog key={restartKey} disabled={blocked}
             onOpenChange={open => setRestartSession(open ? restartKey : undefined)}
             onRestart={() => client.send(page, { action: 'restart' })}>
-            <Button size="sm" variant="outline" disabled={blocked}>
+            <Button size="sm" variant="outline" className="bg-[#142451]/95 hover:bg-[#233c77]" disabled={blocked}>
               <RotateCcw size={16} aria-hidden="true" />
               {pending === 'restart' ? 'Начинаем заново…' :
                 page.stage === 'revealed' ? 'Вернуться к подбору' : 'Начать заново'}
