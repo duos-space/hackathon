@@ -1,6 +1,8 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
+import { App } from '@/App'
 import { SearchScreen } from '@/features/search/SearchScreen'
+import { createAdventureClient } from '@/api/client'
 import { form, generation, journey, readResponse } from '@/test/adventure'
 import { order, payment } from '@/api/order'
 import { marker, ownerKey } from '@/features/offline/storage'
@@ -39,7 +41,7 @@ const base = '/orders/order-01'
 const button = (name: string) => screen.getByRole('button', { name })
 const click = (name: string) => fireEvent.click(button(name))
 
-function setup(initial?: unknown, overrides: Record<string, unknown> = {}) {
+function setup(initial?: unknown, overrides: Record<string, unknown> = {}, app = false) {
   const replies: Record<string, unknown> = {
     '/adventure/itinerary?revision=2': itinerary,
     '/session': initial ? session : { ...session, tripId: undefined },
@@ -60,16 +62,20 @@ function setup(initial?: unknown, overrides: Record<string, unknown> = {}) {
   const request = vi.fn<typeof fetch>(async (input, options) => {
     const url = String(input).replace('/api/v1', '')
     if (url === '/adventure') return readResponse(replies[url] ?? revealed)
+    if (url === '/session/activity') return Response.json(replies['/session'])
     if (options?.method === 'POST') {
       writes.push({ url, body: JSON.parse(String(options.body)), headers: new Headers(options.headers) })
     }
     const reply = replies[url]
+    if (reply instanceof Promise) return reply
     if (reply instanceof Error || reply === undefined) throw new Error(url)
     return reply instanceof Response ? reply : Response.json(reply)
   })
   vi.stubGlobal('fetch', request)
-  const view = render(<SearchScreen />)
-  return { replies, request, writes, ...view }
+  if (app) window.history.replaceState(null, '', '/?search')
+  const client = createAdventureClient()
+  const view = render(app ? <App /> : <SearchScreen client={client} aboutOpen={false} />)
+  return { replies, request, writes, client, ...view }
 }
 
 function select(label: string, index: number) {
@@ -80,6 +86,75 @@ function select(label: string, index: number) {
 function cachedPage(event: 'pagehide' | 'pageshow') {
   act(() => { window.dispatchEvent(new PageTransitionEvent(event, { persisted: true })) })
 }
+
+it.each(['тот же заказ', 'другая привязка', 'другой заказ', 'сбой чтения', 'отказ в доступе', 'другой расчет'])(
+  'в приложении после возврата из кеша проверяет черновик пассажиров - %s', async scenario => {
+    const { replies, request, writes } = setup(reserved, {}, true)
+    try {
+      await screen.findByLabelText('Взрослый 1')
+      select('Взрослый 1', 2)
+      cachedPage('pagehide')
+      expect(screen.queryByLabelText('Взрослый 1')).toBeNull()
+      if (scenario === 'другая привязка') replies['/session'] = { ...session, offlineBinding: 'other' }
+      const orderId = scenario === 'другой заказ' ? 'order-02' : 'order-01'
+      replies['/trips/trip-01'] = { ...trip, orderId }
+      const gate = Promise.withResolvers<Response>()
+      const url = '/orders/' + orderId
+      replies[url] = gate.promise
+      request.mockClear()
+      cachedPage('pageshow')
+      await waitFor(() => expect(request.mock.calls.some(([path]) => path === '/api/v1' + url)).toBe(true))
+      expect(screen.queryByText(/Заказ №/)).toBeNull()
+      expect(screen.queryByLabelText('Взрослый 1')).toBeNull()
+      if (scenario === 'сбой чтения' || scenario === 'отказ в доступе') {
+        gate.resolve(new Response(null, { status: scenario === 'сбой чтения' ? 503 : 403 }))
+        await screen.findByText(/Не удалось подтвердить результат|Доступ к поездке закрыт/)
+        replies[url] = reserved
+        click('Обновить заказ')
+      } else {
+        const quote = scenario === 'другой расчет' ? { ...reserved.quote, version: 3 } : reserved.quote
+        gate.resolve(Response.json({ ...reserved, orderId, quote }))
+      }
+      const passenger = await screen.findByLabelText('Взрослый 1')
+      if (scenario === 'тот же заказ') {
+        expect(passenger).toHaveValue('traveller-2')
+        expect(screen.getByLabelText(/обработку данных .*Пассажир 2/)).toBeChecked()
+        expect(screen.queryByText('Перейти к тестовой оплате')).toBeNull()
+      } else expect(passenger).toHaveValue('')
+      expect(writes).toHaveLength(0)
+    } finally {
+      window.history.replaceState(null, '', '/')
+    }
+  },
+)
+
+it('сохраняет правки, если при уходе в кеш аккаунт успел закрыть оформление до его pagehide', async () => {
+  const { client, writes } = setup(reserved)
+  await screen.findByLabelText('Взрослый 1')
+  select('Взрослый 1', 2)
+  act(() => client.forget(true))
+  expect(screen.queryByLabelText('Взрослый 1')).toBeNull()
+  await act(() => client.load())
+  expect(await screen.findByLabelText('Взрослый 1')).toHaveValue('traveller-2')
+  expect(screen.getByLabelText(/обработку данных .*Пассажир 2/)).toBeChecked()
+  expect(writes).toHaveLength(0)
+})
+
+it('не восстанавливает правку, если аккаунт и оформление видят разные привязки при возврате из кеша', async () => {
+  const { request } = setup(reserved, {}, true)
+  try {
+    await screen.findByLabelText('Взрослый 1')
+    select('Взрослый 1', 2)
+    cachedPage('pagehide')
+    request.mockResolvedValueOnce(Response.json({ ...session, offlineBinding: 'other' }))
+    cachedPage('pageshow')
+    await screen.findByText(/Сессия изменилась/)
+    expect(screen.queryByText('Заказ № order-01')).toBeNull()
+    expect(screen.queryByLabelText('Взрослый 1')).toBeNull()
+  } finally {
+    window.history.replaceState(null, '', '/')
+  }
+})
 
 it('после возврата из кеша с правкой скрывает заказ до проверки и очищает его при 401', async () => {
   const { request, writes } = setup(reserved)
@@ -495,10 +570,15 @@ it('при потере брони до нажатия не открывает �
   expect(writes).toHaveLength(0)
 })
 
-it.each(['владелец', 'привязка', 'заказ', 'расчет', 'сумма', 'платеж', 'обрыв', 'нет доступа'] as const)(
+it.each(['владелец', 'сессия', 'привязка', 'игра без заказа', 'заказ', 'расчет', 'сумма', 'платеж', 'обрыв', 'нет доступа'] as const)(
   'прерывает переход к оплате при изменении данных или сбое, случай %s', async defect => {
     const { replies, writes, resume, assign } = await prepareResume()
     if (defect === 'владелец') replies['/session'] = { ...session, accountId: 'other' }
+    if (defect === 'сессия') replies['/session'] = { ...session, offlineBinding: 'other' }
+    if (defect === 'игра без заказа') {
+      replies['/adventure/itinerary?revision=2'] = Response.json({ code: 'action_unavailable' }, { status: 409 })
+      replies['/trips/trip-01'] = { ...trip, itinerary: undefined, gameOnly: true }
+    }
     if (defect === 'привязка') replies['/session'] = { ...session, tripId: undefined }
     if (defect === 'заказ') {
       replies['/trips/trip-01'] = { ...trip, orderId: 'other' }
@@ -816,6 +896,34 @@ it('при полной отмене отправляет все услуги о
   expect(writes[0]?.body).toEqual({ quoteVersion: 2, serviceIds: ['s1', 's2', 's3', 's4'] })
 })
 
+it('разрешает начать старую игру только после подтверждения поездки без расчета', async () => {
+  const { writes } = setup(undefined, {
+    '/adventure/itinerary?revision=2': Response.json({ code: 'action_unavailable' }, { status: 409 }),
+    '/session': session,
+    '/trips/trip-01': { ...trip, itinerary: undefined, gameOnly: true },
+  })
+  fireEvent.click(await screen.findByRole('button', { name: 'Начать игру' }))
+  expect(await screen.findByText('Поездка идет')).toBeVisible()
+  expect(writes.map(write => write.url)).toEqual(['/adventure/start'])
+})
+
+it.each([
+  ['revision_conflict', {}],
+  ['action_unavailable', { tripId: 'other' }],
+  ['action_unavailable', { adventure: { ...revealed, revision: 3 } }],
+  ['action_unavailable', { orderId: 'order-01' }],
+] as const)('не дает начать игру без подтверждения поездки и ревизии, случай %#', async (code, change) => {
+  const { writes, request } = setup(undefined, {
+    '/adventure/itinerary?revision=2': Response.json({ code }, { status: 409 }),
+    '/session': session,
+    '/trips/trip-01': { ...trip, itinerary: undefined, gameOnly: true, ...change },
+  })
+  expect(await screen.findByRole('alert')).toBeVisible()
+  expect(screen.queryByRole('button', { name: 'Начать игру' })).toBeNull()
+  if (code === 'revision_conflict') expect(request).toHaveBeenCalledTimes(2)
+  expect(writes).toHaveLength(0)
+})
+
 it('после отказа старта читает обновленный заказ и сохраняет revealed', async () => {
   const { writes, replies } = setup(ready, { '/adventure/start': new Response(null, { status: 409 }) })
   fireEvent.click(await screen.findByText('Начать поездку'))
@@ -870,4 +978,24 @@ it('сохраняет старт по бесплатному билету по�
   expect(canStart(game)).toBe(true)
   game.readiness.canStart = false
   expect(canStart(game)).toBe(false)
+})
+
+it('сбрасывает старую игру только после подтверждения нового подбора', async () => {
+  const { writes } = setup(undefined, {
+    '/adventure/itinerary?revision=2': Response.json({ code: 'action_unavailable' }, { status: 409 }),
+    '/session': session,
+    '/trips/trip-01': { ...trip, itinerary: undefined, gameOnly: true },
+  })
+  fireEvent.click(await screen.findByRole('button', { name: 'Новый подбор' }))
+  expect(writes).toHaveLength(0)
+  click('Отмена')
+  expect(screen.getByRole('heading', { name: revealed.route.destination })).toBeVisible()
+  expect(button('Начать игру')).toBeEnabled()
+  expect(writes).toHaveLength(0)
+  click('Новый подбор')
+  click('Начать заново')
+  expect(await screen.findByLabelText('Бюджет на всех, ₽')).toHaveValue('')
+  expect(writes).toHaveLength(1)
+  expect(writes[0]).toMatchObject({ url: '/adventure/restart', body: { revision: revealed.revision } })
+  expect(writes[0]?.headers.get('X-Adventure-Generation')).toBe(generation)
 })

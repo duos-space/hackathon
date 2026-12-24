@@ -1,4 +1,7 @@
+import { accountSignal } from '@/features/account/client'
+import { publishDocumentAccess } from '@/features/account/documentRevocation'
 import { isText } from '@/api/adventure'
+import { order as orderSchema } from '@/api/order'
 import { ensureOfflineShell } from '@/offlineShell'
 import { readOfflineOriginal } from './original'
 import { check, permitted, project, type Order, type Original, type Trip } from './snapshot'
@@ -32,30 +35,38 @@ export function context(owner: Access, tripId: string, orderId: string) {
 }
 
 class Denied extends Error {}
+class LoginRequired extends Denied {}
+class FileDenied extends Error {}
 
 function path(id: string) {
   check(isText(id) && id !== '.' && id !== '..')
   return encodeURIComponent(id)
 }
 
-async function get(url: string, signal: AbortSignal, scope: 'session' | 'saved' | 'other') {
+async function get(url: string, signal: AbortSignal, scope: 'session' | 'saved' | 'other' | 'file') {
   const response = await fetch(url, {
     cache: 'no-store', credentials: 'same-origin', redirect: 'error',
     signal: AbortSignal.any([signal, AbortSignal.timeout(12_000)]),
   })
   signal.throwIfAborted()
   // Отказ по списку, отдельному файлу или другой поездке не отзывает сохраненную поездку.
-  if (response.status === 401 || (scope !== 'other' && [403, 404, 410].includes(response.status))) {
+  if (response.status === 401) throw new LoginRequired()
+  if (scope === 'file' && response.status === 403) throw new FileDenied()
+  if ((scope === 'saved' || scope === 'session') && [403, 404, 410].includes(response.status)) {
     throw new Denied()
   }
   check(response.status === 200)
   return response
 }
 
-async function confirm(signal: AbortSignal) {
+async function confirm(signal: AbortSignal, account: AbortSignal) {
   const response = await get('/api/v1/session', signal, 'session')
   // Обрыв тела после HTTP 200 прерывает обновление, но не подтверждает отзыв сессии.
   const raw = await response.json()
+  signal.throwIfAborted()
+  if (!account.aborted && isText(raw?.accountId) && isText(raw.offlineBinding)) {
+    window.dispatchEvent(new CustomEvent('offline-session', { detail: ownerKey(raw) }))
+  }
   try {
     return ownerOf(raw)
   } catch {
@@ -100,7 +111,7 @@ async function postcard(url: string, signal: AbortSignal) {
 
 async function original(orderId: string, doc: Original, signal: AbortSignal) {
   const response = await get('/api/v1/orders/' + path(orderId) + '/documents/' +
-    path(doc.documentId) + '/versions/' + doc.version, signal, 'other')
+    path(doc.documentId) + '/versions/' + doc.version, signal, 'file')
   return readOfflineOriginal(response)
 }
 
@@ -110,32 +121,38 @@ function retainedFiles(copy: Copy, available: Original[]) {
   return copy.files.filter(f => available.some(d => identity(d) === identity(f.doc)))
 }
 
-// Ответ оформления может отозвать файлы, но не добавляет их и не продлевает срок копии.
+// Чтение заказа может отозвать файлы, но не добавляет их и не продлевает срок копии.
 export async function revokeUnavailableFiles(
   owner: Pick<Access, 'accountId' | 'offlineBinding'>, order: Order,
   source: { revision: string | null } | { denied: Original },
 ) {
   const key = ownerKey(owner)
   const ownsCopy = () => copyRevision()?.startsWith(key)
-  if (!ownsCopy()) return
-  try {
-    return await navigator.locks.request('tutu:offline', async () => {
-      const copy = await readCopy()
-      if (!copy || ownerKey(copy.owner) !== key || copy.trip.tripId !== order.tripId ||
-          copy.trip.order?.orderId !== order.orderId) return
-      // 403 подтверждает отказ только для версии из URL. Остальные файлы сверять по старому заказу нельзя.
-      const files = 'denied' in source
-        ? copy.files.filter(({ doc }) => doc.documentId !== source.denied.documentId || doc.version !== source.denied.version)
-        : retainedFiles(copy, permitted(order))
-      if (files.length === copy.files.length) return
-      // Пока шел запрос, другая вкладка могла сохранить только что выданный билет.
-      if ('revision' in source && source.revision !== copyRevision()) return 'recheck'
-      await writeCopy({ ...copy, files })
-    })
-  } catch {
-    // Сбой хранилища не должен скрывать результат отмены или оставлять доступ к старым PDF.
-    if (ownsCopy()) window.dispatchEvent(new Event('account-expired'))
+  // Открытый в аккаунте файл может не входить в локальную копию.
+  if (ownsCopy()) {
+    try {
+      const result = await navigator.locks.request('tutu:offline', async () => {
+        const copy = await readCopy()
+        if (!copy || ownerKey(copy.owner) !== key || copy.trip.tripId !== order.tripId ||
+            copy.trip.order?.orderId !== order.orderId) return
+        // 403 подтверждает отказ только для версии из URL. Остальные файлы сверять по старому заказу нельзя.
+        const files = 'denied' in source
+          ? copy.files.filter(({ doc }) => doc.documentId !== source.denied.documentId || doc.version !== source.denied.version)
+          : retainedFiles(copy, permitted(order))
+        if (files.length === copy.files.length) return
+        // Пока шел запрос, другая вкладка могла сохранить только что выданный билет.
+        if ('revision' in source && source.revision !== copyRevision()) return 'recheck'
+        await writeCopy({ ...copy, files })
+        // Событие storage получает только другая вкладка.
+        window.dispatchEvent(new Event('offline-files-revoked'))
+      })
+      if (result === 'recheck') return result
+    } catch {
+      // Сбой хранилища не должен скрывать результат отмены или оставлять доступ к старым PDF.
+      if (ownsCopy()) window.dispatchEvent(new Event('account-expired'))
+    }
   }
+  publishDocumentAccess(owner, order, source)
 }
 
 // Повторное чтение и запись сериализованы между вкладками. Выход отменяет и ожидающие операции.
@@ -144,9 +161,10 @@ export async function synchronize(signal: AbortSignal, action?: Action): Promise
     let copy = await readCopy()
     signal.throwIfAborted()
     if (!navigator.onLine) return { copy, message: copy ? 'Нет сети. Доступен только просмотр.' : login }
+    const account = accountSignal()
     let session: Session | undefined
     try {
-      session = await confirm(signal)
+      session = await confirm(signal, account)
       if ((copy && !same(copy.owner, session)) || (action && !same(action.session, session))) throw new Denied()
       if (copy && session.until < copy.owner.until) {
         copy = { ...copy, owner: { ...copy.owner, until: session.until } }
@@ -154,7 +172,7 @@ export async function synchronize(signal: AbortSignal, action?: Action): Promise
       }
       if (action?.browse) {
         const page = await choices(action.browse, signal)
-        const owner = await confirm(signal)
+        const owner = await confirm(signal, account)
         if (!same(owner, session) || session.until <= Date.now()) throw new Denied()
         return { session: owner, copy, ...page }
       }
@@ -172,8 +190,10 @@ export async function synchronize(signal: AbortSignal, action?: Action): Promise
         }
       }
       const order: Order | undefined = trip.orderId === undefined ? undefined :
-        await (await get('/api/v1/orders/' + path(trip.orderId), signal, scope)).json()
+        orderSchema.parse(await (await get('/api/v1/orders/' + path(trip.orderId), signal, scope)).json())
+      signal.throwIfAborted()
       check(!order || (order.orderId === trip.orderId && order.tripId === tripId))
+      if (order) publishDocumentAccess(session, order, { revision: copyRevision() })
       const available = order ? permitted(order) : []
       const current = copy && copy.trip.tripId === tripId && copy.trip.order?.orderId === order?.orderId
       const files = current ? retainedFiles(copy!, available) : []
@@ -195,13 +215,18 @@ export async function synchronize(signal: AbortSignal, action?: Action): Promise
       if (add) {
         const doc = available.find(item => identity(item) === identity(add.doc))
         check(doc && order && current && add.password.length >= 10)
-        opened = await original(order.orderId, doc, signal)
+        try {
+          opened = await original(order.orderId, doc, signal)
+        } catch (error) {
+          if (error instanceof FileDenied) publishDocumentAccess(session, order, { denied: doc })
+          throw error
+        }
         const file = await protect(doc, opened, add.password, context(session, tripId, order.orderId))
         check(!files.some(f => identity(f.doc) === identity(doc)))
         files.push(file)
       }
       if (action && !add) await ensureOfflineShell()
-      const owner = await confirm(signal)
+      const owner = await confirm(signal, account)
       if (!same(owner, session) || session.until <= Date.now()) throw new Denied()
       const { accountId, offlineBinding, until } = owner
       const saved = { owner: { accountId, offlineBinding, until }, savedAt: Date.now(), files, trip: snapshot }
@@ -210,6 +235,10 @@ export async function synchronize(signal: AbortSignal, action?: Action): Promise
     } catch (error) {
       signal.throwIfAborted()
       if (error instanceof Denied) {
+        // Отказ по отдельному файлу или поездке не закрывает аккаунт.
+        if (error instanceof LoginRequired && !account.aborted) {
+          window.dispatchEvent(new CustomEvent('offline-session', { detail: null }))
+        }
         await clearCopy()
         return { message: login }
       }
