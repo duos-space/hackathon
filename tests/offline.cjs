@@ -51,6 +51,7 @@ async function check(width, scenario) {
         return send(game)
       }
       if (path === '/api/v1/adventure/advance') {
+        if (scenario === 'map-sibling' && game.position === 1) return res.writeHead(409).end()
         const first = require('../docs/api/fixtures/travelling.json').route.points[0]
         const point = { ...first, task: { ...first.task, attempts: 0, result: 'unanswered' } }
         game = { ...game, revision: 4, position: 1, route: { ...game.route, points: [point, ...game.route.points.slice(1)] } }
@@ -262,6 +263,27 @@ async function check(width, scenario) {
     await page.waitForFunction(old => localStorage.getItem('tutu:offline:v1') !== old, saved)
     await button('Дальше').click()
     await page.getByText('1 из 5', { exact: true }).waitFor()
+    if (scenario === 'map-sibling') {
+      // После 409 у второй карты нет подписки. Об отзыве узнает первая вкладка.
+      const previous = await marker()
+      await viewer.routeWebSocket('**/api/v1/trip-events', ws => ws.onMessage(() => {}))
+      await viewer.goto(base + '/?search')
+      await viewer.waitForFunction(old => localStorage.getItem('tutu:offline:v1') !== old, previous)
+      await viewer.getByRole('button', { name: 'Дальше', exact: true }).click()
+      await viewer.getByText(/Условия поездки изменились/).waitFor()
+      await viewer.locator('.journey-stop').first().click()
+      const story = viewer.getByText('Какого цвета был фонарь?')
+      await story.waitFor()
+      signedOut = true
+      await socket.close({ code: 1008 })
+      await page.getByText(/Доступ к поездке завершен/).waitFor()
+      await page.waitForFunction(() => !localStorage.getItem('tutu:offline:v1'))
+      await story.waitFor({ state: 'detached' })
+      await viewer.locator('.journey').waitFor({ state: 'detached' })
+      assert.equal(await storedRecords(), 0)
+      console.log('OK', width, 'px, отзыв доступа к соседней карте после 409')
+      return
+    }
     const time = await page.locator('.journey-time time').getAttribute('datetime')
     await context.setOffline(true)
     await page.getByText(/Последняя позиция/).waitFor()
@@ -659,7 +681,7 @@ async function check(width, scenario) {
     if (scenario === 'text') return await savedText()
     if (scenario === 'game-only') return await gameOnly()
     if (scenario === 'denied-file' || scenario === 'newer-file') return await deniedFile()
-    checkout = { tripId: trip.tripId, current: ['owner', 'start'].includes(scenario) ? order : { ...order, documents: [] } }
+    checkout = { tripId: trip.tripId, current: ['owner', 'start', 'checkout-denied'].includes(scenario) ? order : { ...order, documents: [] } }
     await launch(false)
     await button('Сохранить поездку').waitFor()
     pdf = await page.pdf()
@@ -670,6 +692,22 @@ async function check(width, scenario) {
       checkout.tripId = undefined
     }
     await openOrder(page, checkout.tripId && 'order-01')
+    if (scenario === 'checkout-denied') {
+      const viewer = await viewDocument('Открыть и сохранить')
+      assert.ok(await button('Начать поездку').isEnabled())
+      checkout.expired = true
+      const response = viewer.waitForResponse(base + '/api/v1/session')
+      await viewer.reload()
+      assert.equal((await response).status(), 401)
+      await viewer.getByText(/Для доступа войдите в свой аккаунт/).waitFor()
+      await page.waitForFunction(() => !localStorage.getItem('tutu:offline:v1'))
+      await page.getByText('Заказ № order-01', { exact: true }).waitFor({ state: 'detached' })
+      assert.equal(await button('Начать поездку').count(), 0)
+      assert.equal(await storedRecords(), 0)
+      assert.ok(calls.every(path => path.startsWith('GET ')))
+      console.log('OK', width, 'px, отзыв доступа к заказу из соседней вкладки')
+      return
+    }
     if (scenario === 'start') {
       const viewer = await viewDocument('Открыть и сохранить')
       const before = calls.length
@@ -698,7 +736,7 @@ async function check(width, scenario) {
 
 async function main() {
   const scenarios = ['baseline', 'owner', 'issued', 'revoked', 'text', 'denied-file', 'newer-file', 'game-only',
-    'map', 'map-denied', 'map-account', 'start']
+    'map', 'map-denied', 'map-account', 'map-sibling', 'start', 'checkout-denied']
   const selected = process.argv.slice(2)
   for (const scenario of selected.length ? selected : scenarios) {
     assert.ok(scenarios.includes(scenario), 'Неизвестный сценарий ' + scenario)

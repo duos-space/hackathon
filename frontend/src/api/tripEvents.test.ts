@@ -3,7 +3,7 @@ import * as storage from '@/features/offline/storage'
 import { parseAdventure, type Journey } from './adventure'
 import { generationKey } from './session'
 import { createAdventureClient } from './client'
-import { journey, newSessionResponse, readResponse } from '@/test/adventure'
+import { form, journey, newSessionResponse, readResponse } from '@/test/adventure'
 import trip from '../../../docs/api/fixtures/mvp/trip.json'
 import event from '../../../docs/api/fixtures/mvp/position.json'
 import session from '../../../docs/api/fixtures/mvp/session.json'
@@ -738,5 +738,111 @@ it.each([true, false])('подписывается на новую поездк�
   expect(state().tracking).toMatchObject({ tripId, sequence: 0 })
   expect(Socket.all[0]!.close).toHaveBeenCalledOnce()
   expect(Socket.all[1]!.send).toHaveBeenCalledWith(JSON.stringify({ type: 'subscribe', tripId, after: 0 }))
+  client.dispose()
+})
+
+it.each([401, 200, 503])('после 1008 без копии оповещает соседей только при подтвержденном выходе (%i)', async status => {
+  const { client, server, calls } = setup()
+  const posted = vi.fn()
+  vi.stubGlobal('BroadcastChannel', class {
+    name: string
+    constructor(name: string) { this.name = name }
+    postMessage(data: unknown) { posted(this.name, data) }
+    close() {}
+  })
+  await client.load()
+  server.status = status
+  Socket.all[0]!.onclose!({ code: 1008 })
+  await vi.advanceTimersByTimeAsync(0)
+  expect(calls().slice(reads.length)).toEqual(['/api/v1/session'])
+  expect(posted.mock.calls).toEqual(status === 401 ? [['tutu:offline:access-lost', {
+    accountId: session.accountId, offlineBinding: session.offlineBinding,
+  }]] : [])
+  client.dispose()
+})
+
+it.each([401, 200, 503])('при замене игры во время проверки финала отдельно проверяет владельца копии (%i)', async status => {
+  const { client, state, server, calls } = setup(5)
+  server.game = journey('finished', 5)
+  const expired = vi.fn()
+  const previous = localStorage.getItem(generationKey)
+  localStorage.setItem(storage.marker, storage.ownerKey(session) + '1:revision')
+  window.addEventListener('account-expired', expired)
+  try {
+    vi.mocked(fetch).mockResolvedValueOnce(withTrip(server.game, trip.tripId))
+      .mockResolvedValueOnce(Response.json(session))
+      .mockResolvedValueOnce(newSessionResponse())
+    server.status = status
+    await client.load()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(state().adventure).toBeUndefined()
+    expect(calls()).toEqual(['/api/v1/adventure', '/api/v1/session', '/api/v1/adventure', '/api/v1/session'])
+    expect(expired).toHaveBeenCalledTimes(status === 401 ? 1 : 0)
+  } finally {
+    window.removeEventListener('account-expired', expired)
+    localStorage.removeItem(storage.marker)
+    if (previous === null) localStorage.removeItem(generationKey)
+    else localStorage.setItem(generationKey, previous)
+    client.dispose()
+  }
+})
+
+it.each(['logout', 'valid', 'timeout', 'restart', '422'] as const)(
+  'при возврате во время сброса скрывает финал и проверяет результат без повтора POST (%s)', async mode => {
+    const { client, state, server, calls } = setup(5)
+    server.game = journey('finished', 5)
+    await client.load()
+    const reply = Promise.withResolvers<Response>()
+    const sent = Promise.withResolvers<void>()
+    vi.mocked(fetch).mockImplementationOnce(() => { sent.resolve(); return reply.promise })
+    const pending = client.send(state().adventure!, { action: 'restart' })
+    await sent.promise
+    if (mode === 'logout' || mode === 'timeout') server.status = 401
+    document.dispatchEvent(new Event('visibilitychange'))
+    const whilePending = state().adventure
+    const sentCalls = calls().slice(3)
+    if (mode === 'timeout') await vi.advanceTimersByTimeAsync(8100)
+    const reset = { ...form, revision: server.game.revision + 1 }
+    if (mode === 'restart') vi.mocked(fetch).mockResolvedValueOnce(readResponse(reset))
+    reply.resolve(mode === 'restart' || mode === 'timeout' ? Response.json(reset) :
+      Response.json({ fields: { body: 'Ошибка' } }, { status: mode === '422' ? 422 : 503 }))
+    await pending
+    expect(whilePending).toBeUndefined()
+    expect(sentCalls).toEqual(['/api/v1/adventure/restart'])
+    await vi.waitFor(() => expect(state().pending).toBeNull())
+    expect(calls().slice(3, 5)).toEqual(['/api/v1/adventure/restart', '/api/v1/adventure'])
+    expect(calls().filter(url => url.endsWith('/restart'))).toHaveLength(1)
+    if (mode === 'logout' || mode === 'timeout') expect(state().adventure).toBeUndefined()
+    else expect(state().adventure?.stage).toBe(mode === 'restart' ? 'form' : 'finished')
+    client.dispose()
+  })
+
+it.each(['queued', 'rejected'])('при возврате во время finish восстанавливает экран после отмены или отказа (%s)', async mode => {
+  const { client, state, calls } = setup(5)
+  await client.load()
+  const ready = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  if (mode === 'queued') {
+    void navigator.locks.request('tutu:adventure:read', () => {
+      ready.resolve()
+      return release.promise
+    })
+    await ready.promise
+  } else {
+    vi.mocked(fetch).mockImplementationOnce(async () => {
+      ready.resolve()
+      await release.promise
+      return Response.json({ fields: { body: 'Ошибка' } }, { status: 422 })
+    })
+  }
+  const result = client.send(state().adventure!, { action: 'finish' })
+  await ready.promise
+  document.dispatchEvent(new Event('visibilitychange'))
+  release.resolve()
+  await result
+  await vi.waitFor(() => expect(state().pending).toBeNull())
+  expect(state().adventure?.stage).toBe('travelling')
+  expect(calls().slice(-4)).toEqual(reads)
+  expect(calls().filter(path => path.endsWith('/finish'))).toHaveLength(mode === 'queued' ? 0 : 1)
   client.dispose()
 })

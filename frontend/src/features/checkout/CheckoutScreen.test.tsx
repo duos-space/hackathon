@@ -89,6 +89,50 @@ function cachedPage(event: 'pagehide' | 'pageshow') {
   act(() => { window.dispatchEvent(new PageTransitionEvent(event, { persisted: true })) })
 }
 
+function loseAccess(detail?: offline.LostAccess) {
+  act(() => { window.dispatchEvent(new CustomEvent('offline-access-lost', { detail })) })
+}
+
+it.each(['session', 'trip', 'logout'])('при отзыве доступа скрывает заказ и черновик (%s)', async reason => {
+  const { writes } = setup(reserved)
+  await screen.findByLabelText('Взрослый 1')
+  select('Взрослый 1', 2)
+  const { accountId, offlineBinding } = session
+  loseAccess(reason === 'logout' ? undefined : reason === 'trip' ? session : { accountId, offlineBinding })
+  expect(screen.queryByText('Заказ № order-01')).toBeNull()
+  expect(screen.queryByLabelText('Взрослый 1')).toBeNull()
+  expect(screen.queryByRole('region', { name: 'Маршрут' })).toBeNull()
+  expect(screen.getByRole('alert')).toHaveTextContent('Доступ к поездке закрыт')
+  expect(writes).toHaveLength(0)
+})
+
+it.each(['accountId', 'offlineBinding', 'tripId'])('сохраняет готовый заказ при отзыве другого %s', async field => {
+  setup(ready)
+  await screen.findByText('Заказ № order-01')
+  loseAccess({ ...session, [field]: 'other' })
+  expect(button('Начать поездку')).toBeEnabled()
+})
+
+it.each(['initial', 'refresh', 'unrelated'])('учитывает отзыв во время чтения и запоздалый ответ (%s)', async mode => {
+  const gate = Promise.withResolvers<Response>()
+  const { request, writes } = setup(ready)
+  if (mode === 'refresh') await screen.findByText('Заказ № order-01')
+  const original = request.getMockImplementation()!
+  request.mockImplementation((url, options) => url === '/api/v1' + base ? gate.promise : original(url, options))
+  if (mode === 'refresh') click('Обновить заказ')
+  await waitFor(() => expect(request.mock.calls.at(-1)?.[0]).toBe('/api/v1' + base))
+  const signal = request.mock.calls.at(-1)?.[1]?.signal
+  loseAccess(mode === 'unrelated' ? { ...session, offlineBinding: 'other' } : session)
+  if (mode === 'refresh') expect(signal?.aborted).toBe(true)
+  await act(async () => { gate.resolve(Response.json(ready)) })
+  if (mode === 'unrelated') expect(await screen.findByText('Заказ № order-01')).toBeVisible()
+  else {
+    expect(screen.queryByText('Заказ № order-01')).toBeNull()
+    expect(screen.getByRole('alert')).toHaveTextContent('Доступ к поездке закрыт')
+  }
+  expect(writes).toHaveLength(0)
+})
+
 it('после возврата из кеша с правкой скрывает заказ до проверки и очищает его при 401', async () => {
   const { request, writes } = setup(reserved)
   await screen.findByLabelText('Взрослый 1')

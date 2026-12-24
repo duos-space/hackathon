@@ -4,6 +4,7 @@ import type { Encrypted } from './vault'
 export type Access = { accountId: string; offlineBinding: string; until: number }
 export type Copy = { owner: Access; trip: Snapshot; savedAt: number; files: Encrypted[] }
 export const marker = 'tutu:offline:v1'
+export const accessChannel = 'tutu:offline:access-lost'
 
 // Каждая запись копии меняет маркер, даже если владелец и срок остались прежними.
 export function copyRevision() {

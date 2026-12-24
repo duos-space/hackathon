@@ -2,7 +2,7 @@ import { useCallback, useEffect, useEffectEvent, useRef, useState, type ReactNod
 import { CloudDownload, RefreshCw, Trash2 } from 'lucide-react'
 import { atDeadline } from '@/api/session'
 import { Button } from '@/components/ui/button'
-import { binding, clearCopy, copyRevision, marker, ownerKey, readCopy, valid } from './storage'
+import { accessChannel, binding, clearCopy, copyRevision, marker, ownerKey, readCopy, valid } from './storage'
 import { synchronize, type Action, type LostAccess, type Model } from './sync'
 import { Documents } from './Documents'
 import { TripSnapshot } from './TripSnapshot'
@@ -102,7 +102,7 @@ export function OfflineBoundary({ children, mapOpen }: { children: ReactNode; ma
         window.dispatchEvent(new Event('offline-access-lost'))
         logout()
       }
-      const channel = new BroadcastChannel('tutu:offline:access-lost')
+      const channel = new BroadcastChannel(accessChannel)
       channel.onmessage = ({ data }: MessageEvent<LostAccess>) => {
         if (data?.accountId && data.offlineBinding) notifyGame(data)
       }

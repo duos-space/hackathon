@@ -10,6 +10,7 @@ import type { Errors } from '@/api/search'
 import { atDeadline } from '@/api/session'
 import { RestartDialog } from '@/components/RestartDialog'
 import { RoutePreview } from '@/features/envelopes/RoutePreview'
+import type { LostAccess } from '@/features/offline/sync'
 import { Button } from '@/components/ui/button'
 import { Passengers, type PassengerChoice } from './Passengers'
 import { Services } from './Services'
@@ -31,6 +32,13 @@ type Operation = (signal: AbortSignal) => Promise<CheckoutState | void>
 
 function expiresAt(owner: NonNullable<CheckoutState['owner']>) {
   return Math.min(Date.parse(owner.idleExpiresAt), Date.parse(owner.expiresAt))
+}
+
+function matchesAccess(state: CheckoutState | undefined, lost: LostAccess) {
+  if (!state?.owner) return false
+  const { owner } = state
+  return owner.accountId === lost.accountId && owner.offlineBinding === lost.offlineBinding &&
+    (!lost.tripId || lost.tripId === (state.order?.tripId ?? state.bound?.tripId ?? owner.tripId))
 }
 
 function sameDraftContext(before: CheckoutState | undefined, after: CheckoutState) {
@@ -56,8 +64,32 @@ export function CheckoutScreen({ page, generation, envelopeNumber, blocked, onSt
   const [snapshot, setSnapshot] = useState(0)
   const summary = useRef<HTMLDivElement>(null)
   const active = useRef<AbortController | null>(null)
+  const lostDuringRequest = useRef<LostAccess[]>([])
   const notice = useRef<HTMLDivElement>(null)
   const order = state?.order
+
+  function closeAccess() {
+    active.current?.abort()
+    active.current = null
+    lostDuringRequest.current = []
+    setBusy(false)
+    setState(undefined)
+    setDraft(undefined)
+    setOpening(undefined)
+    setSuspended(true)
+    setStale(true)
+    setMessage('Доступ к поездке закрыт. Проверьте вход и обновите данные.')
+  }
+
+  const accessLost = useEffectEvent((event: Event) => {
+    const lost = (event as CustomEvent<LostAccess>).detail
+    if (!lost || matchesAccess(state, lost)) {
+      if (state?.owner || active.current) closeAccess()
+    } else if (active.current) {
+      // При первом чтении и смене заказа привязка станет известна только из ответа.
+      lostDuringRequest.current.push(lost)
+    }
+  })
 
   function replace(next: CheckoutState, restoreDraft = false) {
     setState(next)
@@ -71,11 +103,13 @@ export function CheckoutScreen({ page, generation, envelopeNumber, blocked, onSt
     if (active.current || blocked || !navigator.onLine) return
     const controller = new AbortController()
     active.current = controller
+    lostDuringRequest.current = []
     setBusy(true)
     setMessage('')
     try {
       const next = await operation(controller.signal)
       if (!next || controller.signal.aborted) return
+      if (lostDuringRequest.current.some(lost => matchesAccess(next, lost))) return closeAccess()
       if (next.owner && expiresAt(next.owner) <= Date.now()) throw new CheckoutError(401, 'Время входа истекло.')
       replace(next, restoreDraft)
     } catch (error) {
@@ -148,6 +182,7 @@ export function CheckoutScreen({ page, generation, envelopeNumber, blocked, onSt
       setMessage('Нет связи. Обновим заказ при подключении.')
     }
     function online() { restore() }
+    function revoke(event: Event) { accessLost(event) }
     function transition(event: PageTransitionEvent) { cacheTransition(event) }
     let mounted = true
     queueMicrotask(() => {
@@ -157,6 +192,7 @@ export function CheckoutScreen({ page, generation, envelopeNumber, blocked, onSt
     })
     window.addEventListener('offline', offline)
     window.addEventListener('online', online)
+    window.addEventListener('offline-access-lost', revoke)
     window.addEventListener('pagehide', transition)
     window.addEventListener('pageshow', transition)
     return () => {
@@ -165,6 +201,7 @@ export function CheckoutScreen({ page, generation, envelopeNumber, blocked, onSt
       active.current = null
       window.removeEventListener('offline', offline)
       window.removeEventListener('online', online)
+      window.removeEventListener('offline-access-lost', revoke)
       window.removeEventListener('pagehide', transition)
       window.removeEventListener('pageshow', transition)
     }

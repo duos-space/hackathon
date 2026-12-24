@@ -2,7 +2,7 @@ import { canSend, isText, parseAdventure, resultStage, type Adventure, type Chec
 import { atDeadline, generationKey, readAdventure, sessionMarker, WebLocksUnavailable, withSessionLock } from './session'
 import type { Errors } from './search'
 import { AccessLost, AccountLost, openEvents, positionEvent, readOwner, readTracking, type OwnerAccess, type Tracking } from './tripEvents'
-import { copyRevision, ownerKey, readCopy } from '@/features/offline/storage'
+import { accessChannel, copyRevision, ownerKey, readCopy } from '@/features/offline/storage'
 
 const endpoint = '/api/v1/adventure'
 const generationHeader = 'X-Adventure-Generation'
@@ -103,7 +103,19 @@ function sessionChannel() {
   }
 }
 
-async function expireCopy(access: OwnerBinding, tripId?: string) {
+async function reportDenial(access: OwnerBinding, tripId?: string) {
+  // В другой вкладке может остаться открытая карта даже без сохраненной копии.
+  const { accountId, offlineBinding } = access
+  try {
+    const channel = new BroadcastChannel(accessChannel)
+    try {
+      channel.postMessage(tripId ? { accountId, offlineBinding, tripId } : { accountId, offlineBinding })
+    } finally {
+      channel.close()
+    }
+  } catch {
+    // Запрет межвкладочного канала не должен помешать локальному отзыву.
+  }
   const revision = copyRevision()
   if (!revision?.startsWith(ownerKey(access))) return
   if (tripId) {
@@ -115,14 +127,18 @@ async function expireCopy(access: OwnerBinding, tripId?: string) {
 }
 
 // Закрытие канала с кодом 1008 или смена игровой cookie сами по себе не означают выход.
-async function checkSavedSession(access: OwnerBinding) {
-  if (!navigator.onLine || !copyRevision()?.startsWith(ownerKey(access))) return
+async function checkAccount(access: OwnerBinding) {
+  if (!navigator.onLine) return
   try {
     await readOwner(AbortSignal.timeout(8000), access)
   } catch (error) {
     // За время запроса другая вкладка могла сохранить копию новой сессии.
-    if (error instanceof AccountLost) await expireCopy(access)
+    if (error instanceof AccountLost) await reportDenial(access)
   }
+}
+
+function checkSavedSession(access: OwnerBinding) {
+  if (copyRevision()?.startsWith(ownerKey(access))) void checkAccount(access)
 }
 
 export function createAdventureClient() {
@@ -204,8 +220,8 @@ export function createAdventureClient() {
   function returnToTrip() {
     if (document.hidden || !owner) return
     if (owner.expires <= Date.now()) return revoke()
-    if (state.pending === 'finish') {
-      // Дожидаемся единственного POST. Его ответ нельзя показывать без новой проверки.
+    if (state.pending === 'finish' || state.pending === 'restart') {
+      // Скрываем личные данные до сверки результата команды, включая отказ и тайм-аут.
       publish({ adventure: undefined, tracking: undefined, positionTime: undefined })
       return
     }
@@ -226,7 +242,7 @@ export function createAdventureClient() {
 
   function interrupted(denied: boolean, mismatch = false) {
     if (denied) {
-      if (owner) void checkSavedSession(owner)
+      if (owner) void checkAccount(owner)
       return revoke()
     }
     disconnect()
@@ -300,6 +316,14 @@ export function createAdventureClient() {
     } else {
       publish({ pending: action ?? 'read', envelopeNumber })
     }
+    // Только возврат во время команды скрывает снимок без отмены запроса.
+    function needsRefresh() {
+      return (action === 'finish' || action === 'restart') && owner && !state.adventure
+    }
+    function refreshAfterCommand() {
+      if (navigator.onLine) void load()
+      else disconnect()
+    }
     let timeout: number | undefined
     function timedOut() {
       if (active !== controller) return
@@ -308,6 +332,7 @@ export function createAdventureClient() {
       starting = undefined
       controller.abort()
       closeStream()
+      if (needsRefresh()) return refreshAfterCommand()
       publish({ pending: null, warning: failureMessage(action) })
     }
     // У каждого запроса и подключения свой срок, включая чтение тела.
@@ -345,7 +370,7 @@ export function createAdventureClient() {
       if (response.status === 401 || response.status === 403) {
         const binding = checkout ?? owner
         if (binding) {
-          void checkSavedSession(binding)
+          void checkAccount(binding)
           return revoke()
         }
         publish({ adventure: undefined, generation: undefined, envelopeNumber: undefined, warning: command
@@ -353,6 +378,7 @@ export function createAdventureClient() {
           : 'Не удалось восстановить сессию. Проверьте cookie сайта.' })
         return
       }
+      if (needsRefresh()) return
       if (response.status === 409) {
         // Даже при той же ревизии после GET повтор шага требует ручного запуска.
         publish({
@@ -404,12 +430,7 @@ export function createAdventureClient() {
         publish({ warning: 'Получен устаревший ответ. Обновите данные. Если сессия завершилась, перезагрузите страницу.' })
         return
       }
-      if (action === 'finish' && owner && !state.adventure) {
-        // Вкладка вернулась до получения ответа. Перечитываем итог без повтора команды.
-        active = undefined
-        void load()
-        return
-      }
+      if (needsRefresh()) return
       const tripId = response.headers.get(tripHeader)
       const restarted = !command && !replaced && previous?.stage === 'travelling' && next.stage === 'travelling' &&
         (!continuesTrip(previous, next) || (!!tripId && !!state.tracking && tripId !== state.tracking.tripId))
@@ -424,11 +445,15 @@ export function createAdventureClient() {
         const confirmGame = async () => {
           renew()
           const { response: check } = await readAdventure(controller.signal)
-          if (check.status === 401 || check.status === 403) throw new AccessLost()
-          if (check.status !== 200) throw new Error()
-          if (check.headers.get(generationHeader) !== nextGeneration ||
+          if (active !== controller) return
+          if (check.status !== 200 && check.status !== 401 && check.status !== 403) throw new Error()
+          if (check.status !== 200 || check.headers.get(generationHeader) !== nextGeneration ||
               check.headers.get('X-Adventure-Session-Created') === 'true' ||
-              (tripId && check.headers.get(tripHeader) !== tripId)) throw new AccessLost()
+              (tripId && check.headers.get(tripHeader) !== tripId)) {
+            // Между проверкой владельца и контрольным GET мог произойти выход.
+            if (owner) checkSavedSession(owner)
+            throw new AccessLost()
+          }
           const confirmed = parseAdventure(await check.json())
           if (confirmed.stage !== next.stage || confirmed.revision !== next.revision) throw new AccessLost()
           next = confirmed
@@ -491,7 +516,7 @@ export function createAdventureClient() {
       if (active !== controller) return
       if (error instanceof AccessLost) {
         const binding = checkout ?? owner
-        if (binding && (error instanceof AccountLost || error.tripId)) void expireCopy(binding, error.tripId)
+        if (binding && (error instanceof AccountLost || error.tripId)) void reportDenial(binding, error.tripId)
         return revoke()
       }
       publish({ warning: error instanceof WebLocksUnavailable ? error.message : failureMessage(action) })
@@ -500,9 +525,12 @@ export function createAdventureClient() {
       if (starting === checkout) starting = undefined
       if (active === controller) {
         active = undefined
-        if (state.warning) closeStream()
         readingGeneration = undefined
-        publish({ pending: null })
+        if (needsRefresh()) refreshAfterCommand()
+        else {
+          if (state.warning) closeStream()
+          publish({ pending: null })
+        }
       }
     }
   }
