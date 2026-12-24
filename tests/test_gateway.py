@@ -28,6 +28,22 @@ class Gateway(unittest.TestCase):
             self.assertIn(f"name: {name}, in: header, required: false", http)
             self.assertEqual(http.count(f"{name}: '{{{name}}}'"), 1)
 
+    def test_only_websocket_operations_forward_gateway_metadata(self):
+        spec = render("vm.example.org", "a" * 64, "b" * 64)
+        root, rest = spec.split("  /api/v1/trip-events:")
+        events, http = rest.split("  /{path+}:")
+        for op in ("connect", "message", "disconnect"):
+            with self.subTest(operation=op):
+                block = events.split(f"x-yc-apigateway-websocket-{op}:")[1]
+                block = block.split("x-yc-apigateway-websocket-")[0]
+                params, integration = block.split("x-yc-apigateway-integration:")
+                for suffix in ("Connection-Id", "Event-Type"):
+                    name = "X-Yc-Apigateway-Websocket-" + suffix
+                    self.assertEqual(params.count(f"name: {name}, in: header"), 1)
+                    self.assertEqual(integration.count(f"{name}: '{{{name}}}'"), 1)
+                    self.assertNotIn(name, root + http)
+                self.assertNotIn("*", integration)
+
     def test_generation_limit_before_http_integration(self):
         spec = render("vm.example.org", "a" * 64, "b" * 64)
         http = spec.split("  /{path+}:")[1]
