@@ -18,6 +18,7 @@ const insertSession = `INSERT INTO adventures
 		(session_hash, schema_version, catalog_version, state) VALUES (?, ?, ?, ?)`
 
 type Sessions struct {
+	GameDemo       bool
 	BoardingTime   func() time.Time
 	Supplier       checkout.Supplier
 	DB             *sql.DB
@@ -157,9 +158,17 @@ func (s Sessions) change(ctx context.Context, key, token [32]byte, revision uint
 	if !s.ValidState(session.CatalogVersion, next) {
 		return model.Session{}, model.ErrInvalidState
 	}
-	// В гостевой игре без поставщика и в старых сессиях без расчета
-	// сохраняем контракт игры 0.4.0. Для оформления нужны обе сессии.
-	if session.State.Stage == "revealed" && next.Stage == "travelling" && session.State.Chosen != nil && (tripID != "" || s.Supplier != nil || q != nil) {
+	// Игра без поставщика не создает оплату и не меняет заказ. В game-demo
+	// сохраняем и личную игру, только пока у нее нет заказа.
+	starting := session.State.Stage == "revealed" && next.Stage == "travelling" && session.State.Chosen != nil
+	gameOnly := tripID == ""
+	if starting && s.GameDemo && tripID != "" && s.Supplier == nil && q == nil {
+		err = tx.QueryRowContext(ctx, "SELECT order_id IS NULL FROM account_trips WHERE id=? FOR UPDATE", tripID).Scan(&gameOnly)
+		if err != nil {
+			return model.Session{}, err
+		}
+	}
+	if starting && (!gameOnly || s.Supplier != nil || q != nil) {
 		if tripID == "" {
 			return model.Session{}, model.ErrActionUnavailable
 		}
@@ -227,8 +236,18 @@ func (s Sessions) change(ctx context.Context, key, token [32]byte, revision uint
 	if err := updateSession(ctx, tx, key, revision, session.CatalogVersion, data); err != nil {
 		return model.Session{}, err
 	}
+	returning := session.State.Stage == "revealed" && next.Stage == "offers"
 	if tripID != "" {
-		if next.Stage == "form" {
+		if returning {
+			var hasOrder bool
+			if err := tx.QueryRowContext(ctx, "SELECT order_id IS NOT NULL FROM account_trips WHERE id=? FOR UPDATE", tripID).Scan(&hasOrder); err != nil {
+				return model.Session{}, err
+			}
+			if hasOrder {
+				return model.Session{}, model.ErrActionUnavailable
+			}
+		}
+		if next.Stage == "form" || returning {
 			// Не освобождаем pending до завершения POST. При потере процесса
 			// сверка обработает его после истечения срока операции.
 			_, err = tx.ExecContext(ctx, `UPDATE checkout_holds h JOIN account_trips t USING(order_id)
@@ -262,7 +281,7 @@ func (s Sessions) change(ctx context.Context, key, token [32]byte, revision uint
 	}
 	session.Revision++
 	session.State = next
-	if next.Stage != "form" {
+	if next.Stage != "form" && !returning {
 		session.TripID = tripID
 	}
 	return session, nil

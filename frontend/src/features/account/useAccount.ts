@@ -27,7 +27,7 @@ function invalidateAccess() {
 
 function route() {
   const path = location.hash.slice(1)
-  return /^\/(account|profile|travellers|trips(\/(current|past)(\/[^/]+)?)?)$/.test(path) ? path : ''
+  return /^\/(account|profile|travellers|postcards|trips(\/(current|past)(\/[^/]+)?)?)$/.test(path) ? path : ''
 }
 
 export function useAccount(game: Game, search: boolean, leaveCopy?: () => void) {

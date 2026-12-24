@@ -1,3 +1,4 @@
+import { bindTrip } from './checkout'
 import { createCheckoutDraft } from '@/features/checkout/checkoutDraft'
 import { canSend, isText, parseAdventure, resultStage, type Adventure, type CheckoutTrip, type Command, type OwnerBinding } from './adventure'
 import { atDeadline, generationKey, readAdventure, sessionMarker, WebLocksUnavailable, withSessionLock } from './session'
@@ -309,7 +310,7 @@ export function createAdventureClient() {
     readingGeneration = undefined
     const action = command?.action
     // До первого GET /session владельца знаем только из показанного заказа.
-    const checkout = command?.action === 'start' && 'checkout' in command ? command.checkout : undefined
+    let checkout = command?.action === 'start' && 'checkout' in command ? command.checkout : undefined
     starting = checkout
     // Номер относится только к этому выбору. После GET маршрут показывается сразу.
     const envelopeNumber = command?.action === 'reveal' && previous
@@ -364,6 +365,17 @@ export function createAdventureClient() {
             if (replacedByAnotherTab()) {
               invalidateSession()
               return
+            }
+            if (command?.action === 'start' && 'demo' in command && command.owner &&
+                previous?.stage === 'revealed' && generation) {
+              const { accountId, offlineBinding } = command.owner
+              const bound = await bindTrip({
+                revision: previous.revision, generation, destination: previous.route.destination,
+              }, accountId, controller.signal)
+              if (active !== controller || state.adventure !== previous || replacedByAnotherTab()) throw new AccessLost()
+              if (bound.orderId) throw new Error('У поездки есть заказ.')
+              starting = checkout = { accountId, offlineBinding, tripId: bound.tripId }
+              renew()
             }
             const response = await fetch(endpoint + '/' + action, options)
             return { response, marker: localMarker }

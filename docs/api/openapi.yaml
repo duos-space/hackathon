@@ -111,6 +111,50 @@ paths:
         '409': { $ref: '#/components/responses/Conflict' }
         '422': { $ref: '#/components/responses/Invalid' }
         '503': { $ref: '#/components/responses/Unavailable' }
+  /api/v1/adventure/peek:
+    get:
+      operationId: peekDestination
+      summary: По запросу показать город одного конверта без изменения выбора и ревизии
+      security: [{ session: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/Generation' }
+        - { name: revision, in: query, required: true, schema: { $ref: '#/components/schemas/Revision' } }
+        - { name: offerId, in: query, required: true, schema: { $ref: '#/components/schemas/Id' } }
+      responses:
+        '200':
+          description: Название города текущего конверта на этапе offers
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [destination]
+                additionalProperties: false
+                properties:
+                  destination: { type: string, minLength: 1 }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Invalid' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /api/v1/adventure/back:
+    post:
+      operationId: returnToEnvelopes
+      summary: Вернуться от раскрытого направления без заказа к конвертам
+      security: [{ session: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/Generation' }
+        - { $ref: '#/components/parameters/Origin' }
+        - { $ref: '#/components/parameters/SecFetchSite' }
+      requestBody: { $ref: '#/components/requestBodies/Command' }
+      responses:
+        '200':
+          description: Выдача с увеличенной на один ревизией
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Offers' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Invalid' }
+        '503': { $ref: '#/components/responses/Unavailable' }
   /api/v1/adventure/reveal:
     post:
       operationId: revealDestination
@@ -421,7 +465,7 @@ components:
         transports: { $ref: '#/components/schemas/Choices' }
         moods: { $ref: '#/components/schemas/Choices' }
     Search:
-      description: Коды из dictionaries текущей сессии. Длительность не превышает включительное окно дат.
+      description: Коды из dictionaries текущей сессии. Длительность не превышает включительное окно дат. Без mood или с пустой строкой сохраняется порядок каталога.
       allOf:
         - { $ref: '#/components/schemas/SearchFields' }
         - type: object
@@ -431,6 +475,7 @@ components:
       allOf:
         - { $ref: '#/components/schemas/SearchFields' }
         - type: object
+          required: [mood]
           not:
             required: [revision]
             properties:
@@ -438,7 +483,7 @@ components:
     SearchFields:
       type: object
       additionalProperties: false
-      required: [originCityId, dateFrom, dateTo, durationDays, budgetRub, adults, children, maxTravelMinutes, transport, excludedCityIds, visitedCityIds, mood]
+      required: [originCityId, dateFrom, dateTo, durationDays, budgetRub, adults, children, maxTravelMinutes, transport, excludedCityIds, visitedCityIds]
       properties:
         revision: { $ref: '#/components/schemas/Revision' }
         originCityId: { $ref: '#/components/schemas/Id' }
@@ -452,7 +497,7 @@ components:
         transport: { $ref: '#/components/schemas/Id' }
         excludedCityIds: { $ref: '#/components/schemas/Ids' }
         visitedCityIds: { $ref: '#/components/schemas/Ids' }
-        mood: { $ref: '#/components/schemas/Id' }
+        mood: { type: string, description: Код настроения или пустая строка без предпочтений }
     Adventure:
       description: Полное состояние сессии. Отсутствующие поля не передаются. Значение null запрещено.
       oneOf:

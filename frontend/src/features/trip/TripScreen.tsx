@@ -1,6 +1,6 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { BookOpen, ChevronRight, FastForward, LockKeyhole, MailCheck, MapPin, Pause,
-  Play, SkipForward, X } from 'lucide-react'
+  Play, SkipForward } from 'lucide-react'
 import { Dialog } from 'radix-ui'
 import type { Journey } from '@/api/adventure'
 import type { Geometry } from '@/api/tripEvents'
@@ -9,6 +9,7 @@ import type { Errors } from '@/api/search'
 import { Button } from '@/components/ui/button'
 import { RouteMap } from './RouteMap'
 import { PointTask } from './PointTask'
+import { StorySteps } from './Story'
 import { PassportDialog } from './Passport'
 import './trip.css'
 
@@ -52,6 +53,7 @@ export function TripScreen({ page, geometry, positionTime, readVersion, paused, 
   const error = !recovery && finishError?.page === page ? finishError.message : undefined
   const [selectedId, setSelectedId] = useState<string>()
   const selected = points.find((point, i) => i < position && point.pointId === selectedId)
+  const task = selected?.task
   const [answeringId, setAnsweringId] = useState<string>()
   const [errors, setErrors] = useState(() => ({ readVersion, messages: new Map<string, string>() }))
   const messages = errors.readVersion === readVersion ? errors.messages : undefined
@@ -261,23 +263,18 @@ export function TripScreen({ page, geometry, positionTime, readVersion, paused, 
               opener.current?.focus()
             }
           }}>
-            <Dialog.Title className="pr-10 text-2xl font-bold">{selected?.name}</Dialog.Title>
-            <Dialog.Description className="mt-3 leading-relaxed">{selected?.story}</Dialog.Description>
-            {selected?.task && (
-              <PointTask
-                key={JSON.stringify([selected.pointId, selected.task.type, selected.task.question, selected.task.options])}
-                task={selected.task}
-                card={passport.find(card => card.pointId === selected.pointId)}
-                blocked={!!pending || !!recovery} recovery={recovery}
-                answering={answeringId === selected.pointId && pending === 'answer'}
-                error={messages?.get(selected.pointId)} onEdit={() => setPointError(selected.pointId)}
-                onAnswer={ids => void submitAnswer(selected.pointId, ids)} />
+            {task && selected.story && (
+              <StorySteps key={selected.pointId} name={selected.name} story={selected.story} recovery={recovery} attempts={task.attempts}>
+                {active => <PointTask active={active}
+                  key={JSON.stringify([task.type, task.question, task.options])}
+                  task={task}
+                  card={passport.find(card => card.pointId === selected.pointId)}
+                  blocked={!!pending || !!recovery} recovery={recovery}
+                  answering={answeringId === selected.pointId && pending === 'answer'}
+                  error={messages?.get(selected.pointId)} onEdit={() => setPointError(selected.pointId)}
+                  onAnswer={ids => void submitAnswer(selected.pointId, ids)} />}
+              </StorySteps>
             )}
-            <Dialog.Close asChild>
-              <Button className="absolute top-4 right-4" size="icon" variant="ghost" aria-label="Закрыть">
-                <X aria-hidden="true" />
-              </Button>
-            </Dialog.Close>
           </Dialog.Content>
         </Dialog.Portal>
       </Dialog.Root>

@@ -2,7 +2,7 @@ import { useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { ArrowRight, ChevronDown, Compass, MapPin, Sparkles, TrainFront } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import {
-  demoSearch, hasDemo, origins, readSearch,
+  demoSearch, hasDemo, origins, readSearch, tripDays,
   type Choice, type Dictionaries, type Errors, type Field, type Search,
 } from './search'
 
@@ -52,9 +52,18 @@ export function SearchForm({ data, initial, busy, blocked, onSearch }: Props) {
   const disabled = busy || blocked
   const [demo, setDemo] = useState(0)
   const values = demo ? demoSearch : initial
+  const [dateFrom, setDateFrom] = useState(initial?.dateFrom ?? '')
+  const [dateTo, setDateTo] = useState(initial?.dateTo ?? '')
   const [errors, setErrors] = useState<Errors>({})
   const notice = useRef<HTMLDivElement>(null)
   const form = useRef<HTMLFormElement>(null)
+
+  function fillDemo() {
+    setErrors({})
+    setDateFrom(demoSearch.dateFrom)
+    setDateTo(demoSearch.dateTo)
+    setDemo(value => value + 1)
+  }
 
   function showErrors(next: Errors) {
     const element = form.current
@@ -85,17 +94,16 @@ export function SearchForm({ data, initial, busy, blocked, onSearch }: Props) {
   function clearError(target: EventTarget) {
     if (!(target instanceof HTMLInputElement || target instanceof HTMLSelectElement)) return
     const { name } = target
-    const dateErrors = (name === 'dateFrom' || name === 'dateTo') && target.form
-      ? readSearch(new FormData(target.form), data).errors : undefined
+    const dates = (name === 'dateFrom' || name === 'dateTo') && target.form
+      ? readSearch(new FormData(target.form), data) : undefined
     setErrors(current => {
-      if (!Object.keys(current).length) return current
+      if (!dates && !Object.keys(current).length) return current
       const next = { ...current }
       delete next[name]
-      if (dateErrors) {
-        for (const key of ['dateTo', 'durationDays']) {
-          if (!dateErrors[key]) delete next[key]
-          else if (next[key]) next[key] = dateErrors[key]
-        }
+      if (dates) {
+        delete next.durationDays
+        if (!dates.errors.dateTo) delete next.dateTo
+        else if (dates.search.dateTo) next.dateTo = dates.errors.dateTo
       }
       return next
     })
@@ -132,9 +140,9 @@ export function SearchForm({ data, initial, busy, blocked, onSearch }: Props) {
     )
   }
 
-  function number(name: 'durationDays' | 'budgetRub' | 'maxTravelMinutes' | 'adults' | 'children',
+  function number(name: 'budgetRub' | 'adults' | 'children',
     label: string, unit?: string) {
-    const fallback = { adults: 1, children: 0, durationDays: 1, budgetRub: '', maxTravelMinutes: '' }
+    const fallback = { adults: 1, children: 0, budgetRub: '' }
     return field(name, label,
       <div className="trip-number">
         <input {...attrs(name)} type="text" inputMode="numeric" required
@@ -145,7 +153,7 @@ export function SearchForm({ data, initial, busy, blocked, onSearch }: Props) {
   }
 
   const otherErrors = Object.entries(errors)
-    .filter(([key]) => !Object.hasOwn(demoSearch, key))
+    .filter(([key]) => key === 'maxTravelMinutes' || !Object.hasOwn(demoSearch, key))
     .map(([, message]) => message)
 
   return (
@@ -156,7 +164,7 @@ export function SearchForm({ data, initial, busy, blocked, onSearch }: Props) {
         <p>Укажите даты и бюджет. Подберем до трех направлений и спрячем их в конвертах.</p>
         {hasDemo(data) && (
           <Button type="button" variant="outline" size="sm" disabled={disabled}
-            onClick={() => { setErrors({}); setDemo(value => value + 1) }}>
+            onClick={fillDemo}>
             <Sparkles size={18} aria-hidden="true" /> Заполнить демоанкету
           </Button>
         )}
@@ -178,27 +186,28 @@ export function SearchForm({ data, initial, busy, blocked, onSearch }: Props) {
           </div>
           <div className="trip-pair">
             {field('dateFrom', 'Начало поездки',
-              <input type="date" {...attrs('dateFrom')} required defaultValue={values?.dateFrom} />)}
+              <input type="date" {...attrs('dateFrom')} required min="0001-01-01" max={dateTo || '9999-12-31'}
+                value={dateFrom} onChange={event => setDateFrom(event.target.value)} />)}
             {field('dateTo', 'Конец поездки',
-              <input type="date" {...attrs('dateTo')} required defaultValue={values?.dateTo} />)}
+              <input type="date" {...attrs('dateTo')} required min={dateFrom || '0001-01-01'} max="9999-12-31"
+                value={dateTo} onChange={event => setDateTo(event.target.value)} />)}
           </div>
           <div className="trip-pair">
-            {number('durationDays', 'Длительность, дней')}
-            {number('maxTravelMinutes', 'В одну сторону, мин')}
-          </div>
-          <div className="trip-pair">
+            {field('durationDays', 'Длительность, дней',
+              <input {...attrs('durationDays')} readOnly value={tripDays(dateFrom, dateTo) ?? ''}
+                placeholder="По датам" />)}
             {number('budgetRub', 'Бюджет на всех, ₽', '₽')}
-            <div className="trip-pair travelers">
-              {number('adults', 'Взрослые')}
-              {number('children', 'Дети')}
-            </div>
+          </div>
+          <div className="trip-pair travelers">
+            {number('adults', 'Взрослые')}
+            {number('children', 'Дети')}
           </div>
           <fieldset className="trip-moods">
-            <legend>Настроение поездки</legend>
-            {data.moods.map(({ id, label }) => (
+            <legend>Настроение поездки (необязательно)</legend>
+            {[{ id: '', label: 'Без предпочтений' }, ...data.moods].map(({ id, label }) => (
               <label key={id}>
-                <input type="radio" name="mood" value={id} required
-                  defaultChecked={values?.mood === id}
+                <input type="radio" name="mood" value={id}
+                  defaultChecked={(values?.mood ?? '') === id}
                   aria-invalid={!!errors.mood} aria-describedby={errors.mood ? 'mood-error' : undefined} />
                 {label}
               </label>

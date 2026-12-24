@@ -6,17 +6,21 @@ import { SearchScreen } from './SearchScreen'
 import { guestApi } from '@/test/adventure'
 import form from '../../../../docs/api/fixtures/form.json'
 import revealed from '../../../../docs/api/fixtures/revealed.json'
+import itinerary from '../../../../docs/api/fixtures/mvp/itinerary.json'
 import started from '../../../../docs/api/fixtures/started.json'
 
 const read = (body: unknown) => Response.json(body, { headers: { 'X-Adventure-Generation': 'a'.repeat(43) } })
-const start = () => screen.findByRole('button', { name: /Начать путешествие/ })
+const start = () => screen.findByRole('button', { name: /Перейти к тестовой оплате/ })
 
 beforeEach(() => { vi.stubEnv('MODE', 'game-demo') })
 afterEach(() => { vi.unstubAllEnvs() })
 
 function open() {
   const request = vi.fn<typeof fetch>().mockResolvedValueOnce(read(revealed))
-  vi.stubGlobal('fetch', guestApi(request))
+  vi.stubGlobal('fetch', guestApi((url, init) => {
+    if (String(url).startsWith('/api/v1/adventure/itinerary?revision=')) return Promise.resolve(Response.json(itinerary))
+    return request(url, init)
+  }))
   render(<SearchScreen client={createAdventureClient()} aboutOpen={false} />)
   return request
 }
@@ -33,6 +37,9 @@ it.each(['показа', 'отмены'])('блокирует старт до %s
   try {
     const request = open().mockResolvedValueOnce(Response.json(started))
     const button = await start()
+    const back = screen.getByRole('button', { name: 'Назад к конвертам' })
+    expect(back).toBeDisabled()
+    await user.click(back)
     expect(button).toBeDisabled()
     await user.click(button)
     expect(request).toHaveBeenCalledTimes(1)
@@ -40,8 +47,11 @@ it.each(['показа', 'отмены'])('блокирует старт до %s
       if (mode === 'показа') ticket.resolve()
       else ticket.reject(new DOMException('Отключена анимация', 'AbortError'))
     })
+    expect(back).toBeEnabled()
     expect(button).toBeEnabled()
     await user.click(button)
+    expect(request).toHaveBeenCalledTimes(1)
+    await user.click(await screen.findByText('Оплатить и начать игру'))
     expect(request.mock.calls.map(([, options]) => options?.method ?? 'GET')).toEqual(['GET', 'POST'])
   } finally {
     if (previous) Object.defineProperty(Element.prototype, 'getAnimations', previous)
@@ -59,7 +69,12 @@ it('начинает показанную поездку только по ко�
   expect(screen.getAllByRole('listitem').map(item => item.textContent)).toEqual(revealed.route.points.map(p => p.name))
   expect(screen.queryByRole('button', { name: 'Начать поездку' })).toBeNull()
   expect(screen.queryByText(/после оформления и начала посадки/)).toBeNull()
-  await user.dblClick(button)
+  await user.click(button)
+  expect(screen.getByRole('dialog', { name: 'Тестовая оплата' })).toHaveTextContent('Ярославль')
+  await user.click(screen.getByText('Отмена'))
+  expect(request).toHaveBeenCalledTimes(1)
+  await user.click(button)
+  await user.dblClick(screen.getByText('Оплатить и начать игру'))
   try {
     expect(button).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Вернуться к подбору' })).toBeDisabled()
@@ -71,7 +86,7 @@ it('начинает показанную поездку только по ко�
   expect(request.mock.calls[1]?.[1]?.method).toBe('POST')
   expect(JSON.parse(String(request.mock.calls[1]?.[1]?.body))).toEqual({ revision: revealed.revision })
   expect(await screen.findByRole('heading', { name: 'Поездка идет' })).toBeVisible()
-  expect(screen.queryByRole('button', { name: /Начать путешествие/ })).toBeNull()
+  expect(screen.queryByRole('button', { name: /Перейти к тестовой оплате/ })).toBeNull()
 })
 
 it('после 409 и восстановления маршрута возвращает к подбору только по подтверждению', async () => {
@@ -84,6 +99,7 @@ it('после 409 и восстановления маршрута возвра
   const back = () => screen.getByRole('button', { name: 'Вернуться к подбору' })
 
   await user.click(await start())
+  await user.click(await screen.findByText('Оплатить и начать игру'))
   await screen.findByRole('alert')
   expect(back()).toBeDisabled()
   await user.click(screen.getByRole('button', { name: 'Обновить данные' }))
@@ -116,6 +132,7 @@ it.each([409, 422, 503, 'обрыв', 'подмена остановки'])('п�
   }
   request.mockResolvedValueOnce(read(started))
   await user.click(await start())
+  await user.click(await screen.findByText('Оплатить и начать игру'))
   expect(await screen.findByRole('alert')).toBeVisible()
   expect(await start()).toBeDisabled()
   await user.click(screen.getByRole('button', { name: 'Обновить данные' }))

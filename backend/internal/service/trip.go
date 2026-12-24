@@ -8,6 +8,7 @@ func Start(session model.Session) (model.State, error) {
 		return model.State{}, model.ErrActionUnavailable
 	}
 	state.Stage = "travelling"
+	state.PreviousOffers = nil
 	state.Position = 0
 	return state, nil
 }

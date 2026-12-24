@@ -84,7 +84,7 @@
   --gutter: clamp(1rem, 1.7vw, 1.5rem);
   display: flex;
   flex-direction: column;
-  padding: 0 var(--gutter) 1.4rem;
+  padding: 0 var(--gutter) 0.7rem;
   transition: transform 180ms ease;
 }
 
@@ -189,6 +189,13 @@
   padding-inline: 0.5rem;
   font-size: 1rem;
   min-height: 3rem;
+}
+
+.envelope .envelope-peek {
+  margin-top: 0.3rem;
+  min-height: 2.75rem;
+  font-size: 0.925rem;
+  color: var(--seal);
 }
 
 .envelope button:focus-visible {
@@ -340,7 +347,7 @@
 
   .envelope {
     width: min(100%, 25rem);
-    padding-bottom: 1rem;
+    padding-bottom: 0.6rem;
   }
 
   .envelope h2 {

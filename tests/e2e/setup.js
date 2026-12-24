@@ -24,7 +24,7 @@ export default async function setup() {
   const project = 'e2e-' + randomUUID()
   const password = () => randomBytes(24).toString('hex')
   const env = {
-    ...process.env, TRIP_GATEWAY_KEY: '', SUPPLIER_URL: '', SUPPLIER_TOKEN: '',
+    ...process.env, ADVENTURE_MODE: 'game-demo', TRIP_GATEWAY_KEY: '', SUPPLIER_URL: '', SUPPLIER_TOKEN: '',
     TWILIO_TEST_ACCOUNT_SID: '', TWILIO_TEST_AUTH_TOKEN: '',
     DB_NAME: 'adventure_e2e', DB_USER: 'player', DB_HOST: '127.0.0.1',
     DB_TLS: 'false', DB_PORT: '0', DB_PASSWORD: password(), MYSQL_ROOT_PASSWORD: password(),
@@ -72,7 +72,7 @@ export default async function setup() {
     }
     ui = await preview({ root: frontend, preview: {
       host: '127.0.0.1', port: await freePort(), strictPort: true,
-      proxy: { '/api': { target, changeOrigin: false }, '/health': target },
+      proxy: { '/api': { target, changeOrigin: false, ws: true }, '/health': target },
     } })
     process.env.E2E_URL = ui.resolvedUrls.local[0]
     return cleanup

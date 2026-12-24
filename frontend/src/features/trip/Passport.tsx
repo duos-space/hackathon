@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Mail, MailOpen, X } from 'lucide-react'
 import { Dialog } from 'radix-ui'
-import type { Journey } from '@/api/adventure'
+import type { Journey, Postcard } from '@/api/adventure'
 import { Button } from '@/components/ui/button'
 import './passport.css'
 
@@ -26,6 +26,26 @@ export function PostcardImage({ path }: { path: string }) {
   return <img src={path} alt="" width={480} height={320} onError={() => setFailed(true)} />
 }
 
+export function PostcardList({ cards, points }: {
+  cards: Postcard[]
+  points?: Journey['route']['points']
+}) {
+  return (
+    <ol className="postcards" aria-label="Собранные открытки">
+      {cards.map(({ pointId, title, imagePath }) => {
+        const place = points?.find(point => point.pointId === pointId)?.name
+        return (
+          <li key={pointId}>
+            <PostcardImage key={imagePath} path={imagePath} />
+            <strong>{title || place || 'Открытка'}</strong>
+            {title && place && title !== place && <span>{place}</span>}
+          </li>
+        )
+      })}
+    </ol>
+  )
+}
+
 export function Passport({ page }: { page: Trip }) {
   const { route, passport } = page
   return (
@@ -39,18 +59,7 @@ export function Passport({ page }: { page: Trip }) {
             : 'Выполните задание на остановке, чтобы получить первую открытку.'}
         </p>
       ) : (
-        <ol className="postcards" aria-label="Собранные открытки">
-          {passport.map(({ pointId, title, imagePath }) => {
-            const place = route.points.find(point => point.pointId === pointId)!.name
-            return (
-              <li key={pointId}>
-                <PostcardImage key={imagePath} path={imagePath} />
-                <strong>{title || place}</strong>
-                {title && title !== place && <span>{place}</span>}
-              </li>
-            )
-          })}
-        </ol>
+        <PostcardList cards={passport} points={route.points} />
       )}
     </div>
   )

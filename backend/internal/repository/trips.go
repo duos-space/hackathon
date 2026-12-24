@@ -169,7 +169,14 @@ func (p Profile) tripPage(period, cursor string, game service.Adventure, staff b
 		if err != nil {
 			return page, err
 		}
-		page.Items = append(page.Items, service.TripSummary{ID: t.ID, Destination: view.Route.Destination, Stage: view.Stage, OrderID: t.OrderID, OrderStatus: t.OrderStatus})
+		item := service.TripSummary{
+			ID: t.ID, Destination: view.Route.Destination, Stage: view.Stage,
+			OrderID: t.OrderID, OrderStatus: t.OrderStatus,
+		}
+		if !staff {
+			item.Passport = view.Passport
+		}
+		page.Items = append(page.Items, item)
 	}
 	return page, rows.Err()
 }

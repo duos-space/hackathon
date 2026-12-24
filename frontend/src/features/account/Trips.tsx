@@ -4,6 +4,7 @@ import { z } from 'zod'
 import { isText, parseAdventure, type Journey } from '@/api/adventure'
 import { gameOnlyTrip, pricedTrip } from '@/api/order'
 import { Passport } from '@/features/trip/Passport'
+import { SavedStory } from '@/features/trip/Story'
 import { accountRequest, segment, type Session } from './client'
 import { OrderDetails, orderStatus } from './TripDetails'
 
@@ -101,7 +102,10 @@ export function Trips({ owner, tripId, period, navigate, onResume, recovery }: P
             </button>
           ))}
           {!loading && !error && !page.items.length && !page.nextCursor &&
-            <p>{past ? 'Прошедших поездок пока нет.' : 'Текущих и предстоящих поездок пока нет.'}</p>}
+            <div className="account-card account-stack">
+              <p>{past ? 'Прошедших поездок пока нет.' : 'Текущих и предстоящих поездок пока нет.'}</p>
+              {!past && <a href="/?search" className="account-primary text-center">Перейти к путешествию</a>}
+            </div>}
         </>
       )}
       {loading && <p role="status">Загружаем поездки…</p>}
@@ -149,14 +153,13 @@ function Route({ trip: { adventure: game, itinerary } }: { trip: Trip }) {
         {route.points.map(point => (
           <li key={point.pointId}>
             {point.name}
-            {point.task && (
-              <details className="mt-1 rounded-xl bg-blue-50 p-3">
-                <summary className="cursor-pointer">История и задание</summary>
-                <p className="my-2">{point.story}</p>
-                <strong>{point.task.question}</strong>
-                <p>{point.task.options.map(option => option.text).join(' · ')}</p>
-                <p>{{ correct: 'Выполнено', incorrect: 'Неверный ответ', unanswered: 'Нет ответа' }[point.task.result]}</p>
-              </details>
+            {point.task && point.story && (
+              <SavedStory name={point.name} story={point.story} task={point.task} trigger={
+                <button className="mt-1 flex w-full cursor-pointer items-center justify-between rounded-xl bg-blue-50 p-3">
+                  История и задание<span className="sr-only">, {point.name}</span>
+                  <ChevronRight size={18} aria-hidden="true" />
+                </button>
+              } />
             )}
           </li>
         ))}

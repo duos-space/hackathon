@@ -41,11 +41,12 @@ func DemoProfile(id string) (model.DemoProfile, error) {
 }
 
 type TripSummary struct {
-	ID          string `json:"tripId"`
-	Destination string `json:"destination"`
-	Stage       string `json:"stage"`
-	OrderID     string `json:"orderId,omitempty"`
-	OrderStatus string `json:"orderStatus,omitempty"`
+	ID          string     `json:"tripId"`
+	Destination string     `json:"destination"`
+	Stage       string     `json:"stage"`
+	OrderID     string     `json:"orderId,omitempty"`
+	OrderStatus string     `json:"orderStatus,omitempty"`
+	Passport    []Postcard `json:"passport,omitempty"`
 }
 
 type TripView struct {

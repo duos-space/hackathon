@@ -58,6 +58,13 @@ class Gateway(unittest.TestCase):
                         self.assertNotIn(name, root + http)
                     self.assertNotIn("*", integration)
 
+    def test_http_query_parameters_reach_the_backend(self):
+        spec = render("vm.example.org", "a" * 64, "b" * 64)
+        http = spec.split("  /{path+}:")[1]
+        for name in ("period", "cursor", "orderId", "offerId", "revision"):
+            self.assertIn(f"name: {name}, in: query, required: false", http)
+        self.assertIn("query:\n          '*': '*'", http)
+
     def test_generation_limit_before_http_integration(self):
         spec = render("vm.example.org", "a" * 64, "b" * 64)
         http = spec.split("  /{path+}:")[1]

@@ -104,6 +104,35 @@ paths:
         '409': { $ref: './openapi.yaml#/components/responses/Conflict' }
         '422': { $ref: './openapi.yaml#/components/responses/Invalid' }
         '503': { $ref: './openapi.yaml#/components/responses/Unavailable' }
+  /api/v1/adventure/peek:
+    get:
+      operationId: peekDestination
+      summary: Посмотреть только город одного конверта без выбора
+      security: [{ guest: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/Generation' }
+        - { name: revision, in: query, required: true, schema: { $ref: './openapi.yaml#/components/schemas/Revision' } }
+        - { name: offerId, in: query, required: true, schema: { $ref: './openapi.yaml#/components/schemas/Id' } }
+      responses:
+        '200': { $ref: './openapi.yaml#/paths/~1api~1v1~1adventure~1peek/get/responses/200' }
+        '401': { $ref: './openapi.yaml#/components/responses/Unauthorized' }
+        '409': { $ref: './openapi.yaml#/components/responses/Conflict' }
+        '422': { $ref: './openapi.yaml#/components/responses/Invalid' }
+        '503': { $ref: './openapi.yaml#/components/responses/Unavailable' }
+  /api/v1/adventure/back:
+    post:
+      operationId: returnToEnvelopes
+      summary: Вернуться к выбору конверта до создания заказа
+      security: [{ guest: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/Generation' }
+      requestBody: { $ref: './openapi.yaml#/components/requestBodies/Command' }
+      responses:
+        '200': { $ref: './openapi.yaml#/paths/~1api~1v1~1adventure~1back/post/responses/200' }
+        '401': { $ref: './openapi.yaml#/components/responses/Unauthorized' }
+        '409': { $ref: './openapi.yaml#/components/responses/Conflict' }
+        '422': { $ref: './openapi.yaml#/components/responses/Invalid' }
+        '503': { $ref: './openapi.yaml#/components/responses/Unavailable' }
   /api/v1/adventure/reveal:
     post:
       operationId: revealDestination
@@ -404,6 +433,7 @@ paths:
     get:
       operationId: listTrips
       summary: Получить текущие поездки или историю владельца
+      description: Поездки содержат заработанные открытки в порядке точек маршрута. Если наград нет, поле passport отсутствует.
       parameters:
         - { $ref: '#/components/parameters/Cursor' }
         - { name: period, in: query, required: true, schema: { type: string, enum: [current, past] } }
@@ -675,6 +705,7 @@ paths:
     get:
       operationId: searchTrips
       summary: Найти поездки всех владельцев по праву view
+      description: В служебном списке поле passport отсутствует.
       parameters:
         - { $ref: '#/components/parameters/Cursor' }
         - { name: period, in: query, required: true, schema: { type: string, enum: [current, past] } }
@@ -684,7 +715,19 @@ paths:
           description: Актуальное состояние
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/Trips' }
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/Trips' }
+                  - type: object
+                    properties:
+                      items:
+                        type: array
+                        items:
+                          type: object
+                          not:
+                            required: [passport]
+                            properties:
+                              passport: {}
         '401': { $ref: '#/components/responses/Authentication' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '422': { $ref: './openapi.yaml#/components/responses/Invalid' }
@@ -1117,6 +1160,7 @@ components:
         stage: { type: string, enum: [revealed, travelling, finished] }
         orderId: { $ref: '#/components/schemas/Id' }
         orderStatus: { $ref: '#/components/schemas/OrderStatus' }
+        passport: { $ref: './openapi.yaml#/components/schemas/Passport' }
     Trips:
       type: object
       additionalProperties: false

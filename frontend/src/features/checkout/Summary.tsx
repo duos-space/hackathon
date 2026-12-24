@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { editableOrder, type Itinerary, type Order } from '@/api/order'
+import { PaymentDialog } from './PaymentDialog'
 import { Button } from '@/components/ui/button'
 import { canPay, canStart, date, deadline, price, resumePaymentUrl } from './rules'
 
@@ -51,8 +52,13 @@ export function Summary({ disabled, order, route, onPay, onResume, onStart, onDi
         </> : canPay(order, route, now) ? <>
           <label><input type="checkbox" checked={accepted} onChange={event => setAccepted(event.target.checked)} />
             Подтверждаю условия и сумму {price(quote.totalKopecks)} по расчету № {quote.version}</label>
-          <Button disabled={!accepted} onClick={onPay}>Перейти к тестовой оплате</Button>
-          <p>Форма откроется на сайте провайдера. Не вводите данные настоящей карты.</p>
+          <PaymentDialog trigger={<Button disabled={disabled || !accepted}>Перейти к тестовой оплате</Button>}
+            disabled={disabled || !accepted} amount={quote.totalKopecks} onConfirm={onPay}
+            description="Форма откроется на сайте провайдера. Используйте только тестовую карту."
+            confirmLabel="Продолжить у провайдера">
+            <strong className="break-all">Заказ № {order.orderId}</strong>
+            <p>Расчет № {quote.version}</p>
+          </PaymentDialog>
         </> : <p className="order-note">Бронь истекла или состав и сумма не подтверждены. Обновите все брони.</p>}
       </>}
       {payment && !editable && <>
