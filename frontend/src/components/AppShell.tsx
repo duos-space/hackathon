@@ -2,7 +2,6 @@ import { useRef, type ReactNode, type RefObject } from 'react'
 import { CircleHelp, TrainFront, X } from 'lucide-react'
 import { Dialog } from 'radix-ui'
 import { Button } from '@/components/ui/button'
-import { OfflineBoundary } from '@/features/offline/OfflineBoundary'
 import { WinterBackground } from './WinterBackground'
 
 function AboutGame({ main, onOpenChange }: {
@@ -17,7 +16,7 @@ function AboutGame({ main, onOpenChange }: {
       <Dialog.Trigger asChild>
         <Button variant="outline" size="sm" className="shrink-0 gap-2 bg-[#142451] px-3 sm:px-5">
           <CircleHelp size={19} aria-hidden="true" />
-          <span className="max-[25rem]:sr-only">Об игре</span>
+          <span className="max-sm:sr-only">Об игре</span>
         </Button>
       </Dialog.Trigger>
       <Dialog.Portal>
@@ -57,9 +56,9 @@ function AboutGame({ main, onOpenChange }: {
   )
 }
 
-type Props = { children: ReactNode; showBackground: boolean; onAboutChange?: (open: boolean) => void }
+type Props = { children: ReactNode; account: ReactNode; showBackground: boolean; onAboutChange?: (open: boolean) => void }
 
-export function AppShell({ children, showBackground, onAboutChange }: Props) {
+export function AppShell({ children, account, showBackground, onAboutChange }: Props) {
   const main = useRef<HTMLElement>(null)
   return (
     <div className="flex min-h-svh flex-col">
@@ -73,10 +72,11 @@ export function AppShell({ children, showBackground, onAboutChange }: Props) {
         <div className="flex shrink-0 items-center gap-2">
           <AboutGame main={main} onOpenChange={onAboutChange} />
           {showBackground && <WinterBackground />}
+          {account}
         </div>
       </header>
       <main ref={main} className="flex flex-1 flex-col">
-        <OfflineBoundary>{children}</OfflineBoundary>
+        {children}
       </main>
     </div>
   )

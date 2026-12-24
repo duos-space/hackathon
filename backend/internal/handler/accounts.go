@@ -145,6 +145,7 @@ func (a Accounts) session(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	token := accountToken(r)
+	guest, _ := sessionKey(r)
 	var s model.AccountSession
 	var err error
 	switch r.Method {
@@ -159,9 +160,8 @@ func (a Accounts) session(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	case "POST":
-		s, err = a.Store.Activity(r.Context(), token)
+		s, err = a.Store.Activity(r.Context(), token, guest)
 	default:
-		guest, _ := sessionKey(r)
 		s, err = a.Store.SessionForGame(r.Context(), token, guest)
 	}
 	if err != nil {

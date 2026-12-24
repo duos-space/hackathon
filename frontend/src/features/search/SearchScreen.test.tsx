@@ -1,3 +1,4 @@
+import { guestFetch } from '@/test/guest'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, expect, it, vi } from 'vitest'
@@ -19,7 +20,7 @@ const duration = () => screen.getByLabelText('Длительность, дней
 
 function mockServer(state: object = form) {
   const request = vi.fn().mockResolvedValueOnce(readResponse(state))
-  vi.stubGlobal('fetch', request)
+  guestFetch(request)
   return request
 }
 

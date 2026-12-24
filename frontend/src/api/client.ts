@@ -1,3 +1,4 @@
+import { createCheckoutDraft } from '@/features/checkout/checkoutDraft'
 import { canSend, isText, parseAdventure, resultStage, type Adventure, type Command } from './adventure'
 import { readAdventure, sessionMarker, WebLocksUnavailable, withSessionLock } from './session'
 import type { Errors } from './search'
@@ -98,6 +99,7 @@ function sessionChannel() {
 }
 
 export function createAdventureClient() {
+  const checkoutDraft = createCheckoutDraft()
   let channel: BroadcastChannel | undefined
   let readingGeneration: string | undefined
   let state: Snapshot = { pending: null, warning: '', sessionVersion: 0, tripVersion: 0, readVersion: 0, paused: true }
@@ -110,6 +112,7 @@ export function createAdventureClient() {
   }
 
   function publish(change: Partial<Snapshot>) {
+    if (change.warning || (change.adventure && change.adventure.stage !== 'revealed')) checkoutDraft.clear()
     state = { ...state, ...change }
     state.paused = !!state.pending || !!state.warning || !state.adventure ||
       !canSend(state.adventure, { action: 'advance' })
@@ -285,7 +288,20 @@ export function createAdventureClient() {
   }
 
   return {
-    load, send, disconnect,
+    load, send, disconnect, checkoutDraft,
+    version() {
+      const { generation } = state
+      if (active || state.warning || !state.adventure || !generation) return
+      return { generation, revision: state.adventure.revision, stage: state.adventure.stage }
+    },
+    forget(keepDraft = false) {
+      // При уходе в кеш браузер может закрыть экран раньше его обработчика pagehide.
+      if (keepDraft) checkoutDraft.save()
+      else checkoutDraft.clear()
+      active?.abort()
+      active = undefined
+      publish({ adventure: undefined, generation: undefined, sessionVersion: state.sessionVersion + 1, pending: null, warning: '' })
+    },
     getSnapshot: () => state,
     subscribe(listener: () => void) {
       listeners.add(listener)

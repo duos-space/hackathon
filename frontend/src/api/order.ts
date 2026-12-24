@@ -17,12 +17,17 @@ export const session = z.object({
   accountId: id, offlineBinding: id, displayName: text, role: z.literal('user'), tripId: id.optional(),
   expiresAt: time, idleExpiresAt: time,
 })
-export const trip = z.object({
-  tripId: id, routeVersion: id, orderId: id.optional(), itinerary,
-  adventure: z.object({
-    stage: z.literal('revealed'), revision: z.int(), route: z.object({ destination: text }),
-  }),
+const selected = z.object({
+  stage: z.literal('revealed'), revision: z.int(), route: z.object({ destination: text }),
 })
+export const pricedTrip = z.object({
+  tripId: id, routeVersion: id, orderId: id.optional(), itinerary, gameOnly: z.never().optional(),
+})
+export const gameOnlyTrip = z.object({
+  tripId: id, routeVersion: id, gameOnly: z.literal(true), itinerary: z.never().optional(), orderId: z.never().optional(),
+})
+export const trip = pricedTrip.extend({ adventure: selected })
+export const gameOnlySelection = gameOnlyTrip.extend({ adventure: selected })
 export const travellers = z.object({
   items: z.array(z.object({ travellerId: id, demoProfileId: id, displayName: text, category })),
   nextCursor: text.optional(),
