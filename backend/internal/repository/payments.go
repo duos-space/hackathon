@@ -30,8 +30,8 @@ type Payment struct {
 
 func intent(ctx context.Context, tx *sql.Tx, s checkout.Snapshot) (any, error) {
 	id := newID()
-	_, err := tx.ExecContext(ctx, `INSERT INTO payments(payment_id,order_id,quote_version,amount_kopecks)
- VALUES(?,?,?,?)`, id, s.Trip.OrderID, s.Trip.Quote.Version, s.Trip.Quote.TotalKopecks)
+	_, err := tx.ExecContext(ctx, `INSERT INTO payments(payment_id,order_id,quote_version,amount_kopecks,creation_attempted)
+ VALUES(?,?,?,?,FALSE)`, id, s.Trip.OrderID, s.Trip.Quote.Version, s.Trip.Quote.TotalKopecks)
 	return id, err
 }
 
@@ -61,38 +61,60 @@ func (b Billing) Start(ctx context.Context, token [32]byte, key, id string, a ch
 	}
 	var result Payment
 	err = b.WithProfile(ctx, token, func(p Profile) error {
-		o, e := p.loadOrder(id)
-		if e != nil {
+		if _, e := p.loadOrder(id); e != nil {
 			return e
 		}
-		if e = scanPayment(p.tx.QueryRowContext(ctx, paymentFields+" WHERE payment_id=? AND order_id=?", paymentID, id), &result); e != nil {
-			return e
-		}
-		result.hideExpiredURL(o.Trip, p.games)
-		return nil
+		return scanPayment(p.tx.QueryRowContext(ctx, paymentFields+" WHERE payment_id=? AND order_id=?", paymentID, id), &result)
 	})
+	if err == nil {
+		err = b.addPaymentURL(ctx, token, id, &result)
+	}
 	return result, err
 }
 
-func (p *Payment) hideExpiredURL(t model.Trip, games Sessions) {
-	if p.URL != "" {
-		now := time.Now()
-		if !now.Before(issueDeadline(t, now, games.now())) {
-			p.URL = ""
-		}
-	}
-}
-
-const paymentFields = `SELECT payment_id,quote_version,amount_kopecks,status,IF(status='pending'
- AND NOT EXISTS(SELECT 1 FROM quotes q WHERE q.order_id=payments.order_id AND q.quote_version>payments.quote_version)
+const currentReservation = `NOT EXISTS(SELECT 1 FROM quotes q WHERE q.order_id=payments.order_id AND q.quote_version>payments.quote_version)
  AND EXISTS(SELECT 1 FROM checkout_holds h JOIN checkout_versions v USING(order_id)
  WHERE v.order_id=payments.order_id AND v.quote_version=payments.quote_version
- AND h.booking_id=v.snapshot->>'$.BookingID' AND h.state='held' AND h.deadline>UTC_TIMESTAMP(6)),
- COALESCE(checkout_url,''),'') FROM payments`
+ AND h.booking_id=v.snapshot->>'$.BookingID' AND h.state='held' AND h.deadline>UTC_TIMESTAMP(6))`
+
+// Снимки внутри транзакций никогда не содержат ссылку на форму.
+// Добавляем ее только после отдельной сверки поставщика перед ответом.
+const paymentFields = `SELECT payment_id,quote_version,amount_kopecks,status FROM payments`
 
 func scanPayment(row *sql.Row, p *Payment) error {
 	p.Currency = "RUB"
-	return row.Scan(&p.ID, &p.Version, &p.Amount, &p.Status, &p.URL)
+	return row.Scan(&p.ID, &p.Version, &p.Amount, &p.Status)
+}
+
+func (b Billing) addPaymentURL(ctx context.Context, token [32]byte, id string, payment *Payment) error {
+	if payment.Status != "pending" || b.Provider == nil {
+		return nil
+	}
+	approval := checkout.Approval{Version: payment.Version, Total: payment.Amount, Currency: payment.Currency}
+	// Срок фоновой сверки магазина не определяет актуальность брони.
+	o, err := b.verifyPayment(ctx, id, approval)
+	if err != nil {
+		return nil
+	}
+	return b.WithProfile(ctx, token, func(p Profile) error {
+		current, err := p.loadOrder(id)
+		if err != nil {
+			return err
+		}
+		if err := p.checkHolds(current, o, approval); err != nil {
+			if errors.Is(err, model.ErrQuoteChanged) {
+				return nil
+			}
+			return err
+		}
+		err = p.tx.QueryRowContext(ctx, `SELECT COALESCE(checkout_url,'') FROM payments
+ WHERE order_id=? AND payment_id=? AND quote_version=? AND status='pending' AND provider_id IS NOT NULL FOR SHARE`,
+			id, payment.ID, payment.Version).Scan(&payment.URL)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return err
+	})
 }
 
 type operation struct {
@@ -130,6 +152,9 @@ func (b Billing) sync(ctx context.Context, key string, refund bool) error {
 	if op.verified {
 		return b.decide(ctx, op)
 	}
+	if !refund && op.ProviderID == "" {
+		return b.createOrRecover(ctx, op)
+	}
 	if op.expired && op.ProviderID == "" {
 		return b.transfer(ctx, op, "unknown_operation")
 	}
@@ -139,6 +164,98 @@ func (b Billing) sync(ctx context.Context, key string, refund bool) error {
 	}
 	if refund {
 		return b.saveRefund(ctx, op, result)
+	}
+	// Найденная у провайдера операция может все еще ожидать оплату,
+	// хотя у поставщика уже нет мест. Не возвращаем даже сохраненную ссылку.
+	if result.Status == "pending" && b.checkReservation(ctx, op) != nil {
+		result = payments.Result{ID: result.ID, Status: "checking"}
+	}
+	return b.savePayment(ctx, op, result)
+}
+
+func (b Billing) checkReservation(ctx context.Context, op operation) error {
+	approval := checkout.Approval{Version: op.Version, Total: op.Amount, Currency: "RUB"}
+	o, err := b.verifyPayment(ctx, op.OrderID, approval)
+	if err != nil {
+		return err
+	}
+	tx, err := b.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	p, current, err := b.payingOrder(ctx, tx, op.OrderID)
+	if err != nil {
+		return err
+	}
+	return p.checkHolds(current, o, approval)
+}
+
+func (p Profile) checkHolds(current, o order, approval checkout.Approval) error {
+	if current.OrderStatus != "paying" || current.BookingID != o.BookingID || !current.Matches(approval) {
+		return model.ErrQuoteChanged
+	}
+	now := time.Now()
+	if !now.Before(issueDeadline(current.Trip, now, p.games.now())) {
+		return model.ErrQuoteChanged
+	}
+	return p.lockHolds(current)
+}
+
+// До POST фиксируем попытку отдельно от намерения. После перезапуска
+// отказ повторного запроса уже не доказывает отсутствие первого платежа.
+func (b Billing) createOrRecover(ctx context.Context, op operation) error {
+	var attempted, current bool
+	var created time.Time
+	err := b.DB.QueryRowContext(ctx, `SELECT creation_attempted,created_at,`+currentReservation+`
+ FROM payments WHERE payment_id=? AND provider_id IS NULL AND status='checking'`, op.Key).Scan(&attempted, &created, &current)
+	if err != nil {
+		return err
+	}
+	if !attempted && (!current || op.expired) {
+		return b.savePayment(ctx, op, payments.Result{Status: "canceled"})
+	}
+	if op.expired {
+		return b.transfer(ctx, op, "unknown_operation")
+	}
+	var check error
+	if current {
+		check = b.checkReservation(ctx, op)
+	}
+	if !attempted && check != nil {
+		if errors.Is(check, model.ErrQuoteChanged) {
+			return b.savePayment(ctx, op, payments.Result{Status: "canceled"})
+		}
+		// Магазин еще не вызывали. Оставляем creation_attempted=FALSE и
+		// повторяем проверку после истечения текущей аренды задания.
+		return nil
+	}
+	if !current || check != nil {
+		// Повтор POST мог бы впервые создать платеж по недействительной брони.
+		// Из списка берем только ID для последующего прямого GET.
+		id, err := b.Provider.FindPayment(ctx, op.Operation, created)
+		if err != nil || id == "" {
+			_, err = b.DB.ExecContext(ctx, `UPDATE payments SET next_check=UTC_TIMESTAMP(6)+INTERVAL 5 MINUTE
+ WHERE payment_id=? AND provider_id IS NULL AND status='checking' AND next_check IS NOT NULL`, op.Key)
+			return err
+		}
+		return b.savePayment(ctx, op, payments.Result{ID: id, Status: "checking"})
+	}
+	if !attempted {
+		res, err := b.DB.ExecContext(ctx, `UPDATE payments SET creation_attempted=TRUE
+ WHERE payment_id=? AND creation_attempted=FALSE AND provider_id IS NULL AND status='checking' AND `+currentReservation, op.Key)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil || n != 1 {
+			return err
+		}
+	}
+	result, err := b.Provider.Sync(ctx, op.Operation)
+	if !attempted && errors.Is(err, payments.ErrCreationRejected) {
+		result = payments.Result{Status: "canceled"}
+	} else if err != nil || result.ID == "" {
+		result = payments.Result{}
 	}
 	return b.savePayment(ctx, op, result)
 }
@@ -297,7 +414,7 @@ func (b Billing) transfer(ctx context.Context, op operation, status string) erro
 		return err
 	}
 	defer tx.Rollback()
-	// Сбой запроса и истечение окна повторов относятся к одному возврату.
+	// Не создаем второе обращение по тому же возврату при остановке повторов.
 	reason := status
 	if op.PaymentID != "" && status == "unknown_operation" {
 		reason = "refund_unconfirmed"

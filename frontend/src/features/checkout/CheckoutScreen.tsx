@@ -15,7 +15,7 @@ import { Passengers, type PassengerChoice } from './Passengers'
 import type { CheckoutDraft } from './checkoutDraft'
 import { Services } from './Services'
 import { Summary } from './Summary'
-import { canPay, date, paymentUrl, price } from './rules'
+import { canPay, date, paymentUrl, price, resumePaymentUrl } from './rules'
 import './checkout.css'
 
 type Props = {
@@ -218,6 +218,34 @@ export function CheckoutScreen({ page, session, checkoutDraft, generation, envel
     return readCheckout(selection, signal, state)
   }
 
+  async function resumePayment(signal: AbortSignal) {
+    if (!order?.payment || !owner || !state?.bound) throw new Error()
+    // Проверяем текущую привязку без подстановки поездки из прежней сессии.
+    const fresh = await readCheckout(selection, signal)
+    signal.throwIfAborted()
+    if (!navigator.onLine) throw new Error()
+    const now = Date.now()
+    if (!fresh.owner || deadline(fresh.owner, currentSession.current) <= now) return fresh
+    if ('gameOnly' in fresh || !sameSession(owner, fresh.owner) ||
+        (currentSession.current && !sameSession(currentSession.current, fresh.owner))) {
+      throw new CheckoutError(409, 'Изменилась активная поездка или сессия.')
+    }
+    const next = fresh.order
+    if (fresh.owner.tripId !== order.tripId ||
+        fresh.bound?.routeVersion !== state.bound.routeVersion || next?.orderId !== order.orderId) {
+      throw new CheckoutError(409, 'Изменилась активная поездка.')
+    }
+    if (next.payment?.status !== 'pending') return fresh
+    if (next.payment.paymentId !== order.payment.paymentId || next.quote.version !== order.quote.version ||
+        next.quote.totalKopecks !== order.quote.totalKopecks) {
+      throw new CheckoutError(409, 'Изменились условия оплаты.')
+    }
+    const url = resumePaymentUrl(next, fresh.route, now)
+    if (!url) return fresh
+    setStale(true)
+    window.location.assign(url)
+  }
+
   const disabled = busy || blocked || stale
   const route = !suspended && state?.route
   if (!suspended && view && 'gameOnly' in view && !stale) {
@@ -270,7 +298,8 @@ export function CheckoutScreen({ page, session, checkoutDraft, generation, envel
           </div>
           <div ref={summary} tabIndex={-1}>
             {order ? <>
-              <Summary key={[snapshot, editing].join(':')} order={order} route={route} onPay={() => void run(payment)} onStart={onStart}
+              <Summary key={[snapshot, editing].join(':')} order={order} route={route} onPay={() => void run(payment)}
+                onResume={() => void run(resumePayment)} onStart={onStart}
                 onDiscard={editing ? () => { setMessage(''); replace(state) } : undefined} />
               {state.options && <Passengers route={route} options={state.options} draft={draft} onEdit={setDraft}
                 onRefresh={consents => void run(signal => changeOrder(state, 'refresh', { consents }, signal))} />}

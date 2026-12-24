@@ -99,6 +99,11 @@ export const order = z.object({
 })
 
 export type Order = z.infer<typeof order>
+export function editableOrder(value: Order) {
+  return (value.status === 'draft' || value.status === 'reserved') && value.paidKopecks === 0 &&
+    (!value.payment || value.payment.status === 'failed')
+}
+
 export type Payment = z.infer<typeof payment>
 export type Itinerary = z.infer<typeof itinerary>
 export type DocumentInfo = Order['documents'][number]

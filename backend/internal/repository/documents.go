@@ -13,9 +13,9 @@ import (
 
 // CheckedOrder проверяет права и до сверки с поставщиком, и после нее.
 // Оригинал требует отдельного допуска даже при наличии доступа к карточке.
-func (c Checkout) CheckedOrder(ctx context.Context, token [32]byte, id, document string, version int) (any, error) {
+func (b Billing) CheckedOrder(ctx context.Context, token [32]byte, id, document string, version int) (any, error) {
 	for attempt := 0; attempt < 2; attempt++ {
-		result, err := c.readChecked(ctx, token, id, document, version)
+		result, err := b.readChecked(ctx, token, id, document, version)
 		if !errors.Is(err, model.ErrRevisionConflict) {
 			return result, err
 		}
@@ -23,11 +23,13 @@ func (c Checkout) CheckedOrder(ctx context.Context, token [32]byte, id, document
 	return nil, inventory.ErrUnavailable
 }
 
-func (c Checkout) readChecked(ctx context.Context, token [32]byte, id, document string, version int) (any, error) {
+func (b Billing) readChecked(ctx context.Context, token [32]byte, id, document string, version int) (any, error) {
+	var ownerView bool
 	var q *probe
 	var result any
 	withOrder := func(run func(Profile, order) error) error {
-		_, err := c.WithSession(ctx, token, func(tx *sql.Tx, s *model.AccountSession) error {
+		_, err := b.WithSession(ctx, token, func(tx *sql.Tx, s *model.AccountSession) error {
+			ownerView = s.Role == "user" && document == ""
 			owner := s.AccountID
 			if s.Role != "user" {
 				if !Allowed(*s, "view") || document != "" && !Allowed(*s, "protected") {
@@ -41,7 +43,7 @@ func (c Checkout) readChecked(ctx context.Context, token [32]byte, id, document 
 					return err
 				}
 			}
-			p := Profile{ctx: ctx, tx: tx, owner: owner, games: c.Games}
+			p := Profile{ctx: ctx, tx: tx, owner: owner, games: b.Games}
 			o, err := p.loadOrder(id)
 			if err != nil {
 				return err
@@ -74,7 +76,7 @@ func (c Checkout) readChecked(ctx context.Context, token [32]byte, id, document 
 		return nil, err
 	}
 	if q != nil {
-		q.lookup(ctx, c.Supplier)
+		q.lookup(ctx, b.Supplier)
 		err = withOrder(func(p Profile, o order) error {
 			check, err := p.inspect(o, q)
 			if err != nil {
@@ -99,6 +101,9 @@ func (c Checkout) readChecked(ctx context.Context, token [32]byte, id, document 
 	}
 	if document != "" && result == nil {
 		return nil, model.ErrForbidden
+	}
+	if ownerView {
+		return b.withPaymentURL(ctx, token, result.(map[string]any))
 	}
 	return result, nil
 }
