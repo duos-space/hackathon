@@ -1,5 +1,6 @@
 """Проверка сборки маршрутов без доступа к облаку."""
 
+import json
 from pathlib import Path
 import sys
 import unittest
@@ -26,6 +27,22 @@ class Gateway(unittest.TestCase):
                      "X-Adventure-Generation", "Idempotency-Key"):
             self.assertIn(f"name: {name}, in: header, required: false", http)
             self.assertEqual(http.count(f"{name}: '{{{name}}}'"), 1)
+
+    def test_generation_limit_before_http_integration(self):
+        spec = render("vm.example.org", "a" * 64, "b" * 64)
+        http = spec.split("  /{path+}:")[1]
+        self.assertIn("x-yc-apigateway-validator:", http)
+        self.assertIn("validateRequestParameters: true", http)
+        self.assertIn("name: X-Adventure-Generation, in: header, required: false, "
+                      "schema: {type: string, maxLength: 43}", http)
+        handler = http.split("validationErrorHandler:")[1].split("      parameters:")[0]
+        self.assertIn("statusCode: 409", handler)
+        self.assertIn("type: dummy", handler)
+        self.assertIn("http_code: 200", handler)
+        response = handler.split("application/json: '")[1].split("'")[0]
+        self.assertEqual(json.loads(response)["code"], "revision_conflict")
+        headers = http.split("        headers:")[1].split("        omitEmptyHeaders:")[0]
+        self.assertNotIn("*", headers)
 
     def test_invalid_settings(self):
         for host, key in (("nomads.devs.li", "b" * 64), ("vm.example.org", ""),
