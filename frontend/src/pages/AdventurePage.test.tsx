@@ -1,3 +1,4 @@
+import { guestFetch } from '@/test/guest'
 import { StrictMode } from 'react'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -13,12 +14,12 @@ beforeEach(() => {
 })
 
 function open(state: object) {
-  const request = vi.fn(async (url: string, options?: RequestInit) => {
+  const request = vi.fn<typeof fetch>(async (url, options) => {
     if (options?.method === 'GET' && url === '/api/v1/adventure/itinerary?revision=2') return Response.json(itinerary)
     if (url === '/api/v1/session') return new Response(null, { status: 401 })
     throw new Error('Неожиданный запрос ' + url)
   }).mockResolvedValueOnce(readResponse(state))
-  vi.stubGlobal('fetch', request)
+  guestFetch(request)
   render(<StrictMode><App /></StrictMode>)
   return request
 }

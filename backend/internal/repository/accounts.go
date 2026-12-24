@@ -104,10 +104,17 @@ func (a Accounts) Session(ctx context.Context, token [32]byte) (model.AccountSes
 // После переноса игры в другой браузер старый вход теряет эту привязку.
 func (a Accounts) SessionForGame(ctx context.Context, token, guest [32]byte) (model.AccountSession, error) {
 	return a.WithSession(ctx, token, func(tx *sql.Tx, s *model.AccountSession) error {
-		return tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT t.id FROM account_sessions a
+		return loadSessionTrip(ctx, tx, s, token, guest)
+	})
+}
+
+func loadSessionTrip(ctx context.Context, tx *sql.Tx, s *model.AccountSession, token, guest [32]byte) error {
+	if guest == ([32]byte{}) {
+		return nil
+	}
+	return tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT t.id FROM account_sessions a
  JOIN account_trips t ON t.id=a.trip_id AND t.account_id=a.account_id
  WHERE a.token_hash=? AND t.account_id=? AND t.session_hash=?),'')`, token[:], s.AccountID, guest[:]).Scan(&s.TripID)
-	})
 }
 
 type SessionAction func(*sql.Tx, *model.AccountSession) error
@@ -143,7 +150,7 @@ func (a Accounts) WithStaffAccess(ctx context.Context, token [32]byte, permissio
 	return err
 }
 
-func (a Accounts) Activity(ctx context.Context, token [32]byte) (model.AccountSession, error) {
+func (a Accounts) Activity(ctx context.Context, token, guest [32]byte) (model.AccountSession, error) {
 	return a.WithSession(ctx, token, func(tx *sql.Tx, s *model.AccountSession) error {
 		now := time.Now().UTC().Truncate(time.Microsecond)
 		if !s.Active(now) {
@@ -151,7 +158,10 @@ func (a Accounts) Activity(ctx context.Context, token [32]byte) (model.AccountSe
 		}
 		s.Extend(now, a.limits(s.Role).Idle)
 		_, err := tx.ExecContext(ctx, "UPDATE account_sessions SET idle_expires_at=? WHERE token_hash=?", s.IdleExpiresAt, token[:])
-		return err
+		if err != nil {
+			return err
+		}
+		return loadSessionTrip(ctx, tx, s, token, guest)
 	})
 }
 

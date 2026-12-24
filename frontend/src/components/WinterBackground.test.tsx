@@ -1,3 +1,4 @@
+import { guestFetch } from '@/test/guest'
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 import { App } from '@/App'
@@ -136,7 +137,7 @@ it('при сокращении движения загружает только
 it('сохраняет фокус, бюджет и состояние анкеты при смене фона', async () => {
   vi.useFakeTimers()
   const request = vi.fn().mockResolvedValueOnce(readResponse(form))
-  vi.stubGlobal('fetch', request)
+  guestFetch(request)
   window.history.replaceState(null, '', '/?search')
   try {
     await act(async () => { render(<App />) })
@@ -157,7 +158,7 @@ it('сохраняет фокус, бюджет и состояние анкет
 })
 
 it.each(['travelling', 'finished'] as const)('оставляет статичный фон на этапе %s', async stage => {
-  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(readResponse(journey(stage, 5))))
+  guestFetch(vi.fn().mockResolvedValueOnce(readResponse(journey(stage, 5))))
   window.history.replaceState(null, '', '/?search')
   try {
     await act(async () => { render(<App />) })
