@@ -4,8 +4,10 @@ import { activate, api, button, catalog, cities, search, snapshot, test } from '
 test('TC-01. Даты и нулевые значения не отправляются', async ({ page }) => {
   const requests = []
   page.on('request', req => { if (req.url().endsWith(api + '/search')) requests.push(req.method()) })
+  const start = Date.parse(catalog.demo.dateFrom)
+  const day = offset => new Date(start + offset * 86_400_000).toISOString().slice(0, 10)
   for (const [field, value, invalid] of [
-    ['dateTo', '2026-12-23', 'dateTo'], ['dateTo', '2026-12-25', 'durationDays'],
+    ['dateTo', day(-1), 'dateTo'], ['dateTo', day(catalog.demo.durationDays - 2), 'durationDays'],
     ...['durationDays', 'budgetRub', 'maxTravelMinutes', 'adults'].map(id => [id, '0', id]),
   ]) {
     await page.locator('#' + field).fill(value)
