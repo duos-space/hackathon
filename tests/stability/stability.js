@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process'
+import { devNull } from 'node:os'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { createServer } from 'node:net'
@@ -22,11 +23,15 @@ async function localStack() {
   const project = 'stability-' + randomUUID()
   const env = {
     ...process.env, PORT: String(port), DB_PORT: '0', DB_TLS: 'false',
+    SUPPLIER_URL: '', SUPPLIER_TOKEN: '', TRIP_GATEWAY_KEY: '',
+    TWILIO_TEST_ACCOUNT_SID: '', TWILIO_TEST_AUTH_TOKEN: '',
+    YOOKASSA_SHOP_ID: '', YOOKASSA_SECRET_KEY: '', YOOKASSA_RETURN_URL: '',
     DB_NAME: 'stability', DB_USER: 'player', DB_PASSWORD: randomBytes(24).toString('hex'),
     MYSQL_ROOT_PASSWORD: randomBytes(24).toString('hex'),
   }
+  const network = env.STABILITY_SUBNET ? ['-f', 'tests/stability/subnet.yaml'] : []
   const compose = (...args) => execFileSync('docker',
-    ['compose', '-p', project, '-f', 'compose.yaml', '--profile', 'demo', ...args],
+    ['compose', '--env-file', devNull, '-p', project, '-f', 'compose.yaml', ...network, '--profile', 'demo', ...args],
     { env, cwd: resolve(import.meta.dirname, '../..'), encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] })
   async function ready() {
     await expect.poll(async () => {
@@ -81,7 +86,7 @@ async function begin(player, index, round) {
   await button(page, 'Заполнить демоанкету').click()
   await expect(page.getByLabel('Начало поездки')).toHaveValue(catalog.demo.dateFrom)
   await expect(page.getByLabel('Конец поездки')).toHaveValue(catalog.demo.dateTo)
-  const route = await reveal(page, index)
+  const route = await reveal(page, index, ['early', 'reduced', 'restore'][round - 1])
   const started = await request(page, '/start', () => button(page, 'Начать путешествие').click())
   expect(started).toMatchObject({ stage: 'travelling', position: 0, passport: [], route: { destination: route.destination } })
   await expect(map(page)).toBeVisible()
@@ -221,7 +226,7 @@ test('Два профиля, шесть поездок, потеря ответ�
   const stack = await localStack()
   const { compose, ready, origin } = stack
   try {
-    compose('build', 'app')
+    compose('build', '--build-arg', 'VITE_MODE=game-demo', 'app')
     compose('up', '-d', '--wait', '--wait-timeout', '180', 'db')
     compose('run', '--rm', 'migrate')
     compose('up', '-d', '--no-build', 'app')

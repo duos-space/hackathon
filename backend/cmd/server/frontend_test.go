@@ -3,6 +3,7 @@ package main
 import (
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -66,5 +67,41 @@ func TestFrontendPreservesUnavailable(t *testing.T) {
 		if w.Code != 503 || w.Body.String() != `{"code":"unavailable"}` || w.Header().Get("Content-Type") != "application/json" {
 			t.Errorf("%s: %d %q", target, w.Code, w.Body)
 		}
+	}
+}
+
+func TestFrontendBrowserPolicy(t *testing.T) {
+	h := withFrontend(routes(nil, nil), fstest.MapFS{
+		"index.html":      {Data: []byte("<html>demo</html>")},
+		"offline-sw.js":   {Data: []byte("self.clients.claim()")},
+		"assets/app.js":   {Data: []byte("app()")},
+		"postcards/p.svg": {Data: []byte("<svg/>")},
+	})
+	for _, target := range []string{"/?search", "/trip/1", "/offline-sw.js", "/assets/app.js", "/postcards/p.svg"} {
+		t.Run(target, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, httptest.NewRequest("GET", target, nil))
+			if w.Code != http.StatusOK || w.Header().Get("X-Content-Type-Options") != "nosniff" {
+				t.Fatalf("статус %d, заголовки %v", w.Code, w.Header())
+			}
+			if target == "/assets/app.js" || target == "/postcards/p.svg" {
+				return
+			}
+			if w.Header().Get("Cache-Control") != "no-cache" {
+				t.Error("оболочка должна проверять обновления")
+			}
+			if target == "/offline-sw.js" {
+				return
+			}
+			if w.Header().Get("Referrer-Policy") != "no-referrer" || w.Header().Get("X-Frame-Options") != "DENY" {
+				t.Error("нет защиты адреса страницы или запрета встраивания")
+			}
+			csp := strings.Split(w.Header().Get("Content-Security-Policy"), "; ")
+			for _, directive := range []string{"default-src 'self'", "script-src 'self'", "base-uri 'none'", "object-src 'none'", "frame-ancestors 'none'", "frame-src 'self' blob:", "form-action 'self'"} {
+				if !slices.Contains(csp, directive) {
+					t.Errorf("отсутствует директива %q", directive)
+				}
+			}
+		})
 	}
 }
