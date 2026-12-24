@@ -5,6 +5,8 @@ umask 077
 cd "$(dirname "$0")/.."
 ROOT=$PWD
 tmp=$(mktemp -d)
+# Удаляем временные ключи и при ошибках до запуска Compose.
+trap 'rm -rf "$tmp"' EXIT
 project="nomadstest$(openssl rand -hex 6)"
 export APP_IMAGE=nomads-26-app:local MIGRATION_IMAGE=nomads-26-migrate:local
 export DB_NETWORK="${project}_db" SECRETS_DIR="$tmp" ORIGIN_HOST=localhost
@@ -72,9 +74,11 @@ select_database() {
 select_database game
 docker network create "$DB_NETWORK" >/dev/null
 cleanup() {
-  compose down -v
-  docker network rm "$DB_NETWORK" >/dev/null
+  local status=$?
+  compose down -v || status=1
+  docker network rm "$DB_NETWORK" >/dev/null || status=1
   rm -rf "$tmp"
+  exit "$status"
 }
 trap cleanup EXIT
 compose up -d --wait --wait-timeout 150 db
@@ -134,6 +138,11 @@ api() {
 }
 api "$base/health" | jq -e '.status == "ok"'
 api "$base/" | grep -q '/assets/'
+grep -iq "^Content-Security-Policy: .*frame-ancestors 'none'" "$tmp/response"
+grep -iq '^X-Frame-Options: DENY' "$tmp/response"
+grep -iq '^Cache-Control: no-cache' "$tmp/response"
+grep -iq '^X-Content-Type-Options: nosniff' "$tmp/response"
+[[ $(docker inspect -f '{{.HostConfig.RestartPolicy.Name}}' "$(compose ps -q app)") == unless-stopped ]]
 api -c "$tmp/cookies" "$endpoint" | jq -e '.stage == "form"'
 grep -iq '^Set-Cookie: adventure_session=.*HttpOnly.*Secure' "$tmp/response"
 grep -i '^X-Adventure-Generation:' "$tmp/response" > "$tmp/generation"
