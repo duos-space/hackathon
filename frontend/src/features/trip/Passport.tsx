@@ -15,7 +15,7 @@ function isPostcardPath(path: string) {
     parts.every(part => part !== '' && part !== '.' && part !== '..')
 }
 
-function PostcardImage({ path }: { path: string }) {
+export function PostcardImage({ path }: { path: string }) {
   const [failed, setFailed] = useState(false)
   // Изображения поставляются вместе с приложением, без сторонних запросов.
   if (failed || !isPostcardPath(path)) {

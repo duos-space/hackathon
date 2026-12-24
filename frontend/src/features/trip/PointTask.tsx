@@ -1,8 +1,9 @@
 import { useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
-import { ArrowDown, ArrowUp, MailCheck, RotateCcw } from 'lucide-react'
+import { ArrowDown, ArrowUp, RotateCcw } from 'lucide-react'
 import { Dialog } from 'radix-ui'
 import type { Postcard, Task } from '@/api/adventure'
 import { Button } from '@/components/ui/button'
+import { PostcardImage } from './Passport'
 
 type Props = {
   task: Task
@@ -137,11 +138,13 @@ export function PointTask({ task, card, blocked, answering, error, onEdit, recov
       </fieldset>
       <div role="status">
         {card ? (
-          <div className="mt-4 flex items-center gap-3 rounded-2xl bg-emerald-50 p-4 text-emerald-900">
-            <MailCheck className="shrink-0" size={32} aria-hidden="true" />
+          <div className="mt-4 flex items-center gap-3 rounded-2xl bg-emerald-50 p-3 text-emerald-900 sm:gap-4">
+            <div className="w-2/5 shrink-0 overflow-hidden rounded-lg shadow-sm">
+              <PostcardImage key={card.imagePath} path={card.imagePath} />
+            </div>
             <div>
-              <strong>Верно! Открытка в паспорте</strong>
-              <p>{card.title}</p>
+              <strong className="block leading-tight">Верно! Открытка в паспорте</strong>
+              <p className="mt-1 text-sm">{card.title}</p>
             </div>
           </div>
         ) : result === 'incorrect' && !error && !recovery && !answering && (

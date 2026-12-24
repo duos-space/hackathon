@@ -52,6 +52,17 @@ it('показывает пять закрытых точек и ждет под
   expect(stops().getByRole('button', { name: /Утренний перрон/ })).toHaveAttribute('aria-current', 'step')
 })
 
+it('отличает собранную открытку от пропущенного задания после восстановления', async () => {
+  await open(travelling)
+  const buttons = stops().getAllByRole('button')
+  expect(buttons[0]).toHaveAccessibleName(/Пройдена.*Открытка получена/)
+  expect(buttons[1]).toHaveAccessibleName(/Пройдена.*Открыть историю и задание/)
+  expect(buttons[2]).toHaveAccessibleName(/Текущая остановка.*Открыть историю и задание/)
+  expect(buttons[2]).toHaveAttribute('aria-current', 'step')
+  expect(buttons[3]).toHaveAccessibleName(/Закрыта/)
+  expect(stops().getAllByText('Открытка получена')).toHaveLength(1)
+})
+
 it('для неизвестного каталога сохраняет схему по долям изображения без ложной атрибуции', async () => {
   const points = started.route.points.map(point => ({ ...point, pointId: 'other-' + point.pointId }))
   await open({ ...started, route: { ...started.route, points } })

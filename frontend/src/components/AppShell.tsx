@@ -62,8 +62,8 @@ export function AppShell({ children, account, showBackground, onAboutChange }: P
   const main = useRef<HTMLElement>(null)
   return (
     <div className="flex min-h-svh flex-col">
-      <header className="flex items-center justify-between gap-2 px-4 py-[clamp(0.5rem,3.5svh,1.75rem)] sm:px-[5vw]">
-        <div className="flex items-center gap-2.5 text-base font-bold tracking-tight sm:gap-3 sm:text-2xl">
+      <header className="flex items-center justify-between gap-2 px-4 py-4 max-[24rem]:px-2 sm:px-[5vw] sm:py-[clamp(1rem,3svh,1.375rem)]">
+        <div className="flex items-center gap-2.5 text-base leading-tight font-bold tracking-tight max-[24rem]:gap-1.5 max-[24rem]:text-sm sm:gap-3 sm:text-2xl">
           <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-primary text-primary-foreground sm:size-11">
             <TrainFront className="size-6 sm:size-7" strokeWidth={2.3} aria-hidden="true" />
           </span>

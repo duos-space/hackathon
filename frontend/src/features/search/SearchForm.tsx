@@ -153,7 +153,7 @@ export function SearchForm({ data, initial, busy, blocked, onSearch }: Props) {
       onChange={event => clearError(event.target)}>
       <div className="trip-intro">
         <h1 tabIndex={-1}>Куда поедем?</h1>
-        <p>Расскажите о поездке. Мы подберем до трех направлений и спрячем их в конвертах.</p>
+        <p>Укажите даты и бюджет. Подберем до трех направлений и спрячем их в конвертах.</p>
         {hasDemo(data) && (
           <Button type="button" variant="outline" size="sm" disabled={disabled}
             onClick={() => { setErrors({}); setDemo(value => value + 1) }}>
@@ -212,9 +212,10 @@ export function SearchForm({ data, initial, busy, blocked, onSearch }: Props) {
               initial={values?.visitedCityIds ?? []} error={errors.visitedCityIds} />
           </div>
         </fieldset>
-        <Button type="submit" className="mt-5 w-full" disabled={disabled}>
-          {busy ? <Compass aria-hidden="true" className="animate-spin" /> : <ArrowRight aria-hidden="true" />}
-          {busy ? 'Ищем направления' : 'Найти направления'}
+        <Button type="submit" className="mt-5 w-full max-sm:px-3 max-sm:text-base" disabled={disabled}>
+          {busy
+            ? <><Compass aria-hidden="true" className="animate-spin" /> Ищем направления</>
+            : <>Найти направления <ArrowRight aria-hidden="true" /></>}
         </Button>
       </div>
     </form>

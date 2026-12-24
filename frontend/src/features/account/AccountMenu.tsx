@@ -113,7 +113,7 @@ export function AccountMenu({ account }: { account: Account }) {
   return (
     <Dialog.Root open={open} onOpenChange={show => navigate(show ? '/account' : '')}>
       <Dialog.Trigger asChild>
-        <Button size="sm" aria-label="Аккаунт" className="gap-2 px-3 sm:px-5">
+        <Button variant="outline" size="sm" aria-label="Аккаунт" className="gap-2 bg-[#142451] px-3 sm:px-5">
           <CircleUserRound size={20} aria-hidden="true" /><span className="max-sm:sr-only">Аккаунт</span>
         </Button>
       </Dialog.Trigger>
