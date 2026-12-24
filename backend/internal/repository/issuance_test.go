@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/duos-space/hackathon/backend/internal/checkout"
+	"github.com/duos-space/hackathon/backend/internal/inventory"
 	"github.com/duos-space/hackathon/backend/internal/model"
 )
 
@@ -84,5 +85,25 @@ func TestContactDeadline(t *testing.T) {
 	q.contact(t.Context(), j, "check", "")
 	if !supplier.deadline.After(time.Now()) {
 		t.Fatal("проверка прежней операции недоступна после срока выписки")
+	}
+}
+
+type consumedIssuer struct{ number string }
+
+func (s consumedIssuer) IssueService(context.Context, model.Trip, string, string, string, string, string) (string, error) {
+	return "", &inventory.FullUse{Number: s.number}
+}
+
+func TestContactAfterFullUse(t *testing.T) {
+	for _, tc := range []struct {
+		id, number, result string
+		used               int
+	}{{"ticket-slot-1", "ticket-1", "confirmed", 2}, {"hotel", "voucher-1", "confirmed", 0}, {"hotel", "", "unknown", 0}} {
+		j := issueJob{service: tc.id, snapshot: &checkout.Snapshot{Trip: model.Trip{Segments: make([]model.Segment, 2)}}}
+		q := Issuance{Supplier: consumedIssuer{tc.number}}
+		ticket, result := q.contact(t.Context(), j, "check", "")
+		if result != tc.result || ticket.number != tc.number || ticket.consumed != (tc.result == "confirmed") || ticket.used != tc.used {
+			t.Errorf("сверка %s: %+v, %s", tc.id, ticket, result)
+		}
 	}
 }

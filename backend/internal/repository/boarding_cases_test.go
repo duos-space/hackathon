@@ -36,9 +36,12 @@ func TestBoardingCaseDeadline(t *testing.T) {
 				"ticket-slot-1": {Status: "issued", Verification: tc.verification, UsedSegments: []bool{tc.used, false}},
 				"ticket-slot-2": {Status: "cancelled", Verification: "pending"},
 			}}
-			got, immediate := boardingDeadline(trip, check)
-			if !got.Equal(tc.want) || got.Location() != time.UTC || immediate != tc.immediate {
-				t.Fatalf("срок %s, немедленно %t, ожидался %s, немедленно %t", got, immediate, tc.want, tc.immediate)
+			for _, offset := range []time.Duration{-72 * time.Hour, 0, 72 * time.Hour} {
+				got, immediate := boardingDeadline(trip, check, tc.now.Add(offset))
+				want := tc.want.Add(offset)
+				if !got.Equal(want) || got.Location() != time.UTC || immediate != tc.immediate {
+					t.Fatalf("срок %s, немедленно %t, ожидался %s, немедленно %t", got, immediate, want, tc.immediate)
+				}
 			}
 		})
 	}

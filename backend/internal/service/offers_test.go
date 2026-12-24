@@ -7,7 +7,9 @@ import (
 	"reflect"
 	"slices"
 	"strconv"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/duos-space/hackathon/backend/internal/catalog"
 	"github.com/duos-space/hackathon/backend/internal/catalog/testdata"
@@ -229,5 +231,36 @@ func TestShortCityCodes(t *testing.T) {
 	addCodes("ghijklmnopqrstuvwxyz-_")
 	if c, err := catalog.Load(testdata.Files(t, d), public); err == nil || c.Ready() {
 		t.Fatal("каталог без допустимых идентификаторов не должен пройти загрузку")
+	}
+}
+
+func TestSearchRequestsRoutesInParallel(t *testing.T) {
+	game, session, query := setupSearch(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	var calls atomic.Int32
+	allStarted := make(chan struct{})
+	game.Inventory = func(ctx context.Context, id string) ([]inventory.Option, error) {
+		if calls.Add(1) == 3 {
+			close(allStarted)
+		}
+		select {
+		case <-allStarted:
+			return inventory.Demo(ctx, id)
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	query.Mood = "festive"
+	state, err := game.Search(ctx, session, query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var routes []string
+	for _, e := range state.Selection.Envelopes {
+		routes = append(routes, e.Trip.RouteID)
+	}
+	if calls.Load() != 3 || !slices.Equal(routes, []string{"rail-east", "rail-north", "rail-south"}) {
+		t.Fatalf("запросов %d, порядок %v", calls.Load(), routes)
 	}
 }

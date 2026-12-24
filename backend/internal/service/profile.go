@@ -56,31 +56,9 @@ type TripView struct {
 	Adventure View           `json:"adventure"`
 	Itinerary *DemoItinerary `json:"itinerary,omitempty"`
 	GameOnly  bool           `json:"gameOnly,omitempty"`
-	Map       RouteMap       `json:"map"`
+	Map       model.RouteMap `json:"map"`
 	Sequence  int            `json:"sequence"`
 	UpdatedAt string         `json:"updatedAt"`
-}
-
-type Coordinate struct {
-	Lat float64 `json:"lat"`
-	Lon float64 `json:"lon"`
-}
-
-type MapPoint struct {
-	ID string `json:"pointId"`
-	Coordinate
-}
-
-type RouteMap struct {
-	Points []MapPoint   `json:"points"`
-	Line   []Coordinate `json:"line"`
-}
-
-// Схематические координаты демостенда, отдельно от x/y игровой иллюстрации.
-var demoPoints = map[string]Coordinate{
-	"p1": {56.31, 38.13}, "p2": {56.39, 38.72}, "p3": {57.18, 39.41}, "p4": {57.30, 39.54}, "p5": {57.63, 39.89},
-	"t1": {55.43, 37.55}, "t2": {55.15, 37.48}, "t3": {54.92, 37.41}, "t4": {54.73, 37.40}, "t5": {54.19, 37.62},
-	"v1": {55.76, 37.86}, "v2": {55.78, 38.65}, "v3": {55.81, 38.97}, "v4": {55.93, 39.46}, "v5": {56.13, 40.41},
 }
 
 type DemoItinerary struct {
@@ -107,20 +85,11 @@ type DemoLeg struct {
 func (a Adventure) TripSnapshot(t model.SavedTrip) (TripView, error) {
 	s := t.Session
 	v, err := a.View(s)
-	if err != nil || v.Route == nil {
+	if err != nil || v.Route == nil || v.Map == nil {
 		return TripView{}, model.ErrInvalidState
 	}
-	route := RouteMap{Line: []Coordinate{{55.77, 37.65}}}
-	for _, p := range v.Route.Points {
-		coord, ok := demoPoints[p.PointID]
-		if !ok {
-			return TripView{}, model.ErrInvalidState
-		}
-		route.Points = append(route.Points, MapPoint{p.PointID, coord})
-		route.Line = append(route.Line, coord)
-	}
 	view := TripView{ID: t.ID, Version: s.CatalogVersion, Adventure: v, OrderID: t.OrderID,
-		Map: route, Sequence: v.Position, UpdatedAt: t.UpdatedAt}
+		Map: *v.Map, Sequence: v.Position, UpdatedAt: t.UpdatedAt}
 	// Старые игры сохраняли маршрут без расчета. Повторный подбор изменил бы условия.
 	c := s.State.Chosen
 	if c == nil {

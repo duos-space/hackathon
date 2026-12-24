@@ -54,10 +54,11 @@ func (p Profile) inspect(o order, q *probe) (checkout.Inspection, error) {
 	if current == nil || !q.matches(o) || current.generation != q.generation {
 		return empty, model.ErrRevisionConflict
 	}
+	observedAt := time.Now().UTC()
 	now := p.games.now().UTC().Truncate(time.Microsecond)
 	// Время расписания может быть зафиксировано для демо. Симулятор
 	// ставит фактическую метку посадки, проверяем ее по реальным часам.
-	remote := q.booking.VerifiedServices(o.Trip, o.BookingID, time.Now())
+	remote := q.booking.VerifiedServices(o.Trip, o.BookingID, observedAt)
 	if q.unavailable || o.Session.State.RouteID != o.Trip.RouteID {
 		remote = nil
 	}
@@ -154,7 +155,7 @@ func (p Profile) inspect(o order, q *probe) (checkout.Inspection, error) {
 		}
 	}
 	result.Documents = append(result.Documents, files...)
-	if err = p.recordInspection(o, result); err != nil {
+	if err = p.recordInspection(o, result, observedAt.Truncate(time.Microsecond)); err != nil {
 		return empty, err
 	}
 	return result, nil

@@ -589,6 +589,11 @@ export function createAdventureClient() {
 
   return {
     load, send, disconnect, reconnect, checkoutDraft,
+    confirmSession(binding: OwnerBinding, deadline: number) {
+      if (!owner || ownerKey(binding) !== ownerKey(owner)) return
+      const expires = Math.min(deadline, owner.absoluteExpires)
+      if (expires > owner.expires) setOwner({ ...owner, expires })
+    },
     version() {
       const { generation } = state
       if (active || state.warning || !state.adventure || !generation) return

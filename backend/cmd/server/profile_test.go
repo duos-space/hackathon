@@ -37,7 +37,7 @@ func TestProfileProjection(t *testing.T) {
 				t.Fatalf("потеряны условия %v", err)
 			}
 			for i, p := range view.Adventure.Route.Points {
-				if p.PointID != view.Map.Points[i].ID || p.Story != "" || p.Task != nil {
+				if p.PointID != view.Map.Points[i].PointID || p.Story != "" || p.Task != nil {
 					t.Fatal("точки перепутаны или раскрыты раньше времени")
 				}
 			}
@@ -47,7 +47,7 @@ func TestProfileProjection(t *testing.T) {
 			if _, err := a.TripSnapshot(invalid); err != model.ErrInvalidState {
 				t.Fatalf("заказ без расчета: %v", err)
 			}
-			first := view.Map.Points[0].ID
+			first := view.Map.Points[0].PointID
 			state, err = service.Start(model.Session{State: state})
 			if err != nil || state.PreviousOffers != nil {
 				t.Fatal("после старта нужно оставить только выбранный маршрут")

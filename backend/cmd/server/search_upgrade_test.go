@@ -3,11 +3,17 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/duos-space/hackathon/backend/internal/catalog/testdata"
+	"github.com/duos-space/hackathon/backend/internal/handler"
 	"github.com/duos-space/hackathon/backend/internal/inventory"
 	"github.com/duos-space/hackathon/backend/internal/model"
 	"github.com/duos-space/hackathon/backend/internal/repository"
@@ -92,6 +98,52 @@ func checkSearchUpgrade(t *testing.T) {
 	saved, err := store.Read(ctx, key, token)
 	if err != nil || saved.CatalogVersion != "demo-v1" || saved.State.Chosen.Envelopes[0].Trip.Nights[0].Date != "2026-12-24" {
 		t.Fatalf("изменился выбор: %v", err)
+	}
+	// До появления previousOffers сохранялся только выбранный конверт.
+	for dateTo, count := range map[string]int{"2026-12-26": 0, "2026-12-28": 3} {
+		t.Run("Back/"+dateTo, func(t *testing.T) {
+			const path = "https://demo.test/api/v1/adventure"
+			created := httptest.NewRecorder()
+			handler.Adventure{Store: legacy, Game: game}.Handler().ServeHTTP(created, httptest.NewRequest("GET", path, nil))
+			if created.Code != 200 || len(created.Result().Cookies()) != 1 {
+				t.Fatal("старая сессия не создана")
+			}
+			cookie := created.Result().Cookies()[0]
+			hash := sha256.Sum256([]byte(cookie.Value))
+			t.Cleanup(func() {
+				cleanup, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				defer cancel()
+				if _, err := db.ExecContext(cleanup, "DELETE FROM adventures WHERE session_hash=?", hash[:]); err != nil {
+					t.Error(err)
+				}
+			})
+			state := saved.State
+			state.PreviousOffers = nil
+			choice := *state.Chosen
+			choice.Search.DateTo = dateTo
+			state.Chosen = &choice
+			if _, err := legacy.Change(t.Context(), hash, token, 0, func(model.Session) (model.State, error) { return state, nil }); err != nil {
+				t.Fatal(err)
+			}
+			api := handler.Adventure{Store: store, Game: game}.Handler()
+			back := httptest.NewRequest("POST", path+"/back", strings.NewReader(`{"revision":1}`))
+			back.Header.Set("Origin", "https://demo.test")
+			back.Header.Set("Content-Type", "application/json")
+			back.Header.Set("X-Adventure-Generation", created.Header().Get("X-Adventure-Generation"))
+			for _, r := range []*http.Request{back, httptest.NewRequest("GET", path, nil)} {
+				r.AddCookie(cookie)
+				w := httptest.NewRecorder()
+				api.ServeHTTP(w, r)
+				var v service.View
+				if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &v) != nil || v.Revision != 2 ||
+					v.Stage != "offers" || v.Dictionaries == nil || v.Dictionaries.CatalogVersion != "demo-v2" || len(v.Offers) != count {
+					t.Fatalf("%s после возврата к конвертам: HTTP %d, этап %s, конвертов %d", r.Method, w.Code, v.Stage, len(v.Offers))
+				}
+			}
+			if persisted, err := legacy.Read(t.Context(), hash, token); err != nil || persisted.CatalogVersion != "demo-v2" {
+				t.Fatalf("не сохранена версия нового поиска: %v", err)
+			}
+		})
 	}
 	reset, err := store.Change(ctx, key, token, 2, model.Restart)
 	if err != nil || reset.CatalogVersion != "demo-v2" || reset.State.Stage != "form" {

@@ -78,11 +78,11 @@ export function DemoRoute({ children, blocked, starting, onBack, onStart, select
         <p className="text-sm text-blue-100">
           {signedIn ? 'Поездка и открытки сохранятся в аккаунте.' : 'Можно играть без входа. Чтобы сохранить открытки в аккаунте, войдите до старта.'}
         </p>
-        <div>
+        {plan !== 'legacy' && <div>
           <Button variant="outline" size="sm" disabled={disabled} onClick={onBack}>
             Назад к конвертам
           </Button>
-        </div>
+        </div>}
       </section>
     </>
   )

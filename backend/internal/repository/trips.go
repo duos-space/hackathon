@@ -29,7 +29,7 @@ func (p Profile) scanTrip(row interface{ Scan(...any) error }) (model.SavedTrip,
 	if err != nil {
 		return trip, err
 	}
-	s.State, err = model.DecodeState(raw)
+	s.State, err = model.DecodeStateAtRevision(raw, s.Revision)
 	if err != nil || schema != schemaVersion || s.State.RouteID == "" || !p.games.ValidState(s.CatalogVersion, s.State) {
 		return trip, model.ErrInvalidState
 	}
