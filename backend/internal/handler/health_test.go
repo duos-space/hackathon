@@ -34,7 +34,7 @@ func TestHealth(t *testing.T) {
 			h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/health", nil))
 			if w.Code != tc.want || w.Header().Get("Set-Cookie") != "" ||
 				w.Header().Get("Content-Type") != "application/json" || w.Header().Get("Cache-Control") != "no-store" {
-				t.Fatalf("код %d, заголовки %v", w.Code, w.Header())
+				t.Fatalf("неверный статус или заголовки готовности, HTTP %d", w.Code)
 			}
 			var body map[string]string
 			if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {

@@ -1,0 +1,41 @@
+# Вставить в paths до /{path+}. Данные WebSocket добавляет сам шлюз.
+  /api/v1/trip-events:
+    x-yc-apigateway-websocket-connect:
+      parameters:
+        - {name: Origin, in: header, required: true, schema: {type: string}}
+        - {name: Cookie, in: header, required: true, schema: {type: string}}
+      x-yc-apigateway-integration:
+        type: http
+        method: POST
+        url: https://${ORIGIN_HOST}/api/internal/trip-events
+        headers:
+          Authorization: '${GATEWAY_TOKEN}'
+          X-Trip-Gateway-Key: '${TRIP_GATEWAY_KEY}'
+          Origin: '{Origin}'
+          Cookie: '{Cookie}'
+      responses:
+        default:
+          description: CONNECT поездки
+    x-yc-apigateway-websocket-message:
+      x-yc-apigateway-integration:
+        type: http
+        method: POST
+        url: https://${ORIGIN_HOST}/api/internal/trip-events
+        headers:
+          Authorization: '${GATEWAY_TOKEN}'
+          X-Trip-Gateway-Key: '${TRIP_GATEWAY_KEY}'
+          Content-Type: application/json
+      responses:
+        default:
+          description: MESSAGE поездки
+    x-yc-apigateway-websocket-disconnect:
+      x-yc-apigateway-integration:
+        type: http
+        method: POST
+        url: https://${ORIGIN_HOST}/api/internal/trip-events
+        headers:
+          Authorization: '${GATEWAY_TOKEN}'
+          X-Trip-Gateway-Key: '${TRIP_GATEWAY_KEY}'
+      responses:
+        default:
+          description: DISCONNECT поездки

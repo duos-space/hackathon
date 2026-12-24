@@ -26,6 +26,9 @@ func TestRequiredNumbers(t *testing.T) {
 	d.Demo.Children = 0
 	d.Offers[2].MaxChildren = 0
 	d.Offers[2].ChildPriceRub = 0
+	d.Routes[2].Origin.Lat, d.Routes[2].Origin.Lon = 0, 0
+	d.Routes[2].Points[0].Coordinates.Lat, d.Routes[2].Points[0].Coordinates.Lon = -90, -180
+	d.Routes[2].Points[1].Coordinates.Lat, d.Routes[2].Points[1].Coordinates.Lon = 90, 180
 	data := files(t, d)
 	if c, err := Load(data, public); err != nil || !c.Ready() {
 		t.Fatalf("явные нули в данных детей и координатах допустимы: %v", err)
@@ -44,6 +47,8 @@ func TestRequiredNumbers(t *testing.T) {
 		{"demo", raw["demo"].(map[string]any), []string{"durationDays", "budgetRub", "adults", "children", "maxTravelMinutes"}},
 		{"offer", raw["offers"].([]any)[2].(map[string]any), []string{"durationDays", "travelMinutes", "maxAdults", "maxChildren", "adultPriceRub", "childPriceRub"}},
 		{"point", route["points"].([]any)[0].(map[string]any), []string{"x", "y"}},
+		{"origin", route["origin"].(map[string]any), []string{"lat", "lon"}},
+		{"coordinates", route["points"].([]any)[0].(map[string]any)["coordinates"].(map[string]any), []string{"lat", "lon"}},
 	} {
 		for _, field := range group.fields {
 			original := group.object[field]
@@ -310,6 +315,9 @@ func TestInvalidCatalog(t *testing.T) {
 		"duplicate point":       func(d *dataset) { d.Routes[1].Points[0].PointID = d.Routes[0].Points[0].PointID },
 		"missing x":             func(d *dataset) { d.Routes[0].Points[0].X = nil },
 		"outside map":           func(d *dataset) { *d.Routes[0].Points[0].Y = 1.01 },
+		"invalid latitude":      func(d *dataset) { d.Routes[0].Origin.Lat = -90.01 },
+		"invalid longitude":     func(d *dataset) { d.Routes[0].Points[2].Coordinates.Lon = 180.01 },
+		"empty segment":         func(d *dataset) { d.Routes[0].Origin = d.Routes[0].Points[0].Coordinates },
 		"source":                func(d *dataset) { d.Routes[0].Points[0].Source = "https://" },
 		"story":                 func(d *dataset) { d.Routes[0].Points[0].Story = " " },
 		"outside public":        func(d *dataset) { d.Routes[0].Points[0].Postcard.ImagePath = "/postcards/../file" },

@@ -1,0 +1,50 @@
+# Отдельный проект в сети уже работающего Compose с MySQL 8.4.
+services:
+  migrate:
+    profiles: [tools]
+    image: ${MIGRATION_IMAGE:?}
+    env_file: ${SECRETS_DIR:?}/migrate.env
+    environment:
+      GOOSE_DRIVER: mysql
+    networks: [database]
+    restart: "no"
+
+  app:
+    image: ${APP_IMAGE:?}
+    env_file: ${SECRETS_DIR:?}/app.env
+    environment:
+      PORT: "8080"
+      DB_HOST: db
+      DB_PORT: "3306"
+      DB_TLS: "false"
+      RELEASE_TARGET: yandex
+      TRIP_GATEWAY_KEY: ${TRIP_GATEWAY_KEY:?}
+      RELEASE_CATALOG: ${RELEASE_CATALOG:?}
+    networks: [database, proxy]
+    read_only: true
+    stop_grace_period: 15s
+    security_opt: [no-new-privileges:true]
+
+  caddy:
+    image: caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    environment:
+      ORIGIN_HOST: ${ORIGIN_HOST:?}
+      GATEWAY_TOKEN: ${GATEWAY_TOKEN:?}
+    ports:
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks: [proxy]
+    restart: unless-stopped
+
+networks:
+  database:
+    external: true
+    name: ${DB_NETWORK:?}
+  proxy:
+
+volumes:
+  caddy_data:
+  caddy_config:
