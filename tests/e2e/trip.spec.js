@@ -272,7 +272,8 @@ test('Аккаунт. Пустой список и открытка после �
 
   await page.getByRole('link', { name: /на главную/ }).click()
   await expect(page).toHaveURL(process.env.E2E_URL)
-  await expect(page.getByRole('heading', { name: 'Все готово к поездке' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Поездка с сюрпризом', exact: true })).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Начать приключение' })).toHaveAttribute('href', '?search')
   await button(page, 'Аккаунт').click()
   await button(dialog, 'Выйти').click()
   await expect(dialog).toHaveCount(0)
