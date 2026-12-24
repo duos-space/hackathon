@@ -115,6 +115,7 @@ export function SearchScreen({ client, session, aboutOpen, onStageChange }: {
           generation && <DemoRoute key={[sessionVersion, generation, page.revision, session?.offlineBinding].join(':')}
             selection={{ generation, revision: page.revision, destination: page.route.destination }}
             signedIn={session?.role === 'user'} blocked={blocked} starting={pending === 'start'}
+            onBack={() => void client.send(page, { action: 'back' })}
             onStart={() => void client.send(page, { action: 'start', demo: true,
               owner: session?.role === 'user' ? session : undefined })}>
             <RoutePreview route={page.route} envelopeNumber={envelopeNumber} demo />
@@ -130,10 +131,6 @@ export function SearchScreen({ client, session, aboutOpen, onStageChange }: {
       )}
       {page && page.stage !== 'finished' && (page.stage !== 'revealed' || demo) && (
         <div className="mt-4 flex flex-wrap justify-end gap-3">
-          {page.stage === 'revealed' && <Button variant="outline" size="sm" disabled={blocked}
-            onClick={() => void client.send(page, { action: 'back' })}>
-            Назад к конвертам
-          </Button>}
           <RestartDialog key={page.revision} disabled={blocked}
             onOpenChange={open => setRestartSession(open ? sessionVersion : undefined)}
             onRestart={() => client.send(page, { action: 'restart' })}>

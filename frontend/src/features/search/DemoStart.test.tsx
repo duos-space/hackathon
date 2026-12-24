@@ -37,6 +37,9 @@ it.each(['показа', 'отмены'])('блокирует старт до %s
   try {
     const request = open().mockResolvedValueOnce(Response.json(started))
     const button = await start()
+    const back = screen.getByRole('button', { name: 'Назад к конвертам' })
+    expect(back).toBeDisabled()
+    await user.click(back)
     expect(button).toBeDisabled()
     await user.click(button)
     expect(request).toHaveBeenCalledTimes(1)
@@ -44,6 +47,7 @@ it.each(['показа', 'отмены'])('блокирует старт до %s
       if (mode === 'показа') ticket.resolve()
       else ticket.reject(new DOMException('Отключена анимация', 'AbortError'))
     })
+    expect(back).toBeEnabled()
     expect(button).toBeEnabled()
     await user.click(button)
     expect(request).toHaveBeenCalledTimes(1)

@@ -10,10 +10,11 @@ type Props = {
   children: ReactNode
   blocked: boolean
   starting: boolean
+  onBack: () => void
   onStart: () => void
 }
 
-export function DemoRoute({ children, blocked, starting, onStart, selection, signedIn }: Props) {
+export function DemoRoute({ children, blocked, starting, onBack, onStart, selection, signedIn }: Props) {
   const { revision, generation, destination } = selection
   const [plan, setPlan] = useState<Itinerary | 'legacy' | 'failed'>()
   const [attempt, setAttempt] = useState(0)
@@ -75,6 +76,11 @@ export function DemoRoute({ children, blocked, starting, onStart, selection, sig
             <p className="text-sm text-blue-900">Тестовая карта · без списания</p>
           </PaymentDialog>
         )}
+        <div>
+          <Button variant="outline" size="sm" disabled={disabled} onClick={onBack}>
+            Назад к конвертам
+          </Button>
+        </div>
       </div>
     </>
   )
