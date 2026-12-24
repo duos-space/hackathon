@@ -33,6 +33,24 @@ async function openDemo() {
   return user
 }
 
+it('после заполнения демоанкеты переводит фокус к поиску и позволяет исправить данные', async () => {
+  const request = mockServer(initialForm).mockResolvedValueOnce(Response.json(demoResult))
+  const user = await openDemo()
+  expect(searchButton()).toHaveFocus()
+  expect(searchButton()).toHaveAccessibleDescription(/Анкета заполнена/)
+  expect(request).toHaveBeenCalledTimes(1)
+  await user.clear(budget())
+  await user.type(budget(), '8000')
+  expect(budget()).toHaveFocus()
+  expect(searchButton()).not.toHaveAccessibleDescription()
+  await user.click(screen.getByRole('button', { name: 'Заполнить демоанкету' }))
+  expect(searchButton()).toHaveFocus()
+  expect(budget()).toHaveValue(String(demoRequest.budgetRub))
+  await user.keyboard('{Enter}')
+  expect(await screen.findByText('Найдено 3 направления')).toBeVisible()
+  expect(request).toHaveBeenCalledTimes(2)
+})
+
 it('позволяет заполнить и отправить анкету вручную для каталога без демоанкеты', async () => {
   const catalog = { ...form.dictionaries, catalogVersion: 'alt', originCityIds: ['tula'],
     transports: [{ id: 'bus', label: 'Автобус' }], moods: [{ id: 'walk', label: 'Прогулка' }] }

@@ -129,15 +129,14 @@ export function SearchScreen({ client, session, aboutOpen, onStageChange }: {
             onRestart={() => client.send(page, { action: 'restart' })} />
         )
       )}
-      {page && page.stage !== 'finished' && (page.stage !== 'revealed' || demo) && (
+      {page && page.stage !== 'finished' && page.stage !== 'revealed' && (
         <div className="mt-4 flex flex-wrap justify-end gap-3">
           <RestartDialog key={page.revision} disabled={blocked}
             onOpenChange={open => setRestartSession(open ? sessionVersion : undefined)}
             onRestart={() => client.send(page, { action: 'restart' })}>
             <Button size="sm" variant="outline" className="bg-[#142451]/95 hover:bg-[#233c77]" disabled={blocked}>
               <RotateCcw size={16} aria-hidden="true" />
-              {pending === 'restart' ? 'Начинаем заново…' :
-                page.stage === 'revealed' ? 'Вернуться к подбору' : 'Начать заново'}
+              {pending === 'restart' ? 'Начинаем заново…' : 'Начать заново'}
             </Button>
           </RestartDialog>
         </div>

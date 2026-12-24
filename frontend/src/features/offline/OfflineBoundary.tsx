@@ -28,6 +28,7 @@ export function OfflineBoundary({
 }: { children: ReactNode; showLink?: boolean; offline?: boolean; mapOpen?: boolean }) {
   const [automatic, setAutomatic] = useState(() => !offline && !navigator.onLine)
   const open = offline || automatic
+  const demo = import.meta.env.MODE === 'game-demo'
   const [model, setModel] = useState<Model>()
   const pending = useRef<AbortController | null>(null)
   const revocations = useRef<BroadcastChannel | null>(null)
@@ -200,7 +201,7 @@ export function OfflineBoundary({
             'Откройте конверт и выберите поездку в аккаунте.')}</p>
         {copy && message && <p>Последняя копия от {date(copy.savedAt)}</p>}
         {until && <p>Доступ до {date(until)} по времени устройства. Затем потребуется вход с интернетом.</p>}
-        {session && !copy && <p>Оригиналы нужно открыть и сохранить отдельно, пока есть связь.</p>}
+        {!demo && session && !copy && <p>Оригиналы нужно открыть и сохранить отдельно, пока есть связь.</p>}
         {session?.tripId && copy && session.tripId !== copy.trip.tripId &&
           <p>При сохранении текущая поездка заменит предыдущую копию и ее документы.</p>}
         {session && choices && <div className="grid gap-2">
@@ -241,8 +242,17 @@ export function OfflineBoundary({
       </>}
       <aside className="grid gap-1 text-sm text-blue-100">
         <h2 className="text-base font-semibold text-white">Справка и поддержка</h2>
-        <p>Без сети можно только читать. Для заданий, оплаты и изменения заказа подключитесь к интернету.</p>
-        <p>Копия не подтверждает действительность билета. Поддержка демо - support@tutu.invalid (тестовый адрес).</p>
+        {demo ? (
+          <>
+            <p>Сохраненную поездку можно читать без сети. Для движения поезда и ответов нужна связь.</p>
+            {navigator.onLine && <a className="inline-flex min-h-11 items-center underline" href="?search">Вернуться к игре</a>}
+          </>
+        ) : (
+          <>
+            <p>Без сети можно только читать. Для заданий, оплаты и изменения заказа подключитесь к интернету.</p>
+            <p>Копия не подтверждает действительность билета. Поддержка демо - support@tutu.invalid (тестовый адрес).</p>
+          </>
+        )}
       </aside>
     </div>
   )

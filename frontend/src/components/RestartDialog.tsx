@@ -33,7 +33,9 @@ export function RestartDialog({ children, disabled, onOpenChange, onRestart }: P
             <AlertDialog.Description className="mt-3 leading-relaxed">
               Откроется пустая анкета. Несохраненный прогресс будет потерян.
               Если поездка сохранена в аккаунте, вы сможете восстановить ее прогресс.
-              Перезапуск игры не отменит заказ и оплаченные услуги. Обработка заказа продолжится.
+              {import.meta.env.MODE !== 'game-demo' && (
+                <> Перезапуск игры не отменит заказ и оплаченные услуги. Обработка заказа продолжится.</>
+              )}
             </AlertDialog.Description>
             <div className="mt-6 flex flex-wrap justify-end gap-3">
               <AlertDialog.Cancel asChild>
