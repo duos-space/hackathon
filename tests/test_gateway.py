@@ -34,7 +34,7 @@ class Gateway(unittest.TestCase):
         self.assertNotIn("b" * 64, root + http)
         self.assertNotIn("X-Yc-Apigateway-Websocket-", http)
         for name in ("Cookie", "Origin", "Content-Type", "Sec-Fetch-Site",
-                     "X-Adventure-Generation", "Idempotency-Key"):
+                     "X-Adventure-Generation", "X-Expected-Session-Binding", "Idempotency-Key"):
             self.assertIn(f"name: {name}, in: header, required: false", http)
             self.assertEqual(http.count(f"{name}: '{{{name}}}'"), 1)
 

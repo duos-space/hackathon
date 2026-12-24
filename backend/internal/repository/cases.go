@@ -131,15 +131,20 @@ func readCases(ctx context.Context, tx *sql.Tx, cursor, id string) (Cases, error
 }
 
 type caseCommand struct {
-	id, action string
-	hash       [32]byte
-	job        issueJob
-	response   IssueCase
-	pending    bool
-	result     string
+	id, action, binding string
+	hash                [32]byte
+	job                 issueJob
+	response            IssueCase
+	pending             bool
+	result              string
 }
 
-func (c *caseCommand) replay(ctx context.Context, tx *sql.Tx, actor string) (bool, error) {
+// Проверяем привязку и до резервирования ключа, и при записи ответа поставщика.
+func (c *caseCommand) checkAndReplay(ctx context.Context, tx *sql.Tx, user *model.AccountSession) (bool, error) {
+	if c.binding == "" || c.binding != user.OfflineBinding {
+		return false, model.ErrRevisionConflict
+	}
+	actor := user.AccountID
 	var data []byte
 	var id, action string
 	err := tx.QueryRowContext(ctx, "SELECT case_id,action,result,response FROM issuance_actions WHERE actor_id=? AND key_hash=?", actor, c.hash[:]).Scan(&id, &action, &c.result, &data)
@@ -188,8 +193,8 @@ func (c *caseCommand) save(ctx context.Context, tx *sql.Tx, actor, result string
 	return err
 }
 
-func (q Issuance) HandleCase(ctx context.Context, token [32]byte, key, id, action string, checkOnly bool) (IssueCase, error) {
-	c := caseCommand{id: id, action: action, hash: sha256.Sum256([]byte(key))}
+func (q Issuance) HandleCase(ctx context.Context, token [32]byte, binding, key, id, action string, checkOnly bool) (IssueCase, error) {
+	c := caseCommand{id: id, action: action, binding: binding, hash: sha256.Sum256([]byte(key))}
 	permission := "edit"
 	switch action {
 	case "issue", "refund":
@@ -203,7 +208,7 @@ func (q Issuance) HandleCase(ctx context.Context, token [32]byte, key, id, actio
 		if !validManagerID(id) || key == "" {
 			return model.ErrInvalidInput
 		}
-		if replay, err := c.replay(ctx, tx, user.AccountID); err != nil || replay {
+		if replay, err := c.checkAndReplay(ctx, tx, user); err != nil || replay {
 			return err
 		}
 		if action == "refund" {
@@ -291,7 +296,7 @@ func (q Issuance) HandleCase(ctx context.Context, token [32]byte, key, id, actio
 	// Отзыв прав и удаление сотрудника во время сверки вступают в силу
 	// до записи. Следующий сотрудник сверит тот же ключ у поставщика.
 	err = q.WithStaffAccess(ctx, token, permission, func(tx *sql.Tx, user *model.AccountSession) error {
-		if replay, err := c.replay(ctx, tx, user.AccountID); err != nil || replay {
+		if replay, err := c.checkAndReplay(ctx, tx, user); err != nil || replay {
 			return err
 		}
 		ok, err := j.lockResult(ctx, tx, "manual")

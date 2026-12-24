@@ -733,6 +733,11 @@ paths:
       summary: Выполнить разрешенное действие по обращению
       parameters:
         - { name: caseId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
+        - name: X-Expected-Session-Binding
+          in: header
+          required: true
+          description: Передать один offlineBinding сессии, открывшей карточку. Отсутствие, повтор и несовпадение дают 409 revision_conflict до выполнения и выдачи сохраненного результата.
+          schema: { $ref: '#/components/schemas/Id' }
         - { $ref: '#/components/parameters/Key' }
       requestBody:
         required: true

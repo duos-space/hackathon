@@ -1,3 +1,4 @@
+import { accountBinding, rememberBinding } from '@/api/accountBinding'
 import { isText } from '@/api/adventure'
 import { clearCopy, copyRevision, ownerKey } from '@/features/offline/storage'
 
@@ -94,21 +95,31 @@ export function connect(staff: boolean, ready: (access: Access) => void, failed:
   async function request(path: string, command?: object): Promise<unknown> {
     if (!checkDeadline()) throw new Error()
     const revision = copyRevision()
+    const before = accountBinding()
+    if (command && (!binding || !owner || !matches(binding, owner) ||
+        (before !== null && before !== binding.offlineBinding))) {
+      deny()
+      throw new Error()
+    }
     const timeout = AbortSignal.any([signal, AbortSignal.timeout(8000)])
     const response = await fetch('/api/v1' + path, {
       credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal: timeout,
       method: command || path === '/session/activity' ? 'POST' : 'GET',
-      headers: command && { 'Content-Type': 'application/json', 'Idempotency-Key': crypto.randomUUID() },
+      headers: command && { 'Content-Type': 'application/json', 'Idempotency-Key': crypto.randomUUID(),
+        'X-Expected-Session-Binding': binding!.offlineBinding },
       body: JSON.stringify(command),
     })
     if (!checkDeadline()) throw new Error()
     timeout.throwIfAborted()
     if (response.status === 401) {
       deny()
-      await invalidate(revision)
+      if (rememberBinding(before, '')) await invalidate(revision)
     }
     if (response.status === 403) deny()
-    if (response.status === 409) throw new Conflict()
+    if (response.status === 409) {
+      if (command && (await response.json().catch(() => null))?.code === 'revision_conflict') deny()
+      throw new Conflict()
+    }
     if (command && response.status === 422) {
       const error = await response.json().catch(() => null)
       if (!checkDeadline()) throw new Error()
@@ -124,11 +135,13 @@ export function connect(staff: boolean, ready: (access: Access) => void, failed:
 
   async function verify(previous?: Session) {
     const revision = copyRevision()
+    const before = accountBinding()
     const data = await request(previous ? '/session/activity' : '/session') as Session
     expires = Math.min(Date.parse(data?.expiresAt), Date.parse(data?.idleExpiresAt))
     if (!Number.isFinite(expires) || !checkDeadline(true) || !isText(data.accountId) || !isText(data.offlineBinding) ||
         !Array.isArray(data.permissions) || !data.permissions.every(isText) ||
         !['user', 'supervisor', 'manager'].includes(data.role)) throw new Error()
+    if (!rememberBinding(before, data.offlineBinding)) throw new Error()
     if (binding && !matches(binding, data)) {
       if (previous) notify()
       recheck()
@@ -169,6 +182,7 @@ export function connect(staff: boolean, ready: (access: Access) => void, failed:
   else {
     try {
       const url = new URL('/api/v1/staff/access-events', location.href)
+      if (!window.isSecureContext && !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) throw new Error()
       url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
       socket = new WebSocket(url)
       socket.onclose = socket.onerror = deny

@@ -100,6 +100,7 @@ function PassengerBoundary({ children }: { children: ReactNode }) {
     function resume(event: PageTransitionEvent) { if (event.persisted) refresh() }
     const account = typeof BroadcastChannel === 'function' ? new BroadcastChannel('tutu:account') : null
     if (account) account.onmessage = event => {
+      window.dispatchEvent(new Event('account-closed'))
       if (event.data === 'invalidated') hide()
       else forget(expired)
     }

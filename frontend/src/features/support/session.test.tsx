@@ -91,3 +91,34 @@ it('401 закрывает и обновленную во время запро�
   await act(async () => response.resolve(new Response(null, { status: 401 })))
   expect(localStorage.getItem(marker)).toBeNull()
 })
+
+it('без офлайн-копии закрывает прежнюю историю при смене привязки в другой вкладке', async () => {
+  const request = vi.fn().mockResolvedValueOnce(Response.json(session)).mockResolvedValueOnce(Response.json(partial))
+  vi.stubGlobal('fetch', request)
+  render(<SupportScreen staff={false} orderId="order-01" />)
+  await screen.findByText('Оплачено')
+  const key = 'tutu:account:binding'
+  expect(localStorage.getItem(key)).toBe(session.offlineBinding)
+  const change = (newValue: string) => {
+    localStorage.setItem(key, newValue)
+    act(() => { window.dispatchEvent(new StorageEvent('storage', { key, newValue })) })
+  }
+  change(session.offlineBinding)
+  expect(screen.getByText('Оплачено')).toBeVisible()
+  change('other-binding')
+  expect(screen.queryByText('Оплачено')).toBeNull()
+  expect(request).toHaveBeenCalledTimes(2)
+})
+
+it('запоздалый 401 не сбрасывает уже подтвержденную новую сессию', async () => {
+  const { fetch, messages } = setup()
+  const late = Promise.withResolvers<Response>()
+  fetch.mockResolvedValueOnce(Response.json(session)).mockReturnValueOnce(late.promise)
+  render(<SupportScreen staff={false} orderId="order-01" />)
+  await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
+  localStorage.setItem('tutu:account:binding', 'copy-02')
+  localStorage.setItem(marker, fresh)
+  await act(async () => late.resolve(new Response(null, { status: 401 })))
+  expect(messages).toEqual([])
+  expect(localStorage.getItem(marker)).toBe(fresh)
+})

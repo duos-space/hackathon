@@ -25,6 +25,11 @@ func (a Accounts) cases(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, page)
 		return
 	}
+	bindings := r.Header.Values("X-Expected-Session-Binding")
+	if len(bindings) != 1 || bindings[0] == "" {
+		accountError(w, model.ErrRevisionConflict)
+		return
+	}
 	key, err := operationKey(r)
 	var action string
 	var checkOnly *bool
@@ -33,7 +38,7 @@ func (a Accounts) cases(w http.ResponseWriter, r *http.Request) {
 		accountError(w, model.ErrInvalidInput)
 		return
 	}
-	item, err := queue.HandleCase(r.Context(), accountToken(r), key, r.PathValue("caseId"), action, checkOnly != nil)
+	item, err := queue.HandleCase(r.Context(), accountToken(r), bindings[0], key, r.PathValue("caseId"), action, checkOnly != nil)
 	if err != nil {
 		accountError(w, err)
 		return

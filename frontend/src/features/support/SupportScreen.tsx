@@ -1,3 +1,4 @@
+import { watchBinding } from '@/api/accountBinding'
 import { useEffect, useState } from 'react'
 import { Bell, Headphones } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -43,6 +44,9 @@ export function SupportScreen({ staff, orderId }: Props) {
     function restore(event: PageTransitionEvent) {
       if (event.persisted) restart()
     }
+    const unwatch = watchBinding(value => {
+      if (!value || (last && last.offlineBinding !== value)) accountChanged()
+    })
     if (channel) channel.onmessage = accountChanged
     window.addEventListener('account-expired', accountChanged)
     restart()
@@ -53,6 +57,7 @@ export function SupportScreen({ staff, orderId }: Props) {
     document.addEventListener('visibilitychange', restart)
     return () => {
       stop?.()
+      unwatch()
       channel?.close()
       window.removeEventListener('account-expired', accountChanged)
       window.removeEventListener('pagehide', restart)

@@ -1,3 +1,4 @@
+import { accountBinding, rememberBinding } from '@/api/accountBinding'
 import type { z } from 'zod'
 import { revokeUnavailableFiles } from '@/features/offline/sync'
 import { copyRevision, ownerKey } from '@/features/offline/storage'
@@ -28,6 +29,7 @@ const path = encodeURIComponent
 const orderPath = (value: Order) => '/orders/' + path(value.orderId)
 
 async function request(url: string, signal: AbortSignal, body?: object, generation?: string) {
+  const before = accountBinding()
   const headers = new Headers()
   if (generation) headers.set('X-Adventure-Generation', generation)
   if (body) {
@@ -44,7 +46,7 @@ async function request(url: string, signal: AbortSignal, body?: object, generati
     if (response.status === 401) {
       const expired = !generation || (await response.json().catch(() => null))?.code === 'login_required'
       signal.throwIfAborted()
-      if (expired) window.dispatchEvent(new Event('account-expired'))
+      if (expired && rememberBinding(before, '')) window.dispatchEvent(new Event('account-expired'))
       throw new CheckoutError(401, 'Обновите данные поездки.')
     }
     const problem = response.status === 409 || response.status === 422
@@ -120,6 +122,7 @@ export async function readCheckout(selection: Selection, signal: AbortSignal, pr
   const url = '/adventure/itinerary?revision=' + selection.revision
   const route = itinerary.parse(await (await request(url, signal, undefined, selection.generation)).json())
   let owner
+  const before = accountBinding()
   try {
     owner = session.parse(await (await request('/session', signal)).json())
   } catch (error) {
@@ -127,6 +130,7 @@ export async function readCheckout(selection: Selection, signal: AbortSignal, pr
     throw error
   }
   signal.throwIfAborted()
+  if (!rememberBinding(before, owner.offlineBinding)) throw new CheckoutError(409, 'Изменилась сессия.')
   const saved = copyRevision()
   if (saved && !saved.startsWith(ownerKey(owner))) window.dispatchEvent(new Event('account-expired'))
   if (previous?.owner && previous.owner.accountId !== owner.accountId &&

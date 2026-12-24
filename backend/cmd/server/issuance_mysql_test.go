@@ -103,7 +103,7 @@ type orderProgress struct {
 	Notifications []struct{ Kind, ServiceID string }
 }
 
-func checkIssuance(t *testing.T, db *sql.DB, h *testHolds, id, actor string, request func(string, string, string, string, int, any)) {
+func checkIssuance(t *testing.T, db *sql.DB, h *testHolds, id, actor string, request func(string, string, string, string, int, any), stale func(string)) {
 	t.Helper()
 	ctx := t.Context()
 	q := repository.Issuance{Accounts: repository.Accounts{DB: db}, Supplier: h}
@@ -262,7 +262,9 @@ func checkIssuance(t *testing.T, db *sql.DB, h *testHolds, id, actor string, req
 		}
 		command("issue", "concurrent", 409)
 	}
+	stale(path)
 	command("issue", "manual", 200)
+	stale(path)
 	command("issue", "manual", 200)
 	command("call", "manual", 409)
 	command("issue", "other", 409)

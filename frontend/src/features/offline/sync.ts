@@ -1,3 +1,4 @@
+import { accountBinding, rememberBinding } from '@/api/accountBinding'
 import { isText } from '@/api/adventure'
 import { ensureOfflineShell } from '@/offlineShell'
 import { readOfflineOriginal } from './original'
@@ -39,11 +40,13 @@ function path(id: string) {
 }
 
 async function get(url: string, signal: AbortSignal, scope: 'session' | 'saved' | 'other') {
+  const before = accountBinding()
   const response = await fetch(url, {
     cache: 'no-store', credentials: 'same-origin', redirect: 'error',
     signal: AbortSignal.any([signal, AbortSignal.timeout(12_000)]),
   })
   signal.throwIfAborted()
+  if (response.status === 401 && !rememberBinding(before, '')) throw new Error()
   // Отказ по списку, отдельному файлу или другой поездке не отзывает сохраненную поездку.
   if (response.status === 401 || (scope !== 'other' && [403, 404, 410].includes(response.status))) {
     throw new Denied()
@@ -53,9 +56,12 @@ async function get(url: string, signal: AbortSignal, scope: 'session' | 'saved' 
 }
 
 async function confirm(signal: AbortSignal) {
+  const before = accountBinding()
   const response = await get('/api/v1/session', signal, 'session')
   // Обрыв тела после HTTP 200 прерывает обновление, но не подтверждает отзыв сессии.
   const raw = await response.json()
+  signal.throwIfAborted()
+  if (isText(raw?.offlineBinding) && !rememberBinding(before, raw.offlineBinding)) throw new Error()
   try {
     return ownerOf(raw)
   } catch {
@@ -106,8 +112,10 @@ async function original(orderId: string, doc: Original, signal: AbortSignal) {
 
 const login = 'Для доступа войдите в свой аккаунт с подключением к интернету.'
 
-function retainedFiles(copy: Copy, available: Original[]) {
-  return copy.files.filter(f => available.some(d => identity(d) === identity(f.doc)))
+function retainedFiles(copy: Copy, available: Original[], rechecking = false) {
+  const allowed = new Set(available.map(identity))
+  const files = rechecking ? copy.files : copy.files.concat(copy.held ?? [])
+  return files.filter(f => allowed.has(identity(f.doc)))
 }
 
 // Ответ оформления может отозвать файлы, но не добавляет их и не продлевает срок копии.
@@ -124,13 +132,30 @@ export async function revokeUnavailableFiles(
       if (!copy || ownerKey(copy.owner) !== key || copy.trip.tripId !== order.tripId ||
           copy.trip.order?.orderId !== order.orderId) return
       // 403 подтверждает отказ только для версии из URL. Остальные файлы сверять по старому заказу нельзя.
-      const files = 'denied' in source
-        ? copy.files.filter(({ doc }) => doc.documentId !== source.denied.documentId || doc.version !== source.denied.version)
-        : retainedFiles(copy, permitted(order))
-      if (files.length === copy.files.length) return
-      // Пока шел запрос, другая вкладка могла сохранить только что выданный билет.
-      if ('revision' in source && source.revision !== copyRevision()) return 'recheck'
-      await writeCopy({ ...copy, files })
+      if ('denied' in source) {
+        const keep = ({ doc }: { doc: Original }) =>
+          doc.documentId !== source.denied.documentId || doc.version !== source.denied.version
+        const files = copy.files.filter(keep)
+        const held = copy.held?.filter(keep)
+        if (files.length !== copy.files.length || held?.length !== copy.held?.length) {
+          await writeCopy({ ...copy, files, held })
+        }
+        return
+      }
+      const available = permitted(order)
+      if (source.revision !== copyRevision()) {
+        // Ответ мог опередить отмену или выдачу новой версии. До свежей сверки
+        // спорные файлы остаются зашифрованными вне списка доступных оригиналов.
+        const files = retainedFiles(copy, available, true)
+        if (files.length !== copy.files.length) {
+          const held = (copy.held ?? []).concat(copy.files.filter(f => !files.includes(f)))
+          await writeCopy({ ...copy, files, held })
+          return 'recheck'
+        }
+        return copy.held?.length ? 'recheck' : undefined
+      }
+      const files = retainedFiles(copy, available)
+      if (copy.held?.length || files.length !== copy.files.length) await writeCopy({ ...copy, files, held: undefined })
     })
   } catch {
     // Сбой хранилища не должен скрывать результат отмены или оставлять доступ к старым PDF.
@@ -178,8 +203,8 @@ export async function synchronize(signal: AbortSignal, action?: Action): Promise
       const current = copy && copy.trip.tripId === tripId && copy.trip.order?.orderId === order?.orderId
       const files = current ? retainedFiles(copy!, available) : []
       // Отзыв фиксируется раньше загрузки изображений и замены снимка.
-      if (copy && copy.trip.tripId === tripId && files.length !== copy.files.length) {
-        copy = { ...copy, files }
+      if (copy && copy.trip.tripId === tripId && (copy.held?.length || files.length !== copy.files.length)) {
+        copy = { ...copy, files, held: undefined }
         try {
           await writeCopy(copy, signal)
         } catch {

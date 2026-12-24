@@ -879,3 +879,19 @@ it('сохраняет старт по бесплатному билету по�
   game.readiness.canStart = false
   expect(canStart(game)).toBe(false)
 })
+
+it('при отзыве из другой вкладки закрывает заказ, прерывает загрузку и игнорирует поздний ответ', async () => {
+  const { request } = setup(ready)
+  await screen.findByText('Заказ № order-01')
+  const late = Promise.withResolvers<Response>()
+  request.mockImplementationOnce(() => late.promise)
+  click('Обновить заказ')
+  const signal = request.mock.calls.at(-1)?.[1]?.signal
+  const key = 'tutu:account:binding'
+  localStorage.setItem(key, '')
+  act(() => { window.dispatchEvent(new StorageEvent('storage', { key, newValue: '' })) })
+  expect(signal?.aborted).toBe(true)
+  expect(screen.queryByText('Заказ № order-01')).toBeNull()
+  await act(async () => late.resolve(Response.json(itinerary)))
+  expect(screen.queryByText('Заказ № order-01')).toBeNull()
+})

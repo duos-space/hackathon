@@ -1,3 +1,4 @@
+import { watchBinding } from '@/api/accountBinding'
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { ArrowRight, BedDouble, RefreshCw } from 'lucide-react'
@@ -143,7 +144,22 @@ export function CheckoutScreen({ page, generation, envelopeNumber, blocked, onSt
     }
   })
 
+  const bindingChanged = useEffectEvent((value: string | null) => {
+    if (value && (!state?.owner || state.owner.offlineBinding === value)) return
+    active.current?.abort()
+    active.current = null
+    setState(undefined)
+    setDraft(undefined)
+    setBusy(false)
+    setStale(true)
+    setSuspended(true)
+    setMessage('Сессия изменилась. Проверьте вход и обновите данные.')
+  })
+
   useEffect(() => {
+    const unwatch = watchBinding(value => bindingChanged(value))
+    function close() { bindingChanged(null) }
+    window.addEventListener('account-closed', close)
     function offline() {
       active.current?.abort()
       active.current = null
@@ -165,6 +181,8 @@ export function CheckoutScreen({ page, generation, envelopeNumber, blocked, onSt
     window.addEventListener('pageshow', transition)
     return () => {
       mounted = false
+      unwatch()
+      window.removeEventListener('account-closed', close)
       active.current?.abort()
       active.current = null
       window.removeEventListener('offline', offline)

@@ -784,6 +784,16 @@ class MVPContract(unittest.TestCase):
             with self.assertRaises(ValidationError):
                 check_mvp(schema, {"items": [bad]})
 
+    def test_case_session_binding(self):
+        command = PATHS["/api/v1/staff/cases/{caseId}/actions"]["post"]
+        headers = [p for p in command["parameters"] if p.get("name") == "X-Expected-Session-Binding"]
+        self.assertEqual(len(headers), 1)
+        self.assertEqual(headers[0]["in"], "header")
+        self.assertTrue(headers[0]["required"])
+        check_mvp(headers[0]["schema"], sample("session")["offlineBinding"])
+        with self.assertRaises(ValidationError):
+            check_mvp(headers[0]["schema"], "")
+
     def test_case_call_and_deadline(self):
         page = media(PATHS["/api/v1/staff/cases"]["get"]["responses"]["200"])["schema"]
         ticket = sample("cases")["items"][0]

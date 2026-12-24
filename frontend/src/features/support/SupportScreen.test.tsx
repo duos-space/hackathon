@@ -718,3 +718,16 @@ it('уточняет статус звонка, если ответ команд
   expect(screen.getByText(/Тестовый звонок · принято/)).toBeVisible()
   expect(data.action.mock.calls).toEqual([[{ action: 'call' }]])
 })
+
+it('привязывает команду к открытой сессии и при ее смене закрывает карточку без перечитывания с новой cookie', async () => {
+  const { request, data, frame } = staff()
+  data.action.mockResolvedValue(Response.json({ code: 'revision_conflict' }, { status: 409 }))
+  frame('active')
+  fireEvent.click(await screen.findByText(issue))
+  expect(await screen.findByText(/Не удалось подтвердить доступ/)).toBeVisible()
+  const [url, options] = request.mock.calls.at(-1)!
+  expect(url).toMatch(/\/actions$/)
+  expect(new Headers(options.headers).get('X-Expected-Session-Binding')).toBe(session.offlineBinding)
+  expect(data.action).toHaveBeenCalledTimes(1)
+  expect(screen.queryByText('Демо-отель')).toBeNull()
+})

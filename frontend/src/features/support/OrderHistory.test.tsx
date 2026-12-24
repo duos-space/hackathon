@@ -1,6 +1,11 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { App } from '@/App'
+import { parseAdventure, type Journey } from '@/api/adventure'
+import { permitted, project, type Order } from '@/features/offline/snapshot'
+import * as storage from '@/features/offline/storage'
+import trip from '../../../../docs/api/fixtures/mvp/trip.json'
+import ready from '../../../../docs/api/fixtures/mvp/ready.json'
 import * as sync from '@/features/offline/sync'
 import { marker, ownerKey } from '@/features/offline/storage'
 import example from '../../../../docs/api/fixtures/mvp/session.json'
@@ -55,4 +60,49 @@ it('сверяет документы отмененного заказа даж
     access={{ session, request, activity: vi.fn(), signal: new AbortController().signal }} />)
   await screen.findByRole('alert')
   expect(revoke).toHaveBeenCalledTimes(1)
+})
+
+it.each(['отмена', 'новая версия', 'повторная гонка', 'отказ для версии'])('до завершения сверки скрывает спорный файл, сохраняя остальные (%s)', async reason => {
+  const original = ready as Order
+  const files = permitted(original).map(doc => ({
+    doc, salt: new Uint8Array(), iv: new Uint8Array(), data: new ArrayBuffer(1),
+  }))
+  const voucher = files.at(-1)!
+  if (reason === 'новая версия') voucher.doc = { ...voucher.doc, version: voucher.doc.version + 1 }
+  const revision = ownerKey(session)
+  let copy: storage.Copy = {
+    owner: { ...session, until: Date.parse(until) }, savedAt: Date.now(), files,
+    trip: project({ ...trip, adventure: parseAdventure(trip.adventure) as Journey }, original),
+  }
+  localStorage.setItem(marker, revision + '1')
+  vi.spyOn(storage, 'readCopy').mockImplementation(async () => copy)
+  vi.spyOn(storage, 'writeCopy').mockImplementation(async next => {
+    copy = next
+    localStorage.setItem(marker, revision + crypto.randomUUID())
+  })
+  const request = vi.fn().mockImplementationOnce(async () => {
+    localStorage.setItem(marker, revision + '2')
+    return reason === 'новая версия' ? ready : cancelled
+  }).mockImplementationOnce(async () => {
+    if (reason !== 'повторная гонка') throw new Error('503')
+    localStorage.setItem(marker, revision + '3')
+    return ready
+  })
+  render(<OrderHistory orderId={ready.orderId}
+    access={{ session, request, activity: vi.fn(), signal: new AbortController().signal }} />)
+  await screen.findByRole('alert')
+  expect(request).toHaveBeenCalledTimes(2)
+  expect(copy.files).toEqual(files.slice(0, 3))
+  expect(copy.held).toEqual([voucher])
+  if (reason === 'отказ для версии') {
+    await sync.revokeUnavailableFiles(session, original, { denied: voucher.doc })
+    expect(copy.held).toHaveLength(0)
+  }
+  const current = reason === 'новая версия' || reason === 'отказ для версии'
+    ? { ...original, documents: files.map(file => file.doc) } : cancelled as Order
+  await sync.revokeUnavailableFiles(session, current, { revision: storage.copyRevision() })
+  expect(copy.files).toEqual(reason === 'новая версия' ? files : files.slice(0, 3))
+  expect(copy.held?.length ?? 0).toBe(0)
+  await sync.revokeUnavailableFiles(session, original, { revision: storage.copyRevision() })
+  expect(copy.files).toEqual(files.slice(0, 3))
 })
